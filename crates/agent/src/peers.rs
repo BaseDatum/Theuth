@@ -78,6 +78,33 @@ pub struct SpawnSubagentArgs {
     /// Deliver every interim child turn-end as a `<message>` (default: false — only the final result, explicit `await_reply` messages, and errors wake you; interim turn-ends stay in the child's transcript and are summarised on the final message; pass `progress: true` to receive every interim turn-end).
     #[serde(default = "default_progress")]
     pub progress: bool,
+    /// Tool profile for the subagent: a profile name, or a list of names to stack (profiles_list shows them). Default: your own tools. The child gets this profile intersected with your own tools (and `tools` with your ceiling) — never more than you have unless the owner allows it; the result names what was dropped. An external harness gets it on the theuth tools it reaches through theuth's MCP server; another engine (a node) does not take it.
+    #[serde(default)]
+    pub profile: Option<ProfileArg>,
+}
+
+/// `spawn_subagent.profile`: one profile name or several to stack.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ProfileArg {
+    /// One profile.
+    One(String),
+    /// Several profiles, stacked (the most permissive state per group).
+    Many(Vec<String>),
+}
+
+impl ProfileArg {
+    /// The names, trimmed, empty ones dropped.
+    fn names(self) -> Vec<String> {
+        let v = match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        };
+        v.into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
 }
 
 /// Registered nodes (32 §6.5): name → (`describe` line, dialer). Written by
@@ -430,15 +457,15 @@ pub(crate) fn supervisor() -> Result<ActorRef<Agents>, &'static str> {
         .ok_or("agent supervisor not running")
 }
 
-/// `tools` as a [`Risk`] ceiling: `None` (no cap) when absent or
-/// `destructive`; an unknown value is the error the model reads.
-/// `destructive` is `None` so the argument reads naturally.
+/// `tools` as a requested [`Risk`] ceiling: `None` when absent; an unknown
+/// value is the error the model reads. An explicit `destructive` stays
+/// `Some(Destructive)` (asked for no cap) so the spawn can tell it from no
+/// request when it meets the parent's ceiling; the spawn stores it as no cap.
 fn cap_of(args: &SpawnSubagentArgs) -> Result<Option<Risk>, String> {
     let Some(tools) = &args.tools else {
         return Ok(None);
     };
-    let risk: Risk = tools.parse().map_err(|e| format!("`tools`: {e}"))?;
-    Ok((risk != Risk::Destructive).then_some(risk))
+    tools.parse().map(Some).map_err(|e| format!("`tools`: {e}"))
 }
 
 #[async_trait::async_trait]
@@ -460,6 +487,7 @@ impl Tool for SpawnSubagentTool {
              Several calls in one message run concurrently. Message it with send_message. \
              For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply. Set them only when the user asks for a specific model or effort. \
              `tools: read_only` (or `mutating`) caps what the subagent and its descendants may run at that risk (`destructive` = no cap); an investigation that must not change anything gets `read_only`. \
+             `profile` picks the subagent's tool profile (default: your own tools); a subagent never gets more tools or a higher ceiling than you unless the owner allows it, and the result names anything dropped. \
              A child that will compile, run a large test suite or otherwise load the machine gets the resource rules you are under in its brief - lock or job cap, scope, target directory - because an external harness cannot discover peers (see Guidance: Share the machine).",
         );
         #[cfg(not(target_os = "ios"))]
@@ -549,12 +577,13 @@ impl Tool for SpawnSubagentTool {
                     skills: args.skills,
                     call_id: cx.call_id.clone(),
                     progress: args.progress,
+                    profiles: args.profile.map(ProfileArg::names),
                 })
                 .await
             {
-                Ok((name, id, queued)) => ToolOutput::ok(format!(
+                Ok((name, id, notice)) => ToolOutput::ok(format!(
                     "Spawned `{name}` (session:{id}). Its result will arrive as a <message from=\"session:{id}\"> when it finishes; message it with send_message to `{name}` or `session:{id}`.{}",
-                    queued.map_or(String::new(), |q| format!("\n{q}"))
+                    notice.map_or(String::new(), |q| format!("\n{q}"))
                 )),
                 Err(SendError::HandlerError(e)) => ToolOutput::err(e),
                 Err(e) => ToolOutput::err(format!("agent supervisor: {e}")),
@@ -2084,8 +2113,8 @@ mod tests {
         mesh::set_self_name("");
     }
 
-    /// `tools` parses to a cap, `destructive` and absence are no cap, an
-    /// unknown value is an error before any spawn; `agent` no longer refuses
+    /// `tools` parses to a requested cap (`destructive` kept explicit; the spawn stores it as
+    /// no cap), absence is no request, an unknown value is an error before any spawn; `agent` no longer refuses
     /// it (67 §8: enforced on a node, a brief line for an external harness).
     #[test]
     fn spawn_tools_arg_parses_to_a_cap_or_a_clear_error() {
@@ -2100,6 +2129,7 @@ mod tests {
             tools: tools.map(str::to_owned),
             skills: Vec::new(),
             progress: true,
+            profile: None,
         };
         assert_eq!(cap_of(&args(None, None)), Ok(None));
         assert_eq!(
@@ -2110,7 +2140,10 @@ mod tests {
             cap_of(&args(Some("mutating"), None)),
             Ok(Some(Risk::Mutating))
         );
-        assert_eq!(cap_of(&args(Some("destructive"), None)), Ok(None));
+        assert_eq!(
+            cap_of(&args(Some("destructive"), None)),
+            Ok(Some(Risk::Destructive))
+        );
         let e = cap_of(&args(Some("readonly"), None)).unwrap_err();
         assert!(
             e.contains("unknown risk `readonly`") && e.contains("read_only"),

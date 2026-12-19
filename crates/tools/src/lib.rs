@@ -174,10 +174,10 @@ pub use registry::{
     ActivityRecipient, AppInvoke, AppInvoked, ApprovalsState, CheckFence, DescribeTools,
     ExternalApproval, ExternalVerdict, FenceChecker, FenceError, GetApprovalUxSettings,
     GetApprovals, GetPtyIdle, HiddenGroups, HiddenTools, InspectTool, InstallCommunicationAccess,
-    InstallMcpAccess, Invoke, ListPrompts, ListTools, McpAccess, RegisterActivity,
+    InstallMcpAccess, Invoke, IsCapRoot, ListPrompts, ListTools, McpAccess, RegisterActivity,
     RegisterFenceChecker, RegisterPrompt, RegisterTool, SetApprovalUxSettings, SetApprovals,
-    SetCap, SetHidden, SetParent, SetPtyIdle, ToolInspection, ToolRegistry, UnregisterPrompt,
-    UnregisterTool, UserActivation,
+    SetCap, SetCapRoot, SetHidden, SetParent, SetPtyIdle, ToolInspection, ToolRegistry,
+    UnregisterPrompt, UnregisterTool, UserActivation,
 };
 pub use registry::{
     AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, BumpHiddenEpoch,

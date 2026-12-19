@@ -16,6 +16,22 @@ One-page map of the Profiles Engine built on `th/01a2505c-15d5-profiles` (off `b
 | 8 | Off groups absent from assembled request (tools + prompt blocks) AND refused at dispatch | `crates/tools/src/registry.rs:2294-2327` (`is_hidden`, `loadout_blocks_tool`), `:2470-2476` (`is_group_hidden`), `:5122-5134` (`invoke` refusal message); `crates/agent/src/frame.rs:716-778` (`baseline_dated_with_skills`); `crates/agent/src/loop_.rs:8428,8550` |
 | 9 | Profiles only narrow; risk caps (`tools:`) and approval gates remain unchanged on top | `ToolRegistry::list_tools` / `invoke` still run `capped`, `admit`, `internal_state_write`, and `gate` after profile visibility |
 
+## Subagent profiles and owner overrides
+
+An agent picks the tool profile of a subagent it spawns: `spawn_subagent(profile: "research")`, or a list to stack. Without `profile` the subagent gets the spawner's own tools.
+
+A subagent never gets more than its parent. Its tools are the requested profile intersected with the parent's effective tools, and its risk ceiling (`tools: read_only | mutating | destructive`) is the lower of the requested one and the parent's. When the intersection removes something, the spawn result names it (`dropped: group browser (included → off), mcp:prod, risk ceiling destructive → read_only`). The same rule holds later: a restart with other profiles (sidebar or session menu), a profile installed on a session that has a parent, and a per-session tool switch turned on in a subagent's Tools panel are all cut to the parent's tools.
+
+Only you can let subagents exceed their parent. Any one of three switches does it:
+
+- **Harness-wide:** Settings › Agent › Profiles › *Subagents may exceed their parent's tools* (`agent.subagents.exceed_parent: true` in `config.yaml`).
+- **Per session:** the chat's loadout in the session menu › *Subagents may exceed this chat's tools*. Applies to subagents that chat spawns.
+- **Per agent:** the agent's Profiles tab › *Subagents › May exceed this agent's tools* (`subagents_exceed_parent: true` in `agents/<name>.md`), or ask in your own chat. Applies to subagents of that agent's sessions.
+
+With a switch on, the subagent gets the full profile and ceiling it asks for, and the spawn result says which switch allowed it. Agents can read these switches but cannot set them: the engine accepts a change only from your own press in the app (or, for an agent, your own chat), and refuses it from an agent, a desk's `agent_put`, a proposal, a shared-chat guest or a forwarded call. A shared chat's guest turn never exceeds its limits.
+
+An external harness gets the ceiling and the profile as the first line of its brief (`Limits: tools read_only; theuth tools: profile research`); the profile bounds the theuth tools it reaches through theuth's MCP server. A subagent on another engine (a node) does not take `profile`.
+
 ## Additive RPCs & Wire Contract
 
 - `profiles_list`, `profile_put`, `profile_delete`, `session_loadout`, `session_restart_with_profiles` (`crates/agent/src/rpc_profiles.rs:19-119`, measured via real `ChatRequest` assembly in `crates/agent/src/profiles.rs:230-399` using `crate::tokens::request_size` and `crate::tokens::estimate`).

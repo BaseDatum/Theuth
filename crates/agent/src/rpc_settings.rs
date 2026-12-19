@@ -36,6 +36,15 @@ pub trait AgentSettingsApi {
     /// Persist `agent.subagents.max_runtime_secs` and use it for newly spawned turns.
     #[method(name = "set_subagent_timeout")]
     async fn set_subagent_timeout(&self, seconds: u64) -> RpcResult<()>;
+    /// The owner's harness-wide switch `agent.subagents.exceed_parent`: subagents may get a
+    /// broader profile and risk ceiling than their parent.
+    #[method(name = "subagents_exceed_parent")]
+    async fn subagents_exceed_parent(&self) -> RpcResult<bool>;
+    /// Persist `agent.subagents.exceed_parent` and apply it to spawns from now on. Only the
+    /// owner's own press: an agent's call (the internal peer), a guest or a forwarded call is
+    /// refused.
+    #[method(name = "set_subagents_exceed_parent", with_extensions)]
+    async fn set_subagents_exceed_parent(&self, on: bool) -> RpcResult<bool>;
     /// Persist `agent.auto_archive` (`enabled`, `after`) and apply it at once: when on,
     /// root chats (not desks, pinned or busy ones) with no event for `after_secs` are
     /// archived now and by the hourly sweep. Under 3600 seconds:
@@ -501,6 +510,26 @@ impl AgentSettingsApiServer for Server {
 
     async fn set_subagent_timeout(&self, seconds: u64) -> RpcResult<()> {
         ask::<Agents, _>(agent::AGENT_ACTOR, SetSubagentTimeout { seconds }).await
+    }
+
+    async fn subagents_exceed_parent(&self) -> RpcResult<bool> {
+        Ok(ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::GetSubagentExceed { session: None },
+        )
+        .await?
+        .harness)
+    }
+
+    async fn set_subagents_exceed_parent(&self, ext: &Extensions, on: bool) -> RpcResult<bool> {
+        if !secrets::rpc::human_press(ext) || ext.get::<forward::Forwarded>().is_some() {
+            return Err(jsonrpsee::types::ErrorObjectOwned::owned(
+                rpc_core::UNAUTHORIZED,
+                "letting subagents exceed their parent's tools is the owner's own setting (Settings › Agent › Profiles)",
+                None::<()>,
+            ));
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetSubagentsExceedParent { on }).await
     }
 
     async fn set_auto_archive(&self, enabled: bool, after_secs: u64) -> RpcResult<()> {

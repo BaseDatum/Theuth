@@ -1,12 +1,11 @@
 use super::*;
 
 
-    /// 183 Z3-R2 (M4): a native child gets the stricter of its requested cap and the
-    /// spawner's ceiling as its own. Z3-R3: an owner desk with a `read_only` ceiling still
-    /// spawns an external worker with the cap it asked for (a contact session spawns nothing:
-    /// `a_contact_session_spawns_nothing`).
+    /// 183 Z3-R2 (M4): a child gets the stricter of its requested cap and the spawner's
+    /// ceiling as its own, native or external (an external harness reads it in its brief); an
+    /// owner override (`exceed`) lets an explicit request stand; `destructive` is no cap.
     #[test]
-    fn a_native_child_takes_the_spawners_ceiling_an_external_one_its_request() {
+    fn a_child_takes_the_spawners_ceiling_unless_the_owner_lets_it_exceed() {
         use Risk::{Destructive, Mutating, ReadOnly};
         assert_eq!(child_cap(None, Some(ReadOnly), false), Some(ReadOnly));
         assert_eq!(
@@ -17,12 +16,18 @@ use super::*;
             child_cap(Some(ReadOnly), Some(Mutating), false),
             Some(ReadOnly)
         );
-        assert_eq!(child_cap(None, Some(ReadOnly), true), None);
+        assert_eq!(
+            child_cap(Some(Mutating), Some(ReadOnly), false),
+            Some(ReadOnly)
+        );
+        assert_eq!(child_cap(Some(Destructive), None, false), None);
+        assert_eq!(child_cap(None, None, false), None);
         assert_eq!(
             child_cap(Some(Mutating), Some(ReadOnly), true),
             Some(Mutating)
         );
-        assert_eq!(child_cap(None, None, true), None);
+        assert_eq!(child_cap(Some(Destructive), Some(ReadOnly), true), None);
+        assert_eq!(child_cap(None, Some(ReadOnly), true), Some(ReadOnly));
     }
 
 
@@ -1419,6 +1424,7 @@ use super::*;
                         skills: Vec::new(),
                         call_id: String::new(),
                         progress: false,
+                        profiles: None,
                     })
                     .await
                     .unwrap();

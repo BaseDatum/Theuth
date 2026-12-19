@@ -488,8 +488,13 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
   const [envError, setEnvError] = useState<string>()
   // The desktop is the owner; only a share-link guest container (`/d`) is not. The engine refuses a widening without an owner press anyway.
   const owner = !isGuest()
-  // `suggestions` saves on its own (ReplySuggestionsSwitch): the draft always carries the saved value, never a stale one.
-  const draft = 'suggestions' in f ? { ...d, suggestions: f.suggestions } : d
+  // `suggestions` and `subagents_exceed_parent` save on their own (ReplySuggestionsSwitch, the Profiles tab's subagent
+  // switch): the draft always carries the saved values, never stale ones.
+  const draft = {
+    ...d,
+    ...('suggestions' in f ? { suggestions: f.suggestions } : {}),
+    ...('subagents_exceed_parent' in f ? { subagents_exceed_parent: f.subagents_exceed_parent } : {}),
+  }
   const dirty = JSON.stringify(draft) !== JSON.stringify(f)
   const invalid = streamsError(d.streams) !== null || fallbackError(d.fallback) !== null || (root && budgetError(d) !== undefined)
   const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {

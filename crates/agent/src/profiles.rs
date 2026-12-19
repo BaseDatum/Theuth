@@ -160,6 +160,10 @@ pub struct RestartWithProfilesResult {
     pub new_session: SessionId,
     /// Frozen loadout installed on `new_session`.
     pub loadout: SessionLoadout,
+    /// What the parent's limits removed from the requested profiles (a restarted subagent
+    /// gets its parent's tools or fewer unless the owner allows more); empty otherwise.
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 /// Execute a `load_group(name)` tool call for `session`: updates the session's active loadout

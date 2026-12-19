@@ -197,6 +197,7 @@ unset.
 | `subagents.compact_at` / `compact_style` | `null` | auto-compaction fraction and style for child sessions; unset = `agent.compact_at` / `agent.compact_style` |
 | `subagents.max_runtime_secs` | `600` | a child turn over this is stopped and reported `timed out` |
 | `subagents.reply_timeout_secs` | `120` | `send_message{await_reply}` wait |
+| `subagents.exceed_parent` | `false` | the owner's switch letting subagents get a broader tool profile and risk ceiling than their parent (Settings › Agent › Profiles); off, a subagent's tools are its requested profile cut to its parent's |
 | `knowledge.hint_limit` / `hint_rounds` / `harvest_every` / `harvest_max` | `5` / `4` / `3` / `8` | lines per `<knowledge>` hint, hint cadence in tool rounds, tool-using turns per harvest (`0` = off), concepts per harvest |
 | `activity.first_update_secs` / `silent_secs` | `60` / `180` | an external harness child is stalled (its parent is woken) with no update this long after a prompt, or this long silent mid-turn with no tool running; `0` = never |
 | `broadcast.max_targets` | `32` | sessions one `/broadcast` may address |

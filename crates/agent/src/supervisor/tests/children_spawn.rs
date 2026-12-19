@@ -569,6 +569,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             };
             let ana = tools::ChatGuest {
                 share: "cs_1".into(),

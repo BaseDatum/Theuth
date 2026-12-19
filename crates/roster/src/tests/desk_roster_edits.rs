@@ -183,6 +183,7 @@ fn theuth_desk_agent_put_changes_reports_to_without_approval() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Ops", Some("lead"), "You run production."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -243,6 +244,7 @@ fn theuth_desk_agent_put_edits_title_and_paused_on_existing_agent() {
                         "You own reliability and deployments.",
                     ),
                     paused: Some(true),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -269,6 +271,7 @@ fn theuth_desk_agent_put_edits_title_and_paused_on_existing_agent() {
                         "You own reliability and deployments.",
                     ),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -302,6 +305,7 @@ fn non_root_desk_agent_put_is_refused_mentioning_agent_propose() {
                 AgentPutArgs {
                     agent: propose_args("lead", "Hijacked", Some("theuth"), "Nope."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(ops_desk),
             )
@@ -324,6 +328,7 @@ fn non_root_desk_agent_put_is_refused_mentioning_agent_propose() {
                 AgentPutArgs {
                     agent: propose_args("helper", "Helper", Some("ops"), "Help out."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(ops_desk),
             )
@@ -356,6 +361,7 @@ fn theuth_desk_agent_put_new_agent_refused_and_propose_files_approval() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -424,6 +430,7 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("a"), "Agent A."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -453,6 +460,7 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("b"), "Agent A."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -504,6 +512,7 @@ fn reports_to_unknown_agent_is_refused_and_missing_defaults_to_theuth() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Ops", Some("ghost"), "Ops."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -604,6 +613,7 @@ fn agent_put_handles_utf8_title_and_charter() {
                 AgentPutArgs {
                     agent: propose_args("ops", utf8_title, Some("lead"), utf8_charter),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -676,6 +686,7 @@ fn unchanged_orphan_reports_to_passes_on_unrelated_save() {
                 AgentPutArgs {
                     agent: propose_args("x", "X Desk Updated", Some("ghost"), "You are X."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -717,6 +728,7 @@ fn unchanged_cyclic_reports_to_passes_on_unrelated_save() {
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("b"), "Desk-updated charter for A."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -1299,6 +1311,7 @@ fn desk_cannot_edit_pending_proposal_until_approved() {
                     AgentPutArgs {
                         agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     h.cx(session),
                 )
@@ -1333,6 +1346,7 @@ fn desk_cannot_edit_pending_proposal_until_approved() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -1493,6 +1507,7 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
                 AgentPutArgs {
                     agent: propose_args("c", "C", Some("a"), "Agent C."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -1525,6 +1540,7 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("c"), "Agent A."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -1735,6 +1751,7 @@ fn owner_chat_agent_put_paused_false_on_pending_proposal_does_not_unpause() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout Revised", Some("theuth"), "Updated."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -1782,6 +1799,7 @@ fn agent_put_refuses_unknown_session() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Unauthorized hire."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(unknown),
             )
@@ -1806,6 +1824,7 @@ fn agent_put_refuses_unknown_session() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(unknown),
             )
@@ -1858,6 +1877,7 @@ fn agent_put_refuses_subagent_of_owner_chat() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Subagent hire."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(subagent),
             )
@@ -1881,6 +1901,7 @@ fn agent_put_refuses_subagent_of_owner_chat() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(subagent),
             )
@@ -1949,6 +1970,7 @@ fn agent_put_refuses_schedule_session() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Schedule hire."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(sched_session),
             )
@@ -1973,6 +1995,7 @@ fn agent_put_refuses_schedule_session() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(sched_session),
             )
@@ -2009,6 +2032,7 @@ fn agent_put_refuses_when_is_owner_chat_lookup_fails() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "No agent actor."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(unreg_session),
             )
@@ -2040,6 +2064,7 @@ fn agent_put_refuses_when_is_owner_chat_lookup_fails() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Stopped agent actor."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2066,6 +2091,7 @@ fn agent_put_refuses_when_is_owner_chat_lookup_fails() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Hijacked", Some("theuth"), "Lookup error."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2132,6 +2158,7 @@ fn agent_put_refuses_context_closed_desk() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Retired desk hire."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(retired_desk),
             )
@@ -2155,6 +2182,7 @@ fn agent_put_refuses_context_closed_desk() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(retired_desk),
             )
@@ -2224,6 +2252,7 @@ fn agent_put_refuses_removed_agent_desk() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Removed desk hire."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(removed_desk),
             )
@@ -2247,6 +2276,7 @@ fn agent_put_refuses_removed_agent_desk() {
                 AgentPutArgs {
                     agent: propose_args("lead", "Hijacked", Some("theuth"), "Hijacked charter."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(removed_desk),
             )
@@ -2293,6 +2323,7 @@ fn agent_put_allows_owner_chat_to_hire_and_replace() {
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
                     paused: Some(false),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2321,6 +2352,7 @@ fn agent_put_allows_owner_chat_to_hire_and_replace() {
                 AgentPutArgs {
                     agent: replace_agent,
                     paused: Some(true),
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2393,6 +2425,7 @@ fn roles_survive_agent_put_rewrite_show_in_agents_list_and_desk_router() {
                 AgentPutArgs {
                     agent: propose_args("ops", "Ops Lead", None, "You own prod."),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2412,6 +2445,7 @@ fn roles_survive_agent_put_rewrite_show_in_agents_list_and_desk_router() {
                 AgentPutArgs {
                     agent: theuth_args,
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2433,6 +2467,7 @@ fn roles_survive_agent_put_rewrite_show_in_agents_list_and_desk_router() {
                 AgentPutArgs {
                     agent: clear_args,
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 h.cx(owner_chat),
             )
@@ -2442,5 +2477,115 @@ fn roles_survive_agent_put_rewrite_show_in_agents_list_and_desk_router() {
         assert!(tasks::DeskRouter::roles_of(&router, "ops").is_empty());
         let disk_after = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
         assert!(!disk_after.contains("roles:"), "{disk_after}");
+    });
+}
+
+/// `subagents_exceed_parent` (letting an agent's subagents get broader tools than their
+/// parent) is the owner's: the root `theuth` desk (s0, stream, subagent) cannot set it with
+/// `agent_put`, nor can an agent's RPC call (`agent_subagents_exceed_set` or `agent_put`
+/// from the internal peer); the owner's chat and the owner's press can, and the file keeps it.
+#[test]
+fn only_the_owner_sets_subagents_exceed_parent() {
+    with_engine_lock(async {
+        let mut h = Harness::start("subagents-exceed-owner-only", &[("ops", RICH_OPS_FILE)]).await;
+        let owner_chat = h.owner_chat().await;
+        let (_theuth_desk, desk_callers) = h.theuth_callers();
+        let tool = AgentPutTool(h.shared.clone());
+        let args = |on: bool| -> AgentPutArgs {
+            serde_json::from_value(serde_json::json!({
+                "name": "ops",
+                "title": "Ops",
+                "charter": "You run production.",
+                "subagents_exceed_parent": on
+            }))
+            .unwrap()
+        };
+
+        for (caller_label, session) in desk_callers {
+            let out = tool.call(args(true), h.cx(session)).await.unwrap();
+            assert!(out.is_error, "{caller_label}: {}", out.content);
+            assert!(
+                out.content
+                    .contains("subagents exceed their parent's tools belongs to the owner"),
+                "{caller_label}: {}",
+                out.content
+            );
+        }
+        assert!(
+            !h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .subagents_exceed_parent
+        );
+
+        let server = rpc_core::Server::new(h.rt.clone());
+        let mut internal = jsonrpsee::Extensions::new();
+        internal.insert(rpc_core::RpcPeer::internal());
+        let e = server
+            .agent_subagents_exceed_set(&internal, "ops".into(), true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), rpc_core::UNAUTHORIZED, "{e:?}");
+        let mut f = server.agent_get("ops".into()).await.unwrap();
+        f.subagents_exceed_parent = true;
+        let e = server.agent_put(&internal, f).await.unwrap_err();
+        assert_eq!(e.code(), rpc_core::UNAUTHORIZED, "{e:?}");
+        assert!(
+            !h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .subagents_exceed_parent
+        );
+
+        // The owner's chat may.
+        let out = tool.call(args(true), h.cx(owner_chat)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .subagents_exceed_parent
+        );
+        assert!(
+            std::fs::read_to_string(h.data.join("agents/ops.md"))
+                .unwrap()
+                .contains("subagents_exceed_parent: true\n")
+        );
+        // A desk edit of other fields keeps it.
+        let keep: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production."
+        }))
+        .unwrap();
+        let out = tool.call(keep, h.cx(desk_callers[0].1)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .subagents_exceed_parent
+        );
+
+        // The owner's press in the Agents view clears it.
+        let (peer, _guard) = rpc_core::RpcPeer::open();
+        let mut press = jsonrpsee::Extensions::new();
+        press.insert(peer);
+        let f = server
+            .agent_subagents_exceed_set(&press, "ops".into(), false)
+            .await
+            .unwrap();
+        assert!(!f.subagents_exceed_parent);
+        assert!(
+            !h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .subagents_exceed_parent
+        );
     });
 }

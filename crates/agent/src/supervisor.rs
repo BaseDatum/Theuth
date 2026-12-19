@@ -1712,19 +1712,19 @@ fn short(id: SessionId) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-/// 183 Z3-R2 (M4): the cap a child spawned now gets as its own: for a native child the
-/// stricter of what the spawner asked for and the spawner's ceiling at that moment (its own,
-/// an ancestor's), so it never outlives it uncapped. An external harness keeps the cap it
-/// was asked with (an owner desk's ceiling rides in its brief; a contact session spawns
-/// nothing at all, Z3-R4).
-fn child_cap(requested: Option<Risk>, ceiling: Option<Risk>, external: bool) -> Option<Risk> {
-    if external {
-        return requested;
-    }
-    match (requested, ceiling) {
+/// 183 Z3-R2 (M4): the cap a child spawned now gets as its own: the stricter of what the
+/// spawner asked for and the spawner's ceiling at that moment (its own, an ancestor's), so it
+/// never outlives it uncapped. The registry enforces it on a native child; an external harness
+/// reads it as the first line of its brief. A subagent never gets a higher ceiling than its
+/// parent unless an owner override allows it (`exceed`): then an explicit request stands.
+/// `destructive` is no cap (`None`).
+fn child_cap(requested: Option<Risk>, ceiling: Option<Risk>, exceed: bool) -> Option<Risk> {
+    let cap = match (requested, ceiling) {
+        (Some(a), _) if exceed => Some(a),
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
-    }
+    };
+    cap.filter(|c| *c != Risk::Destructive)
 }
 
 /// [`runtime::write_config_value`] with an atomic replace: the edit lands

@@ -68,6 +68,7 @@ struct FrontMatter {
     never: Option<Vec<String>>,
     environments: Option<Vec<String>>,
     roles: Option<Vec<String>>,
+    subagents_exceed_parent: Option<bool>,
 }
 
 /// `true` when `name` matches `[a-z][a-z0-9-]{0,31}` (243 D2/D6).
@@ -342,6 +343,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
             .collect(),
         environments: normalize_environments(fm.environments.unwrap_or_default()),
         roles: validate_roles(fm.roles.unwrap_or_default())?,
+        subagents_exceed_parent: fm.subagents_exceed_parent.unwrap_or(false),
         body: body.to_owned(),
     })
 }
@@ -535,6 +537,9 @@ pub fn render(f: &AgentFile) -> String {
             .collect();
         s.push_str(&format!("roles: [{}]\n", rendered.join(", ")));
     }
+    if f.subagents_exceed_parent {
+        s.push_str("subagents_exceed_parent: true\n");
+    }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
         s.push_str("---\n\n");
@@ -645,6 +650,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         environments: Vec::new(),
         roles: Vec::new(),
         body: body.to_owned(),
+        subagents_exceed_parent: false,
     }
 }
 
@@ -1233,8 +1239,10 @@ mod tests {
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             roles: vec!["builder".into(), "reviewer".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
+            subagents_exceed_parent: true,
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
+        assert!(render(&f).contains("subagents_exceed_parent: true\n"));
         let minimal = parse("qa", "Test things.").unwrap();
         assert_eq!(render(&minimal), "Test things.\n");
         assert_eq!(parse("qa", &render(&minimal)).unwrap(), minimal);
@@ -1310,6 +1318,7 @@ mod tests {
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             roles: vec!["builder".into(), "reviewer".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
+            subagents_exceed_parent: false,
         };
         let hired_json = serde_json::to_string(&hired).unwrap();
         let hired_back: AgentFile = serde_json::from_str(&hired_json).unwrap();

@@ -634,10 +634,75 @@ impl Message<SpawnChild> for Agents {
         if (guest.is_some() || !guest_deny.is_empty()) && m.agent.is_some() {
             return Err("a shared chat's guest turn spawns only theuth subagents".into());
         }
+        // The owner's overrides (any one) let the child exceed the spawner — never in a shared
+        // chat's guest turn, whose limits the child keeps.
+        let exceed = if guest.is_some() || !guest_deny.is_empty() {
+            None
+        } else {
+            self.subagent_exceed_state(Some(m.parent)).await.reason()
+        };
+        if m.profiles.is_some() && node {
+            return Err(
+                "`profile` is not enforced on another engine; omit it, or spawn the subagent here"
+                    .into(),
+            );
+        }
+        // The child's tools: its requested profile (default: the spawner's own tools)
+        // intersected with the spawner's effective tools, unless an override lets it exceed.
+        // Resolved before the session exists, so an unknown profile spawns nothing.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let parent_loadout = self.effective_loadout_of(m.parent).await;
+        let requested = match &m.profiles {
+            Some(names) => Some(tools::profiles::resolve_for_subject(
+                &self.rt.data_dir,
+                tools::SessionSubject::Scoped,
+                Some(names.as_slice()),
+                &[],
+                &[],
+                now_ms,
+            )?),
+            None => None,
+        };
+        let mut dropped = Vec::new();
+        let mut exceeded = false;
+        let child_loadout = match requested {
+            None => parent_loadout.intersect(&tools::SessionLoadout::everything(now_ms), now_ms),
+            Some(req) => {
+                let bounded = parent_loadout.intersect(&req, now_ms);
+                let lost = bounded.dropped_from(&req);
+                if exceed.is_some() {
+                    exceeded = !lost.is_empty();
+                    req
+                } else {
+                    dropped = lost;
+                    bounded
+                }
+            }
+        };
+        let requested_cap = m.cap;
+        let over_ceiling = requested_cap.zip(ceiling).filter(|(r, c)| r > c);
+        if let Some((r, c)) = over_ceiling {
+            if exceed.is_some() {
+                exceeded = true;
+            } else {
+                dropped.push(format!("risk ceiling {r} → {c}"));
+            }
+        }
+        let cap_root = exceed.is_some() && over_ceiling.is_some();
         let m = SpawnChild {
-            cap: child_cap(m.cap, ceiling, external),
+            cap: child_cap(m.cap, ceiling, exceed.is_some()),
             ..m
         };
+        let mut notices = Vec::new();
+        if !dropped.is_empty() {
+            notices.push(format!(
+                "Its tools are limited to yours; dropped: {}. A subagent gets more than its parent only when the owner allows it (on your session, your agent, or Settings › Agent › Profiles).",
+                dropped.join(", ")
+            ));
+        }
+        if exceeded && let Some(why) = &exceed {
+            notices.push(format!("It has more than your own tools: {why}."));
+        }
         if let Some(model) = &m.model
             && m.agent.is_none()
         {
@@ -790,6 +855,15 @@ impl Message<SpawnChild> for Agents {
         if let Some(cap) = m.cap {
             self.install_cap(id, cap).await;
         }
+        // An owner override let it ask above the spawner's ceiling: its own cap alone bounds it.
+        if cap_root && let Some(reg) = &registry {
+            let _ = reg
+                .ask(tools::SetCapRoot {
+                    session: id,
+                    root: true,
+                })
+                .await;
+        }
         // 251 §5: likewise the guest's deny set and card rules.
         if !guest_deny.is_empty()
             && let Some(reg) = &registry
@@ -804,28 +878,21 @@ impl Message<SpawnChild> for Agents {
         if let Some(g) = guest {
             tools::set_subagent_guest(id, g).await?;
         }
-        // 245 Ruling 6: subagent gets its parent's effective frozen loadout or narrower,
-        // NEVER wider (intersect with parent's frozen loadout before child's first ListTools).
+        // Its tools (resolved above): before the child's first ListTools.
+        if let Err(e) = self
+            .store_for(id)
+            .save_session_loadout(id, &child_loadout)
+            .await
         {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let parent_loadout = self.effective_loadout_of(m.parent).await;
-            let child_req = tools::SessionLoadout::everything(now_ms);
-            let effective = parent_loadout.intersect(&child_req, now_ms);
-            if let Err(e) = self
-                .store_for(id)
-                .save_session_loadout(id, &effective)
-                .await
-            {
-                tracing::warn!(child = %id, "save child loadout: {e:#}");
-            }
-            if let Some(reg) = &registry {
-                let _ = reg
-                    .ask(tools::SetLoadout {
-                        session: id,
-                        loadout: Some(effective),
-                    })
-                    .await;
-            }
+            tracing::warn!(child = %id, "save child loadout: {e:#}");
+        }
+        if let Some(reg) = &registry {
+            let _ = reg
+                .ask(tools::SetLoadout {
+                    session: id,
+                    loadout: Some(child_loadout),
+                })
+                .await;
         }
         // The roster's model (and harness) at once, so the parent's row needs no reload.
         let model = match self.store_for(m.parent).session(id).await {
@@ -861,11 +928,22 @@ impl Message<SpawnChild> for Agents {
         // wait: a child queued behind the cap already counts (47 §3.2), and
         // it opens the child's own reminder budget (`External`).
         let ticket = self.ledger.admit(id, InputOrigin::External, None);
-        // Not enforceable on an external harness: the ceiling is the first
-        // line of its brief instead (67 §8).
-        let text = match m.cap.filter(|_| external) {
-            Some(cap) => format!("Limits: tools {cap}\n{}", m.task),
-            None => m.task,
+        // Not enforceable on an external harness: the ceiling is the first line of its brief
+        // instead (67 §8), with the profile, which bounds the theuth tools it reaches through
+        // theuth's MCP server.
+        let mut limits = Vec::new();
+        if external {
+            if let Some(cap) = m.cap {
+                limits.push(format!("tools {cap}"));
+            }
+            if let Some(p) = m.profiles.as_ref().filter(|p| !p.is_empty()) {
+                limits.push(format!("theuth tools: profile {}", p.join(" + ")));
+            }
+        }
+        let text = if limits.is_empty() {
+            m.task
+        } else {
+            format!("Limits: {}\n{}", limits.join("; "), m.task)
         };
         // 01 §2.6: the pool of the spawning tree — external for children
         // another harness or engine executes, native for ours.
@@ -889,7 +967,7 @@ impl Message<SpawnChild> for Agents {
             };
             self.start_child_turn(id, Some(permit), text, ticket, Some(me))
                 .await;
-            return Ok((name, id, None));
+            return Ok((name, id, (!notices.is_empty()).then(|| notices.join("\n"))));
         }
         // Every slot is busy: the brief waits, and the parent is told.
         let notice = self.queued_notice(pool, root, &permits);
@@ -921,7 +999,8 @@ impl Message<SpawnChild> for Agents {
                 held: Vec::new(),
             },
         );
-        Ok((name, id, Some(notice)))
+        notices.push(notice);
+        Ok((name, id, Some(notices.join("\n"))))
     }
 }
 

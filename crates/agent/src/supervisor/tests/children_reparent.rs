@@ -47,6 +47,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();
@@ -147,6 +148,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();
@@ -314,6 +316,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();
@@ -592,6 +595,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();

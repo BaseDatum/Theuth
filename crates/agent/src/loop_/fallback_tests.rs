@@ -367,6 +367,7 @@ async fn child_case(tag: &str, named: bool) {
             skills: Vec::new(),
             call_id: String::new(),
             progress: false,
+            profiles: None,
         })
         .await
         .unwrap();

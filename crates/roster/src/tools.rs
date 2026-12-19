@@ -258,6 +258,7 @@ fn file_of(
         environments: crate::file::normalize_environments(a.environments.unwrap_or_default()),
         roles,
         body: a.charter,
+        subagents_exceed_parent: false,
     })
 }
 
@@ -306,6 +307,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         environments: prev_environments,
         roles: prev_roles,
         body: _,
+        subagents_exceed_parent: prev_subagents_exceed_parent,
     } = prev.clone();
     let AgentProposeArgs {
         name,
@@ -389,6 +391,9 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         },
         roles,
         body: charter,
+        // Never from the propose/put args: only `AgentPutArgs::subagents_exceed_parent`
+        // (the owner's chat) or the owner's Agents view changes it.
+        subagents_exceed_parent: prev_subagents_exceed_parent,
     })
 }
 
@@ -449,6 +454,11 @@ pub struct AgentPutArgs {
     /// Omit when editing an existing agent to keep its current paused state.
     #[serde(default)]
     pub paused: Option<bool>,
+    /// The owner's switch letting this agent's subagents get broader tools (profile and risk
+    /// ceiling) than their parent session. Only from the owner's own chat when the user asks
+    /// for it; refused from any desk. Omit to keep the stored value.
+    #[serde(default)]
+    pub subagents_exceed_parent: Option<bool>,
 }
 
 /// Resolved caller identity for [`AgentPutTool`].
@@ -577,6 +587,7 @@ impl Tool for AgentPutTool {
             Some(prev) => a.paused.unwrap_or(prev.paused),
             None => a.paused.unwrap_or(false),
         };
+        let exceed_arg = a.subagents_exceed_parent;
         let mut file = match &old {
             Some(prev) => match merge_onto(prev, a.agent, &self.0) {
                 Ok(f) => f,
@@ -614,6 +625,21 @@ impl Tool for AgentPutTool {
                     "cannot set or widen environments for `{name}` from a desk: environments belong to the owner (the Agents view or the root `theuth` desk on a direct owner turn)"
                 )));
             }
+        }
+        if let Some(on) = exceed_arg
+            && on != file.subagents_exceed_parent
+        {
+            if caller.is_some() {
+                return Ok(ToolOutput::err(format!(
+                    "cannot change subagents_exceed_parent for `{name}` from a desk: letting subagents exceed their parent's tools belongs to the owner (the Agents view or the owner's chat)"
+                )));
+            }
+            if name.is_default() {
+                return Ok(ToolOutput::err(
+                    "subagents_exceed_parent is not a theuth setting: the root theuth desk runs on Everything; use the harness-wide switch in Settings › Agent › Profiles",
+                ));
+            }
+            file.subagents_exceed_parent = on;
         }
         file.paused = target_paused;
         let will_change_pause = matches!(

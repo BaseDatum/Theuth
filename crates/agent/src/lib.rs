@@ -1221,6 +1221,66 @@ pub struct SetSubagentTimeout {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct GetSubagentTimeout;
 
+/// `ask` → `Result<bool, String>`: persist `agent.subagents.exceed_parent` (the owner's
+/// harness-wide "subagents may exceed their parent's tools" switch) and apply it to spawns
+/// from now on. The RPC layer admits only the owner's press.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetSubagentsExceedParent {
+    /// New value.
+    pub on: bool,
+}
+
+/// `ask` → [`SubagentExceedState`]: the owner overrides that let `session`'s subagents (or,
+/// without `session`, any subagent) get broader tools than their parent.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetSubagentExceed {
+    /// The would-be parent session.
+    pub session: Option<SessionId>,
+}
+
+/// `ask` → `Result<(), String>`: set or clear the owner's per-session "subagents may exceed
+/// this session" switch. The RPC layer admits only the owner's press.
+#[derive(Clone, Copy, Debug)]
+pub struct SetSessionSubagentsExceed {
+    /// The parent session the switch is on.
+    pub session: SessionId,
+    /// New value.
+    pub on: bool,
+}
+
+/// The owner overrides that let a session's subagents get a broader profile and risk ceiling
+/// than the session itself; any one of them is enough. Readable by anyone, written only by the
+/// owner (settings, the session menu, the agent's settings or the owner's chat).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubagentExceedState {
+    /// Harness-wide: `agent.subagents.exceed_parent`.
+    pub harness: bool,
+    /// The session's own switch (`false` without a session).
+    pub session: bool,
+    /// The roster agent the session works for, when its file allows it
+    /// (`subagents_exceed_parent: true`).
+    pub agent: Option<String>,
+}
+
+impl SubagentExceedState {
+    /// Why a subagent may exceed its parent, for the spawn result; `None` when it may not.
+    #[must_use]
+    pub fn reason(&self) -> Option<String> {
+        if self.harness {
+            Some("the owner allows it harness-wide".to_owned())
+        } else if self.session {
+            Some("the owner allows it for the parent session".to_owned())
+        } else {
+            self.agent
+                .as_ref()
+                .map(|a| format!("the owner allows it for agent `{a}`"))
+        }
+    }
+}
+
 /// `ask` → `Result<(), String>`: persist `agent.auto_archive` (`enabled`, `after`),
 /// apply it at once and sweep. `after_secs` under one hour is refused.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -6016,6 +6076,10 @@ pub struct SubagentsConfig {
     /// unset defaults to `snap` when the subagent's model is vision-capable,
     /// falling back to `agent.compact_style` (default `summary`) for text-only models.
     pub compact_style: Option<CompactStyle>,
+    /// The owner's harness-wide switch (Settings › Agent › Profiles): subagents may get a
+    /// broader profile and risk ceiling than their parent. Off by default: a subagent's tools
+    /// are its requested profile intersected with its parent's.
+    pub exceed_parent: bool,
 }
 
 impl Default for SubagentsConfig {
@@ -6030,6 +6094,7 @@ impl Default for SubagentsConfig {
             reply_timeout_secs: 120,
             compact_at: None,
             compact_style: None,
+            exceed_parent: false,
         }
     }
 }

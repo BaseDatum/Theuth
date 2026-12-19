@@ -1269,8 +1269,15 @@ impl Message<CreateSession> for Agents {
             &m.options.never,
             now_ms,
         )?;
+        // A session under a parent gets the parent's tools or fewer, unless an owner override
+        // lets its subagents exceed it.
         if let Some(parent_str) = m.options.parent_session.as_deref()
             && let Ok(parent_id) = parent_str.parse::<SessionId>()
+            && self
+                .subagent_exceed_state(Some(parent_id))
+                .await
+                .reason()
+                .is_none()
         {
             let parent_loadout = self.effective_loadout_of(parent_id).await;
             initial_loadout = parent_loadout.intersect(&initial_loadout, now_ms);
@@ -1562,6 +1569,9 @@ pub struct SessionEffectiveContext {
     pub has_messages: bool,
     /// Model and prompt flags for exact token measurement.
     pub measure_cfg: ProfileMeasureConfig,
+    /// The session is a subagent no owner override lets exceed its parent: a per-session
+    /// tool override may not turn on more than the parent has.
+    pub bound_to_parent: bool,
 }
 
 /// `ask` → `Result<SessionEffectiveContext, String>`: load session loadout, persisted hides,
@@ -1627,7 +1637,12 @@ impl Message<GetSessionEffectiveContext> for Agents {
         let persisted_hidden = store.session_hidden(m.session).await.unwrap_or_default();
         let has_messages = store.has_messages(m.session).await.unwrap_or(false);
         let model = self.resolve_model(&row.model).0.id;
+        let bound_to_parent = match row.parent {
+            Some(p) => self.subagent_exceed_state(Some(p)).await.reason().is_none(),
+            None => false,
+        };
         Ok(SessionEffectiveContext {
+            bound_to_parent,
             loadout,
             persisted_hidden,
             has_messages,
@@ -1701,9 +1716,20 @@ impl Message<InstallSessionLoadout> for Agents {
         }
         let effective = match store.session(m.session).await.ok().flatten() {
             Some(row) if row.parent.is_some() => {
+                // A subagent gets its parent's tools or fewer, unless an owner override lets
+                // it exceed them.
                 let parent_id = row.parent.unwrap();
-                let parent_loadout = self.effective_loadout_of(parent_id).await;
-                parent_loadout.intersect(&m.loadout, now_ms)
+                if self
+                    .subagent_exceed_state(Some(parent_id))
+                    .await
+                    .reason()
+                    .is_some()
+                {
+                    m.loadout
+                } else {
+                    let parent_loadout = self.effective_loadout_of(parent_id).await;
+                    parent_loadout.intersect(&m.loadout, now_ms)
+                }
             }
             Some(row) => {
                 let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
@@ -1789,10 +1815,21 @@ impl Message<RestartWithProfiles> for Agents {
             &m.never,
             now_ms,
         )?;
-        // 245 Ruling 6: if restarting a subagent, intersect with parent's frozen loadout.
-        if let Some(parent_id) = row.parent {
+        // 245 Ruling 6: a restarted subagent gets its parent's tools or fewer (the request
+        // intersected with the parent's effective loadout), unless an owner override lets it
+        // exceed them; what the intersection removed is reported.
+        let mut dropped = Vec::new();
+        let exceed = match row.parent {
+            Some(p) => self.subagent_exceed_state(Some(p)).await.reason().is_some(),
+            None => false,
+        };
+        if let Some(parent_id) = row.parent
+            && !exceed
+        {
             let parent_loadout = self.effective_loadout_of(parent_id).await;
-            resolved = parent_loadout.intersect(&resolved, now_ms);
+            let bounded = parent_loadout.intersect(&resolved, now_ms);
+            dropped = bounded.dropped_from(&resolved);
+            resolved = bounded;
         }
 
         // Capture the old session's security & runtime constraints BEFORE archiving it so
@@ -1829,6 +1866,16 @@ impl Message<RestartWithProfiles> for Agents {
             )
             .ok()
             .map(|read| read.into_iter().map(|(_, r)| r.receipt.id).collect());
+        let old_subagents_exceed = store
+            .session_subagents_exceed(m.session)
+            .await
+            .unwrap_or(false);
+        // Whether the old session's ceiling stopped at it (an override let it exceed its
+        // parent's): kept only while an override still allows that.
+        let old_cap_root = match &reg {
+            Some(r) if exceed => r.ask(tools::IsCapRoot(m.session)).await.unwrap_or(false),
+            _ => false,
+        };
 
         // Start the fresh durable session first, inheriting model, effort, cwd, project,
         // desk/parent, with its constraints and the chosen profiles' loadout in place before
@@ -1946,6 +1993,19 @@ impl Message<RestartWithProfiles> for Agents {
                 })
                 .await;
         }
+        if old_cap_root && let Some(r) = &reg {
+            let _ = r
+                .ask(tools::SetCapRoot {
+                    session: new_id,
+                    root: true,
+                })
+                .await;
+        }
+        if old_subagents_exceed
+            && let Err(e) = self.store.set_session_subagents_exceed(new_id, true).await
+        {
+            tracing::warn!(session = %new_id, "restart: copy subagent exceed switch: {e:#}");
+        }
         self.install_frozen_loadout(new_id, resolved.clone()).await;
 
         // From here addressing is the new session's: the child's name, `session:<old>`, and
@@ -1992,6 +2052,7 @@ impl Message<RestartWithProfiles> for Agents {
             old_session: m.session,
             new_session: new_id,
             loadout: resolved,
+            dropped,
         })
     }
 }

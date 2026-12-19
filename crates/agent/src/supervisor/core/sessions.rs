@@ -1365,6 +1365,40 @@ impl Agents {
         }
     }
 
+    /// The owner overrides in force for subagents of `parent` (any one lets them exceed it):
+    /// the harness-wide switch, `parent`'s own switch, and the roster agent `parent` works
+    /// for. An unreadable session switch counts as off.
+    pub(crate) async fn subagent_exceed_state(
+        &self,
+        parent: Option<SessionId>,
+    ) -> crate::SubagentExceedState {
+        let harness = self.cfg.subagents.exceed_parent;
+        let Some(parent) = parent else {
+            return crate::SubagentExceedState {
+                harness,
+                ..Default::default()
+            };
+        };
+        let session = self
+            .store_for(parent)
+            .session_subagents_exceed(parent)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(%parent, "subagent exceed switch unreadable, treated as off: {e:#}");
+                false
+            });
+        let gate = self.limit_gate.read().clone();
+        let agent = match gate {
+            Some(gate) => gate.subagents_may_exceed(&self.lineage_of(parent).await),
+            None => None,
+        };
+        crate::SubagentExceedState {
+            harness,
+            session,
+            agent,
+        }
+    }
+
     /// Persist `loadout` to SQLite and install it on `ToolRegistry` for `session`.
     pub(crate) async fn install_frozen_loadout(
         &self,

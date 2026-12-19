@@ -448,6 +448,13 @@ pub struct AgentFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
     pub roles: Vec<String>,
+    /// The owner's per-agent switch (`subagents_exceed_parent: true` in `agents/<name>.md`):
+    /// subagents of this agent's sessions may get a broader profile and risk ceiling than
+    /// their parent. Written only by the owner — the Agents view or the owner's chat, never a
+    /// desk's `agent_put` or a proposal.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub subagents_exceed_parent: bool,
     /// The charter (markdown body).
     pub body: String,
 }
@@ -518,6 +525,8 @@ struct AgentFileDe {
     environments: Vec<String>,
     #[serde(default)]
     roles: Vec<String>,
+    #[serde(default)]
+    subagents_exceed_parent: bool,
     body: String,
 }
 
@@ -559,6 +568,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             never: raw.never,
             environments: raw.environments,
             roles: raw.roles,
+            subagents_exceed_parent: raw.subagents_exceed_parent,
             body: raw.body,
         })
     }
@@ -772,6 +782,7 @@ mod tests {
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             roles: vec!["builder".into(), "reviewer".into()],
             body: "# Charter\n\nKeep production green.\n".into(),
+            subagents_exceed_parent: true,
         };
 
         // Exhaustive destructure (no `..`): adding a field to `AgentFile` forces
@@ -810,6 +821,7 @@ mod tests {
             environments: _,
             roles: _,
             body: _,
+            subagents_exceed_parent: _,
         } = &full;
 
         let json = serde_json::to_string(&full).unwrap();

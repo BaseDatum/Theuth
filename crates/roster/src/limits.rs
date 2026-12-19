@@ -658,6 +658,17 @@ impl AgentLimitGate for RosterLimitGate {
         }
     }
 
+    fn subagents_may_exceed(&self, lineage: &[SessionId]) -> Option<String> {
+        let name = lineage.iter().find_map(|s| self.shared.agent_of(*s))?;
+        if name == AgentName::DEFAULT {
+            return None;
+        }
+        self.shared
+            .file(&name)
+            .filter(|f| f.subagents_exceed_parent)
+            .map(|_| name)
+    }
+
     fn record_spawned_child(&self, lineage: &[SessionId], child: SessionId) {
         self.tracker
             .record_spawned_child(&self.shared, lineage, child);

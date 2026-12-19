@@ -6063,6 +6063,7 @@ impl Message<ListAgents> for Roster {
                             environments: Vec::new(),
                             roles: Vec::new(),
                             body: String::new(),
+                            subagents_exceed_parent: false,
                         },
                         status: AgentStatus::Invalid,
                         desk: None,
@@ -8563,6 +8564,7 @@ pub(crate) mod tests {
                         skills: Vec::new(),
                         call_id: String::new(),
                         progress: true,
+                        profiles: None,
                     })
                     .await
                     .unwrap();
@@ -11569,6 +11571,7 @@ pub(crate) mod tests {
                     skills: Vec::new(),
                     call_id: String::new(),
                     progress: true,
+                    profiles: None,
                 })
                 .await
                 .unwrap();
@@ -13375,6 +13378,7 @@ pub(crate) mod tests {
                     skills: Vec::new(),
                     call_id: String::new(),
                     progress: true,
+                    profiles: None,
                 })
                 .await
                 .unwrap();
@@ -14478,6 +14482,7 @@ pub(crate) mod tests {
                     skills: Vec::new(),
                     call_id: String::new(),
                     progress: true,
+                    profiles: None,
                 })
                 .await
                 .unwrap();

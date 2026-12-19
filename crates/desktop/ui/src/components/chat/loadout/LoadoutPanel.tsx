@@ -3,6 +3,7 @@ import { cn } from 'cn'
 import { errorText } from '@/components/settings/shared'
 import { groupLabel, stateLabel } from '@/components/profiles/format'
 import { groupIds, useGroupMeta } from '@/components/profiles/queries'
+import { SessionSubagentExceed } from '@/components/profiles/SubagentExceed'
 import { Button } from '@/components/ui/button'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
 import type { SessionLoadoutInfo } from '@/rpc/bindings/method.agent.output'
@@ -167,6 +168,7 @@ export function LoadoutPanel({ session, locked, onRestart, className }: { sessio
       ) : (
         <LoadoutBody info={q.data} />
       )}
+      <SessionSubagentExceed session={session} />
       {onRestart && (
         <div className="flex flex-col items-start gap-2 border-t border-border-subtle pt-3">
           <p id={why} className="text-xs text-fg-secondary">{locked ? `${LOCKED_REASON}: restarting on other profiles is not possible here.` : APPLY_NOTE}</p>

@@ -5,6 +5,7 @@ import { ChipPicker, mcpName, mcpValue } from '@/components/profiles/pickers'
 import { type AgentProfilesDraft, changed, draftOf, groupOfEntry, splitEntries, wireOf } from '@/components/profiles/agent-draft'
 import { type AgentLoadoutMeasure, useAgentLoadoutMeasure, useSetAgentProfiles, useToolGroups } from '@/components/profiles/agent-queries'
 import { STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
+import { AgentSubagentExceed } from '@/components/profiles/SubagentExceed'
 import { groupIds, useGroupMeta, useMcpOptions, useProfiles, useSkillOptions, useToolOptions } from '@/components/profiles/queries'
 import { type GroupRow, type GroupSourceDetail, type Source, type Stacked, type StackInput, type StackProfile, groupSourceDetail, stackLoadout } from '@/components/profiles/stack'
 import { THEUTH } from '@/components/tasks/helpers'
@@ -203,6 +204,7 @@ function AgentProfiles({ file }: { file: AgentFile }) {
             ids={ids}
             labels={meta.labels}
           />
+          <AgentSubagentExceed file={file} />
         </div>
       </div>
       <footer className="sticky bottom-0 mt-auto flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle bg-background px-4 py-2">

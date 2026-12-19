@@ -1214,6 +1214,7 @@ mod tests {
             state: GroupState::Off,
             fallback_loadout: None,
             fallback_overrides: None,
+            bound_to_parent: false,
         })
         .await
         .unwrap();
@@ -1224,6 +1225,7 @@ mod tests {
             state: GroupState::Included,
             fallback_loadout: None,
             fallback_overrides: None,
+            bound_to_parent: false,
         })
         .await
         .unwrap();
@@ -1235,6 +1237,7 @@ mod tests {
             state: GroupState::Included,
             fallback_loadout: None,
             fallback_overrides: None,
+            bound_to_parent: false,
         })
         .await
         .unwrap();
@@ -1246,6 +1249,7 @@ mod tests {
             state: GroupState::Included,
             fallback_loadout: None,
             fallback_overrides: None,
+            bound_to_parent: false,
         })
         .await
         .unwrap();
@@ -1400,5 +1404,142 @@ mod tests {
         assert!(!reset_live.contains("plugin_list"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A subagent's per-session switch never turns on more than its parent has right now
+    /// unless an owner override unbinds it (`bound_to_parent: false`); turning things off is
+    /// always allowed. A ceiling root ([`crate::SetCapRoot`]) stops the parent's cap.
+    #[tokio::test]
+    async fn a_bound_subagents_switch_stays_within_its_parent_and_a_cap_root_stops_the_walk() {
+        use crate::{EffectiveCap, SetCap, SetCapRoot, SetParent};
+        let reg = crate::registry::tests::registry(
+            vec![native("sandbox_list"), mcp("kubernetes", "k8s_pods")],
+            None,
+        );
+        let (parent, child) = (SessionId::new(), SessionId::new());
+        // `coding`: sandbox and browser on request, no MCP.
+        let coding = resolve_profiles(&[builtin_profile("coding").unwrap()], &[], &[], 0).unwrap();
+        assert_eq!(
+            coding.effective_group_state("sandbox"),
+            GroupState::OnRequest
+        );
+        for s in [parent, child] {
+            reg.ask(SetLoadout {
+                session: s,
+                loadout: Some(coding.clone()),
+            })
+            .await
+            .unwrap();
+        }
+        reg.ask(SetParent {
+            session: child,
+            parent,
+        })
+        .await
+        .unwrap();
+        let set = |kind, id: &str, state, bound_to_parent| SetSessionToolOverride {
+            session: child,
+            target_kind: kind,
+            target_id: id.into(),
+            state,
+            fallback_loadout: None,
+            fallback_overrides: None,
+            bound_to_parent,
+        };
+
+        let e = reg
+            .ask(set(
+                ToolOverrideKind::Group,
+                "sandbox",
+                GroupState::Included,
+                true,
+            ))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("group `sandbox` is on request for this subagent's parent"),
+            "{e}"
+        );
+        let e = reg
+            .ask(set(
+                ToolOverrideKind::Mcp,
+                "kubernetes",
+                GroupState::Included,
+                true,
+            ))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("MCP server `kubernetes` is off"), "{e}");
+        // Within the parent, or narrower: fine.
+        reg.ask(set(
+            ToolOverrideKind::Group,
+            "sandbox",
+            GroupState::OnRequest,
+            true,
+        ))
+        .await
+        .unwrap();
+        reg.ask(set(ToolOverrideKind::Group, "files", GroupState::Off, true))
+            .await
+            .unwrap();
+        // Once the parent itself has it on, the child may too.
+        reg.ask(SetSessionToolOverride {
+            session: parent,
+            ..set(
+                ToolOverrideKind::Mcp,
+                "kubernetes",
+                GroupState::Included,
+                false,
+            )
+        })
+        .await
+        .unwrap();
+        reg.ask(set(
+            ToolOverrideKind::Mcp,
+            "kubernetes",
+            GroupState::Included,
+            true,
+        ))
+        .await
+        .unwrap();
+        // An owner override unbinds it.
+        reg.ask(set(
+            ToolOverrideKind::Group,
+            "sandbox",
+            GroupState::Included,
+            false,
+        ))
+        .await
+        .unwrap();
+
+        reg.ask(SetCap {
+            session: parent,
+            cap: Some(Risk::ReadOnly),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reg.ask(EffectiveCap(child)).await.unwrap(),
+            Some(Risk::ReadOnly)
+        );
+        reg.ask(SetCapRoot {
+            session: child,
+            root: true,
+        })
+        .await
+        .unwrap();
+        assert_eq!(reg.ask(EffectiveCap(child)).await.unwrap(), None);
+        reg.ask(SetCap {
+            session: child,
+            cap: Some(Risk::Mutating),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reg.ask(EffectiveCap(child)).await.unwrap(),
+            Some(Risk::Mutating)
+        );
     }
 }

@@ -98,6 +98,7 @@ function makeOpsFile(): AgentFile {
     profile: null,
     streams: 1,
     suggestions: false,
+    subagents_exceed_parent: false,
     fallback: [{ model: 'anthropic/claude-sonnet-5-5', harness: null }],
     tail_high_bytes: null,
     tail_high_share: null,

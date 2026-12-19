@@ -46,6 +46,17 @@ pub trait BoardsApi {
     /// Write `agents/<name>.md` from `file` (create or replace) — the file editor's save (67 §12).
     #[method(name = "agent_put", with_extensions)]
     async fn agent_put(&self, file: roster::AgentFile) -> RpcResult<()>;
+    /// Set the owner's per-agent switch `subagents_exceed_parent` (`agents/<name>.md`): this
+    /// agent's subagents may get a broader profile and risk ceiling than their parent session.
+    /// Only the owner's own press (the Agents view); an agent's call, a guest or a forwarded
+    /// call is refused, as is `theuth` (its desk runs on Everything). Applies to spawns from
+    /// now on.
+    #[method(name = "agent_subagents_exceed_set", with_extensions)]
+    async fn agent_subagents_exceed_set(
+        &self,
+        name: String,
+        on: bool,
+    ) -> RpcResult<roster::AgentFile>;
     /// 245: Set an agent's `profiles`, `tools_extra`, and `never` lists (`agents/<name>.md`).
     /// Refused on `theuth` when narrower than Everything; applies on the agent's next session.
     #[method(name = "agent_profiles_set")]
@@ -218,10 +229,13 @@ impl BoardsApiServer for Server {
     async fn agent_put(&self, ext: &Extensions, file: roster::AgentFile) -> RpcResult<()> {
         let actor = roster_actor()?;
         let next_envs = roster::file::normalize_environments(file.environments.clone());
-        let old_envs = actor
+        let old = actor
             .ask(roster::GetAgent(file.name.to_string()))
             .await
-            .map(|f| f.environments)
+            .ok();
+        let old_envs = old
+            .as_ref()
+            .map(|f| f.environments.clone())
             .unwrap_or_default();
         if roster::file::widens_environments(&old_envs, &next_envs)
             && !secrets::rpc::human_press(ext)
@@ -232,6 +246,10 @@ impl BoardsApiServer for Server {
                 None::<()>,
             ));
         }
+        let old_exceed = old.as_ref().is_some_and(|f| f.subagents_exceed_parent);
+        if file.subagents_exceed_parent != old_exceed && !owner_press(ext) {
+            return Err(exceed_refused());
+        }
         actor
             .ask(roster::PutAgent(file))
             .await
@@ -241,6 +259,29 @@ impl BoardsApiServer for Server {
                 }
                 e => rpc_core::failed(e.to_string()),
             })
+    }
+
+    async fn agent_subagents_exceed_set(
+        &self,
+        ext: &Extensions,
+        name: String,
+        on: bool,
+    ) -> RpcResult<roster::AgentFile> {
+        if !owner_press(ext) {
+            return Err(exceed_refused());
+        }
+        let actor = roster_actor()?;
+        let mut file = send(&actor, roster::GetAgent(name)).await?;
+        if file.name.is_default() {
+            return Err(jsonrpsee::types::ErrorObjectOwned::owned(
+                -32602,
+                "theuth's desk runs on Everything; use the harness-wide switch in Settings › Agent › Profiles",
+                None::<()>,
+            ));
+        }
+        file.subagents_exceed_parent = on;
+        send(&actor, roster::PutAgent(file.clone())).await?;
+        Ok(file)
     }
 
     async fn agent_profiles_set(
@@ -493,4 +534,18 @@ fn one_outcome(out: Vec<roster::attention::AttentionOutcome>) -> RpcResult<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// The owner's own press on this engine: a local, non-guest, non-internal peer (an agent's
+/// RPC call is the internal peer) and not a call forwarded from another engine.
+fn owner_press(ext: &Extensions) -> bool {
+    secrets::rpc::human_press(ext) && ext.get::<agent::rpc_forward::Forwarded>().is_none()
+}
+
+fn exceed_refused() -> jsonrpsee::types::ErrorObjectOwned {
+    jsonrpsee::types::ErrorObjectOwned::owned(
+        rpc_core::UNAUTHORIZED,
+        "letting an agent's subagents exceed their parent's tools is the owner's own setting (the Agents view or the owner's chat)",
+        None::<()>,
+    )
 }

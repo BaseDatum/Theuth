@@ -70,6 +70,7 @@ use super::*;
             skills: Vec::new(),
             call_id: call_id.into(),
             progress: true,
+            profiles: None,
         };
 
         let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
@@ -117,6 +118,7 @@ use super::*;
             skills: Vec::new(),
             call_id: call_id.into(),
             progress: true,
+            profiles: None,
         };
 
         let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
@@ -334,6 +336,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
                 progress: true,
+                profiles: None,
             })
             .await
             .expect("spawn must succeed when only a stale resume=Off wait row exists");
@@ -416,6 +419,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
                 progress: true,
+                profiles: None,
             })
             .await
             .expect("spawn must succeed when only a skipped queued wait row exists");
@@ -509,6 +513,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
                 progress: true,
+                profiles: None,
             })
             .await
             .expect("spawn must succeed after spared child result delivery");

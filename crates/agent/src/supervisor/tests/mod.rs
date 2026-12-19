@@ -22,6 +22,7 @@ mod sessions;
 mod settings;
 mod skill_ops;
 mod startup;
+mod subagent_profiles;
 include!("subagent_waiting_activity_tests.rs");
 mod turns;
 
@@ -729,6 +730,7 @@ mod turns;
             skills: Vec::new(),
             call_id: String::new(),
             progress: true,
+            profiles: None,
         }
     }
 

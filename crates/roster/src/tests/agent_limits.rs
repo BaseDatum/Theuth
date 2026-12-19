@@ -1195,6 +1195,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 skills: Vec::new(),
                 call_id: "c1".into(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();
@@ -1212,6 +1213,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 skills: Vec::new(),
                 call_id: "c2".into(),
                 progress: true,
+                profiles: None,
             })
             .await
             .unwrap();
@@ -1253,6 +1255,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                             roles: None,
                         },
                         paused: Some(false),
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, child),
                 )

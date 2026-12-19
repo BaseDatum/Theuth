@@ -1873,6 +1873,7 @@
                     skills: args.skills,
                     call_id: "call-default-progress".into(),
                     progress: args.progress,
+                    profiles: None,
                 })
                 .await
                 .unwrap();

@@ -111,4 +111,35 @@ impl Store {
             )
             .collect())
     }
+
+    /// Whether the owner switched on "subagents may exceed this session" for `session`
+    /// (`session_subagent_exceed`).
+    pub async fn session_subagents_exceed(&self, session: SessionId) -> anyhow::Result<bool> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT session_id FROM session_subagent_exceed WHERE session_id = ?")
+                .bind(session.to_string())
+                .fetch_optional(&self.read)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    /// Set or clear the owner's "subagents may exceed this session" switch for `session`.
+    pub async fn set_session_subagents_exceed(
+        &self,
+        session: SessionId,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        let q = if on {
+            "INSERT OR IGNORE INTO session_subagent_exceed (session_id) VALUES (?)"
+        } else {
+            "DELETE FROM session_subagent_exceed WHERE session_id = ?"
+        };
+        sqlx::query(q)
+            .bind(session.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }

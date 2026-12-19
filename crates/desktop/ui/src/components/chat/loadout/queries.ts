@@ -6,6 +6,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { SessionLoadout, SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useSessionField } from '@/store/sessions'
+import { notify } from '@/lib/notify'
 
 export const loadoutKey = (session: string) => ['session-loadout', session] as const
 
@@ -62,12 +63,16 @@ export function lockedToEverything(row: Pick<SessionSummary, 'parent' | 'desk' |
 
 export type RestartVars = { profiles: string[]; tools_extra: string[] | null; never: string[] | null }
 
-/** `session_restart_with_profiles(session, profiles, tools_extra, never)`; a failure is read from `.error`, not toasted. */
+/** `session_restart_with_profiles(session, profiles, tools_extra, never)`; a failure is read from `.error`, not toasted; what the parent's limits dropped is. */
 export function useRestartWithProfiles(session: string, opts: { onSuccess: (newSession: string) => void }) {
   const api = useApi()
   return useAction((v: RestartVars) => api.session_restart_with_profiles(session, v.profiles, v.tools_extra, v.never), {
     keys: [queryKeys.sessions],
-    onSuccess: (result) => opts.onSuccess(result.new_session),
+    onSuccess: (result) => {
+      // A restarted subagent keeps its parent's tools or fewer (unless the owner allows more): say what that cut.
+      if (result.dropped && result.dropped.length > 0) notify(`Limited to the parent’s tools; dropped: ${result.dropped.join(', ')}`)
+      opts.onSuccess(result.new_session)
+    },
     onError: () => undefined,
   })
 }

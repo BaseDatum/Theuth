@@ -4,6 +4,7 @@ import { ChevronDown, ChevronLeft, Copy, LayoutTemplate, Plus, Sparkles, Users }
 import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
 import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
+import { HarnessSubagentExceed } from '@/components/profiles/SubagentExceed'
 import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokenDelta, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
@@ -151,6 +152,7 @@ function ProfilesPanel() {
       <p className="max-w-prose text-[13px] text-fg-secondary">
         A profile is a bundle of tool groups, skills and MCP servers. A session gets its profiles when it starts and keeps them until it ends: a change here applies from the next session, not to chats that are already running.
       </p>
+      <HarnessSubagentExceed />
       <div className="flex min-w-0 flex-col gap-6 @xl:flex-row @xl:items-start" inert={mobile && open !== null ? true : undefined}>
         <aside aria-label="Profiles" className="w-full min-w-0 @xl:sticky @xl:top-0 @xl:w-72 @xl:shrink-0 @3xl:w-80">
           <div className="mb-3 flex flex-col gap-1.5">

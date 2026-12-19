@@ -69337,6 +69337,14 @@
       "method.agent.output.RestartWithProfilesResult": {
         "description": "Wire reply of `session_restart_with_profiles`.",
         "properties": {
+          "dropped": {
+            "default": [],
+            "description": "What the parent's limits removed from the requested profiles (a restarted subagent\ngets its parent's tools or fewer unless the owner allows more); empty otherwise.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "loadout": {
             "allOf": [
               {
@@ -69365,7 +69373,8 @@
         "required": [
           "old_session",
           "new_session",
-          "loadout"
+          "loadout",
+          "dropped"
         ],
         "type": "object"
       },
@@ -72063,6 +72072,32 @@
         "required": [
           "style",
           "cells"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.SubagentExceedState": {
+        "description": "The owner overrides that let a session's subagents get a broader profile and risk ceiling\nthan the session itself; any one of them is enough. Readable by anyone, written only by the\nowner (settings, the session menu, the agent's settings or the owner's chat).",
+        "properties": {
+          "agent": {
+            "description": "The roster agent the session works for, when its file allows it\n(`subagents_exceed_parent: true`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "description": "Harness-wide: `agent.subagents.exceed_parent`.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session's own switch (`false` without a session).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "harness",
+          "session",
+          "agent"
         ],
         "type": "object"
       },
@@ -84391,6 +84426,14 @@
       "method.agent.receiver.RestartWithProfilesResult": {
         "description": "Wire reply of `session_restart_with_profiles`.",
         "properties": {
+          "dropped": {
+            "default": [],
+            "description": "What the parent's limits removed from the requested profiles (a restarted subagent\ngets its parent's tools or fewer unless the owner allows more); empty otherwise.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "loadout": {
             "allOf": [
               {
@@ -87017,6 +87060,31 @@
         "required": [
           "style",
           "cells"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.SubagentExceedState": {
+        "description": "The owner overrides that let a session's subagents get a broader profile and risk ceiling\nthan the session itself; any one of them is enough. Readable by anyone, written only by the\nowner (settings, the session menu, the agent's settings or the owner's chat).",
+        "properties": {
+          "agent": {
+            "description": "The roster agent the session works for, when its file allows it\n(`subagents_exceed_parent: true`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "description": "Harness-wide: `agent.subagents.exceed_parent`.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session's own switch (`false` without a session).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "harness",
+          "session"
         ],
         "type": "object"
       },
@@ -159885,6 +159953,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "subagents_exceed_parent": {
+            "default": false,
+            "description": "The owner's per-agent switch (`subagents_exceed_parent: true` in `agents/<name>.md`):\nsubagents of this agent's sessions may get a broader profile and risk ceiling than\ntheir parent. Written only by the owner — the Agents view or the owner's chat, never a\ndesk's `agent_put` or a proposal.",
+            "type": "boolean"
+          },
           "suggestions": {
             "default": false,
             "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
@@ -161612,6 +161685,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "subagents_exceed_parent": {
+            "default": false,
+            "description": "The owner's per-agent switch (`subagents_exceed_parent: true` in `agents/<name>.md`):\nsubagents of this agent's sessions may get a broader profile and risk ceiling than\ntheir parent. Written only by the owner — the Agents view or the owner's chat, never a\ndesk's `agent_put` or a proposal.",
+            "type": "boolean"
+          },
           "suggestions": {
             "default": false,
             "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
@@ -161724,6 +161802,7 @@
           "suggestions",
           "fallback",
           "limits",
+          "subagents_exceed_parent",
           "body"
         ],
         "type": "object"
@@ -165346,6 +165425,11 @@
             "maximum": 255,
             "minimum": 0,
             "type": "integer"
+          },
+          "subagents_exceed_parent": {
+            "default": false,
+            "description": "The owner's per-agent switch (`subagents_exceed_parent: true` in `agents/<name>.md`):\nsubagents of this agent's sessions may get a broader profile and risk ceiling than\ntheir parent. Written only by the owner — the Agents view or the owner's chat, never a\ndesk's `agent_put` or a proposal.",
+            "type": "boolean"
           },
           "suggestions": {
             "default": false,
@@ -204391,6 +204475,40 @@
       "x-theuth-owner": "roster"
     },
     {
+      "name": "agent_subagents_exceed_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.roster.output.AgentFile"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.roster.receiver.AgentFile"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
+    },
+    {
       "name": "agents_list",
       "paramStructure": "by-position",
       "params": [],
@@ -229394,6 +229512,32 @@
       "x-theuth-owner": "talk"
     },
     {
+      "name": "session_subagent_exceed",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.SubagentExceedState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.SubagentExceedState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "session_suffix",
       "paramStructure": "by-position",
       "params": [
@@ -231935,6 +232079,40 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "set_session_subagent_exceed",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.SubagentExceedState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.SubagentExceedState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "set_session_suffix",
       "paramStructure": "by-position",
       "params": [
@@ -232344,6 +232522,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_subagents_exceed_parent",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
         }
       },
       "x-theuth-audience": "owner",
@@ -234281,6 +234485,23 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.StopChildReceipt"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "subagents_exceed_parent",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
         }
       },
       "x-theuth-audience": "owner",

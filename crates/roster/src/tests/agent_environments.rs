@@ -671,6 +671,7 @@ fn draft_archived_and_unknown_environments_are_refused() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec![bad])),
                         paused: Some(false),
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, owner_chat),
                 )
@@ -796,6 +797,7 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
                 AgentPutArgs {
                     agent: propose_with_envs("ops", Some(vec!["env-a"])),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 tool_cx(&data, theuth_desk),
             )
@@ -841,6 +843,7 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
                 AgentPutArgs {
                     agent: propose_with_envs("ops", Some(vec!["env-a", "env-b", "env-c"])),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 tool_cx(&data, theuth_desk),
             )
@@ -854,6 +857,7 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
                 AgentPutArgs {
                     agent: propose_with_envs("ops", Some(vec!["env-a"])),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 tool_cx(&data, ops_desk),
             )
@@ -867,6 +871,7 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
                 AgentPutArgs {
                     agent: propose_with_envs("ops", Some(vec!["env-a"])),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 tool_cx(&data, theuth_desk),
             )
@@ -905,6 +910,7 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
                 AgentPutArgs {
                     agent: propose_with_envs("ops", Some(vec!["env-a", "env-c"])),
                     paused: None,
+                    subagents_exceed_parent: None,
                 },
                 tool_cx(&data, owner_chat),
             )
@@ -1601,6 +1607,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1626,6 +1633,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a", "env-b"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1653,6 +1661,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: budget_args,
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1673,6 +1682,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: limits_args,
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1703,6 +1713,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a", "env-b", "env-c"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_subagent),
                 )
@@ -1730,6 +1741,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a", "env-b", "env-c"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1833,6 +1845,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a", "env-b", "env-c"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, theuth_desk),
                 )
@@ -1901,6 +1914,7 @@ fn root_theuth_desk_widens_environments_only_on_direct_owner_turn() {
                     AgentPutArgs {
                         agent: propose_with_envs("ops", Some(vec!["env-a", "env-b", "env-c"])),
                         paused: None,
+                        subagents_exceed_parent: None,
                     },
                     tool_cx(&data, ops_desk),
                 )

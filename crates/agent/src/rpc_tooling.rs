@@ -342,6 +342,23 @@ pub trait AgentToolingApi {
     /// to its profile baseline and harness-wide settings.
     #[method(name = "reset_session_tool_overrides", with_extensions)]
     async fn reset_session_tool_overrides(&self, session: SessionId) -> RpcResult<()>;
+    /// The owner overrides that let `session`'s subagents get a broader profile and risk
+    /// ceiling than `session` itself: harness-wide, the session's own switch, and the roster
+    /// agent it works for. Readable by anyone who may read the session.
+    #[method(name = "session_subagent_exceed", with_extensions)]
+    async fn session_subagent_exceed(
+        &self,
+        session: SessionId,
+    ) -> RpcResult<agent::SubagentExceedState>;
+    /// Set the owner's per-session switch "subagents may exceed this session's tools". Only
+    /// the owner's own press on the engine that runs the session; an agent's call (the
+    /// internal peer), a guest or a forwarded call is refused.
+    #[method(name = "set_session_subagent_exceed", with_extensions)]
+    async fn set_session_subagent_exceed(
+        &self,
+        session: SessionId,
+        on: bool,
+    ) -> RpcResult<agent::SubagentExceedState>;
     /// Create or update a custom tool category in this engine's `config.yaml`.
     #[method(name = "upsert_tool_category", with_extensions)]
     async fn upsert_tool_category(
@@ -630,6 +647,53 @@ impl AgentToolingApiServer for Server {
         ))
     }
 
+    async fn session_subagent_exceed(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<agent::SubagentExceedState> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(ext, session, "session_subagent_exceed", (session,)).await?
+        {
+            return Ok(r);
+        }
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::GetSubagentExceed {
+                session: Some(session),
+            },
+        )
+        .await
+    }
+
+    async fn set_session_subagent_exceed(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        on: bool,
+    ) -> RpcResult<agent::SubagentExceedState> {
+        if !secrets::rpc::human_press(ext) || ext.get::<forward::Forwarded>().is_some() {
+            return Err(ErrorObjectOwned::owned(
+                rpc_core::UNAUTHORIZED,
+                "letting subagents exceed this session's tools is the owner's own setting: switch it in the session menu on the engine that runs the session",
+                None::<()>,
+            ));
+        }
+        self.authorize(ext, session).await?;
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::SetSessionSubagentsExceed { session, on },
+        )
+        .await?;
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::GetSubagentExceed {
+                session: Some(session),
+            },
+        )
+        .await
+    }
+
     async fn set_session_tool_override(
         &self,
         ext: &Extensions,
@@ -655,6 +719,8 @@ impl AgentToolingApiServer for Server {
         )
         .await
         .ok();
+        // Unknown context: a subagent stays bounded (fail closed; a root has no parent).
+        let bound_to_parent = ctx.as_ref().is_none_or(|c| c.bound_to_parent);
         let registry = rpc_core::lookup::<ToolRegistry>(tools::REGISTRY_ACTOR)?;
         match registry
             .ask(SetSessionToolOverride {
@@ -664,6 +730,7 @@ impl AgentToolingApiServer for Server {
                 state,
                 fallback_loadout: ctx.as_ref().map(|c| c.loadout.clone()),
                 fallback_overrides: ctx.map(|c| c.persisted_hidden),
+                bound_to_parent,
             })
             .await
         {

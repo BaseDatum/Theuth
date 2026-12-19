@@ -39,6 +39,7 @@ export const agentFile = (name: string, over: Partial<AgentFile> = {}): AgentFil
   profile: null,
   streams: 1,
   suggestions: false,
+  subagents_exceed_parent: false,
   fallback: [],
   tail_high_bytes: null,
   tail_high_share: null,

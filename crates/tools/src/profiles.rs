@@ -671,6 +671,58 @@ impl SessionLoadout {
         }
     }
 
+    /// What a narrowed loadout (`self`, e.g. the result of [`Self::intersect`]) took away from
+    /// `requested`, one human-readable entry each: `group browser (included → on_request)`,
+    /// `mcp:prod`, `all MCP servers`, `skill:k8s`, `all skills`, `tool:x`. Empty when `self`
+    /// grants everything `requested` asked for.
+    #[must_use]
+    pub fn dropped_from(&self, requested: &Self) -> Vec<String> {
+        let name = |s: GroupState| match s {
+            GroupState::Off => "off",
+            GroupState::OnRequest => "on_request",
+            GroupState::Included => "included",
+        };
+        let mut out = Vec::new();
+        for cat in CATEGORIES {
+            let want = requested.effective_group_state(cat.id);
+            let got = self.effective_group_state(cat.id);
+            if got < want {
+                out.push(format!("group {} ({} → {})", cat.id, name(want), name(got)));
+            }
+        }
+        let want_all_mcp =
+            !requested.never_all_mcp && (requested.is_everything || requested.all_mcp);
+        let got_all_mcp = !self.never_all_mcp && (self.is_everything || self.all_mcp);
+        if want_all_mcp && !got_all_mcp {
+            out.push("all MCP servers".to_owned());
+        }
+        for s in &requested.mcp_servers {
+            if requested.is_mcp_server_callable(s) && !self.is_mcp_server_callable(s) {
+                out.push(format!("mcp:{s}"));
+            }
+        }
+        let want_all_skills = requested.is_everything || requested.all_skills;
+        if want_all_skills && !(self.is_everything || self.all_skills) {
+            out.push("all skills".to_owned());
+        }
+        for s in &requested.skills {
+            if !self.is_skill_allowed(s) {
+                out.push(format!("skill:{s}"));
+            }
+        }
+        for t in &requested.extra_tools {
+            if requested.mcp_only_extra_tools.contains(t)
+                || requested.extra_tool_mcp_servers.contains_key(t)
+            {
+                continue;
+            }
+            if requested.is_native_tool_callable(t) && !self.is_native_tool_callable(t) {
+                out.push(format!("tool:{t}"));
+            }
+        }
+        out
+    }
+
     /// MCP servers on which `tool_name` is callable under this loadout (before applying
     /// a combined `never_mcp` set).
     fn mcp_scope_for_tool(&self, tool_name: &str) -> McpToolScope {

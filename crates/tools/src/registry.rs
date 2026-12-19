@@ -962,6 +962,9 @@ pub struct ToolRegistry {
     /// listed for nor runnable by the session or its subagents, except
     /// [`CAP_EXEMPT`]. In memory only, like `hidden`.
     cap: HashMap<SessionId, Risk>,
+    /// Sessions where the [`Self::cap`] walk up `parents` stops ([`SetCapRoot`]): a subagent
+    /// the owner let exceed its parent keeps only its own ceiling. In memory only, like `cap`.
+    cap_roots: HashSet<SessionId>,
     /// 183 §14.6 (W-39): a contact's turn in an exported chat, from [`SetTurnCap`]; read
     /// beside `cap` (the stricter wins, down the tree), never written into it.
     turn_cap: HashMap<SessionId, Risk>,
@@ -1832,6 +1835,42 @@ impl Message<SetCap> for ToolRegistry {
     }
 }
 
+/// `ask`: make `session` a ceiling root (`root: true`) — [`EffectiveCap`] and the cap check
+/// stop at it, so only its own [`SetCap`] (and its own turn cap) bound it and its
+/// subagents, not its ancestors'. Set only for a subagent the owner allowed to exceed its
+/// parent; `root: false` puts it back under its ancestors.
+#[derive(Clone, Copy, Debug)]
+pub struct SetCapRoot {
+    /// The subagent.
+    pub session: SessionId,
+    /// Whether the ancestor walk stops at it.
+    pub root: bool,
+}
+
+impl Message<SetCapRoot> for ToolRegistry {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetCapRoot, _: &mut Context<Self, Self::Reply>) {
+        if m.root {
+            self.cap_roots.insert(m.session);
+        } else {
+            self.cap_roots.remove(&m.session);
+        }
+    }
+}
+
+/// `ask` → `bool`: whether `session` is a ceiling root ([`SetCapRoot`]).
+#[derive(Clone, Copy, Debug)]
+pub struct IsCapRoot(pub SessionId);
+
+impl Message<IsCapRoot> for ToolRegistry {
+    type Reply = bool;
+
+    async fn handle(&mut self, m: IsCapRoot, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.cap_roots.contains(&m.0)
+    }
+}
+
 /// `tell` (183 §14.6, W-39): a turn-scoped ceiling beside [`SetCap`] for a contact's turn in
 /// an exported chat; the stricter of the two wins in `capped`, and the session's own
 /// [`SetCap`] entry is never overwritten or cleared. `None` ends it (`TurnFinished`, cancel).
@@ -2206,6 +2245,7 @@ impl Message<Forget> for ToolRegistry {
             self.session_secret_allow.remove(s);
             self.pin.remove(s);
             self.cap.remove(s);
+            self.cap_roots.remove(s);
             self.turn_cap.remove(s);
             self.allow_only.remove(s);
             self.turn_allow_only.remove(s);
@@ -2812,6 +2852,95 @@ impl ToolRegistry {
         }
     }
 
+    /// The refusal when setting `target` to `state` on subagent `session` would give it more
+    /// than its parent has right now (the parent's frozen loadout under its own and its
+    /// ancestors' per-session overrides); `None` when it stays within, or `session` has no
+    /// parent here. A category exceeds when any non-base group in it would.
+    fn exceeds_parent(
+        &self,
+        session: SessionId,
+        kind: crate::effective_tools::ToolOverrideKind,
+        target: &str,
+        state: crate::profiles::GroupState,
+        native_by_group: &HashMap<&'static str, Vec<String>>,
+    ) -> Option<String> {
+        use crate::effective_tools::{McpOverride, ToolOverrideKind, mcp_override_in_chain};
+        use crate::profiles::GroupState;
+        let parent = *self.parents.get(&session)?;
+        let loadout = self.effective_loadout(parent);
+        let chain = self.hidden_chain(parent);
+        let group_state = |g: &str| {
+            let tools = native_by_group.get(g).cloned().unwrap_or_default();
+            crate::effective_tools::resolve_group_state(
+                g,
+                categories::default_category_for_group(g),
+                &tools,
+                &self.builtins_disabled,
+                loadout,
+                &chain,
+            )
+            .effective_state
+        };
+        let refusal = |what: String, has: GroupState| {
+            let has = match has {
+                GroupState::Off => "off",
+                GroupState::OnRequest => "on request",
+                GroupState::Included => "on",
+            };
+            Some(format!(
+                "{what} is {has} for this subagent's parent; a subagent never gets more than its \
+                 parent unless the owner allows it (on the parent session, on its agent, or in \
+                 Settings › Agent › Profiles)"
+            ))
+        };
+        match kind {
+            ToolOverrideKind::Group => {
+                let g = target
+                    .strip_prefix(BUILTIN_CATEGORY_PREFIX)
+                    .unwrap_or(target);
+                builtins::category(g)?;
+                let has = group_state(g);
+                (state > has)
+                    .then(|| refusal(format!("group `{g}`"), has))
+                    .flatten()
+            }
+            ToolOverrideKind::Category => {
+                let cat = target.strip_prefix(TOOL_CATEGORY_PREFIX).unwrap_or(target);
+                CATEGORIES
+                    .iter()
+                    .filter(|c| categories::default_category_for_group(c.id) == cat)
+                    .find_map(|c| {
+                        let has = group_state(c.id);
+                        (state > has)
+                            .then(|| refusal(format!("group `{}` (in `{cat}`)", c.id), has))
+                            .flatten()
+                    })
+            }
+            ToolOverrideKind::Mcp => {
+                let bare = target
+                    .strip_prefix(MCP_SERVER_HIDE_PREFIX)
+                    .unwrap_or(target);
+                let assigned = self
+                    .categories
+                    .mcp_assignments
+                    .get(bare)
+                    .map(String::as_str);
+                let has = match mcp_override_in_chain(&chain, bare, assigned) {
+                    McpOverride::On => GroupState::Included,
+                    McpOverride::Ask => GroupState::OnRequest,
+                    McpOverride::OffByServer | McpOverride::OffByCategory => GroupState::Off,
+                    McpOverride::None => match loadout {
+                        Some(l) if !l.is_mcp_server_callable(bare) => GroupState::Off,
+                        _ => GroupState::Included,
+                    },
+                };
+                (state > has)
+                    .then(|| refusal(format!("MCP server `{bare}`"), has))
+                    .flatten()
+            }
+        }
+    }
+
     fn category_exists(&self, id: &str) -> bool {
         categories::default_category(id).is_some()
             || self.categories.custom.iter().any(|c| c.id == id)
@@ -3344,6 +3473,9 @@ impl ToolRegistry {
         loop {
             if let Some(c) = self.cap.get(&cur) {
                 cap = Some(cap.map_or(*c, |k| k.min(*c)));
+            }
+            if self.cap_roots.contains(&cur) {
+                return cap;
             }
             match self.parents.get(&cur) {
                 Some(p) => cur = *p,
@@ -5301,6 +5433,10 @@ pub struct SetSessionToolOverride {
     pub fallback_loadout: Option<crate::profiles::SessionLoadout>,
     /// Optional persisted `hidden_tools` for a cold session not yet in `self.hidden`.
     pub fallback_overrides: Option<Vec<String>>,
+    /// The session is a subagent no owner override lets exceed its parent: turning a group,
+    /// MCP server or category on (or on request) beyond what the parent has right now is
+    /// refused. Ignored for a session with no parent.
+    pub bound_to_parent: bool,
 }
 
 impl Message<SetSessionToolOverride> for ToolRegistry {
@@ -5346,6 +5482,18 @@ impl Message<SetSessionToolOverride> for ToolRegistry {
         }
 
         let clean_id = m.target_id.trim();
+        if m.bound_to_parent
+            && m.state != crate::profiles::GroupState::Off
+            && let Some(reason) = self.exceeds_parent(
+                m.session,
+                m.target_kind,
+                clean_id,
+                m.state,
+                &native_by_group,
+            )
+        {
+            return Err(reason);
+        }
         match m.target_kind {
             crate::effective_tools::ToolOverrideKind::Group => {
                 let group_id = clean_id
@@ -7112,6 +7260,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             session_secret_allow: HashMap::new(),
             parents: HashMap::new(),
             cap: HashMap::new(),
+            cap_roots: HashSet::new(),
             turn_cap: HashMap::new(),
             allow_only: HashMap::new(),
             turn_allow_only: HashMap::new(),
@@ -7200,6 +7349,7 @@ pub(crate) mod tests {
             session_secret_allow: HashMap::new(),
             parents: HashMap::new(),
             cap: HashMap::new(),
+            cap_roots: HashSet::new(),
             turn_cap: HashMap::new(),
             allow_only: HashMap::new(),
             turn_allow_only: HashMap::new(),

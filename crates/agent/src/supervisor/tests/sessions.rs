@@ -1217,6 +1217,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await;
         assert_eq!(
@@ -1238,6 +1239,7 @@ use super::*;
                 skills: Vec::new(),
                 call_id: String::new(),
                 progress: true,
+                profiles: None,
             })
             .await;
         assert!(

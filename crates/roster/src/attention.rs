@@ -4985,6 +4985,7 @@ mod tests {
                 environments: Vec::new(),
                 roles: Vec::new(),
                 body: "x".into(),
+                subagents_exceed_parent: false,
             },
             status,
             desk: None,

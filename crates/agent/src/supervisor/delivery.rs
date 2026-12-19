@@ -19,10 +19,11 @@ pub const OBSERVED: &str = "watch-only: the harness runs this subagent; open or 
 /// 141 §5.4: the peer-address refusal (`send_message`, peer intake).
 pub const OBSERVED_PEER: &str = "watch-only harness subagent — message its parent";
 
-/// `ask` → `Result<(name, child, queued), String>`: create a child session and
-/// start it on `task`. `queued` is the notice for the parent when every slot
-/// of the child's pool is busy (01 §2.6): the brief runs when one frees, and
-/// messages sent meanwhile are delivered after it. Returns before the child
+/// `ask` → `Result<(name, child, notice), String>`: create a child session and
+/// start it on `task`. `notice` is what the parent should know beyond the spawn: the
+/// tools its own limits dropped from the request, and the queue notice when every slot
+/// of the child's pool is busy (01 §2.6: the brief runs when one frees, and
+/// messages sent meanwhile are delivered after it). Returns before the child
 /// runs; its result reaches the parent as a peer message from `session:<child>`
 /// through the durable intake (50 §7), when the child→parent route is on.
 #[derive(Clone, Debug)]
@@ -56,6 +57,10 @@ pub struct SpawnChild {
     /// end to the parent instead of suppressing interim turns until the final
     /// result (default `false`: quiet mode).
     pub progress: bool,
+    /// `spawn_subagent(profile)`: profile names to stack for the child; `None` gives it the
+    /// parent's own effective tools. Either way the child gets the parent's tools or fewer
+    /// unless an owner override ([`crate::SubagentExceedState`]) allows more.
+    pub profiles: Option<Vec<String>>,
 }
 
 /// Reply to [`Deliver`].
@@ -194,6 +199,13 @@ pub trait AgentLimitGate: Send + Sync {
         _args_hash: u64,
         _is_error: bool,
     ) {
+    }
+
+    /// The roster agent of `lineage` (`[session, parent, …, root]`) whose file lets its
+    /// sessions' subagents get broader tools than their parent (`subagents_exceed_parent`),
+    /// or `None` (the default: no agent allows it).
+    fn subagents_may_exceed(&self, _lineage: &[SessionId]) -> Option<String> {
+        None
     }
 }
 

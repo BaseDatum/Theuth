@@ -52,6 +52,7 @@ const mkFile = (name: string, title: string, reports_to: string, extra: Partial<
   profile: null,
   streams: 2,
   suggestions: false,
+  subagents_exceed_parent: false,
   fallback: [],
   tail_high_bytes: null,
   tail_high_share: null,

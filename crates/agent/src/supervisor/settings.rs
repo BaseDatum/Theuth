@@ -233,3 +233,61 @@ impl Message<crate::SetLoopFlag> for Agents {
         }
     }
 }
+
+impl Message<crate::SetSubagentsExceedParent> for Agents {
+    type Reply = Result<bool, String>;
+
+    async fn handle(
+        &mut self,
+        m: crate::SetSubagentsExceedParent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<bool, String> {
+        let path = self.rt.data_dir.join("config.yaml");
+        runtime::write_nested_config_value(
+            &path,
+            "agent",
+            "subagents",
+            "exceed_parent",
+            if m.on { "true" } else { "false" },
+        )
+        .map_err(|e| format!("config.yaml: {e}"))?;
+        Arc::make_mut(&mut self.cfg).subagents.exceed_parent = m.on;
+        Ok(m.on)
+    }
+}
+
+impl Message<crate::GetSubagentExceed> for Agents {
+    type Reply = crate::SubagentExceedState;
+
+    async fn handle(
+        &mut self,
+        m: crate::GetSubagentExceed,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> crate::SubagentExceedState {
+        self.subagent_exceed_state(m.session).await
+    }
+}
+
+impl Message<crate::SetSessionSubagentsExceed> for Agents {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: crate::SetSessionSubagentsExceed,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<(), String> {
+        let store = self.store_for(m.session);
+        if store
+            .session(m.session)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err(format!("unknown session {}", m.session));
+        }
+        store
+            .set_session_subagents_exceed(m.session, m.on)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+}
