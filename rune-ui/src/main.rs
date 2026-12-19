@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod bg;
 mod composer;
 mod composer_meta;
 mod icons;

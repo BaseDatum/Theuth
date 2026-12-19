@@ -1479,3 +1479,432 @@ All 18 Surface 3 scenes use deterministic fixture state (zero network I/O, `stat
 | `status-tray-expanded` | `light` | Session composer with `BackgroundArea` Folded Horizon drawer expanded (`TrayItems`, `SubagentStrip`, `DocsTray`, `LinksTray`, `HeldStrip`, `AdvisorPill`, `WebPill`, `DoubleChip`, `ToolEnvChips`, `ContactAllowStrip`) |
 | `status-stream-drawer` | `light` | Session with `StreamRail`, `StreamHeaderPills`, and docked `StreamDrawer` open |
 | `status-bar-dark` | `dark` | Dark-mode `StatusBar` + expanded tray + stream rail |
+
+
+---
+
+# Performance pass
+
+## P.0 Goal, Bar & Rune `63899f066..43fe33029` API Delta
+
+**Owner's bar**: `rune-ui` MUST look and behave **identically** to the current Surface 1–3 port (zero visual or behavioural regression; all 36 headless scenes deterministic with 0 `tools/overflow.py` violations), while emitting **zero** Rune debug performance warnings (`RUNE_PERF_WARN`) and **zero** main-thread stalls across all live interactions.
+
+**Rune fast-forward delta (`63899f066..43fe33029`, `/Users/sky/Develop/misc/rune`)**:
+- **Zero breaking API removals** affecting `rune-ui`.
+- **New debug warning**: `text-align-ignored` (`d6913e138`) now warns whenever `.align(...)` / `.align_y(...)` is called on a non-text element (`col()`, `row()`, `el()`). Four live sites exist in `rune-ui` (`artifact_card.rs:736`, `mermaid_card.rs:386`, `model3d_card.rs:1303`, `typst_card.rs:1603`).
+- **New/key perf APIs leveraged by this pass** (verified against `docs/api-index.md`, `docs/kit-api-index.md`, and `crates/rune/src/lib.rs`):
+  - `App::commit_budget(Duration)` & `App::stall_watchdog(Duration)` (`e80d5dfb0`): opt-in commit-time and UI-thread stall instrumentation.
+  - `El::hover_delays(enter: Duration, leave: Duration)` & `Tx::defer_hover_enter(delay: Duration)`: native delayed hover notifications so pointer sweeps across rail/menu rows emit zero commits.
+  - `WakeKey::new(u64)`, `Tx::wake_after_key(WakeKey, Duration)`, `Tx::wake_at_key(WakeKey, f64)`, `Tx::wake_at_unix_key(WakeKey, i64)`, `Tx::cancel_wake(WakeKey)`: coalesced, replaceable keyed wakes.
+  - `Tx::live_only()`: suppress view rebuild & layout when a handler only mutates `Live<T>` / `LiveShape` or non-rendered bookkeeping.
+  - `rune::LiveShape` + `El::live_shape(&LiveShape)` / `rune::canvas_live(&LiveShape)`: GPU-updated vector geometry without view commits or layout.
+  - `rune::LocalTime::at(epoch_ms: i64)` (`.offset` seconds east of UTC via OS `localtime_r`): zero-subprocess local UTC offset (`#![forbid(unsafe_code)]`-safe).
+  - `rune::task::spawn_background(name, work)` & `rune::Latest<T>`: managed off-thread work pool and latest-wins debounced background requests.
+  - `rune::memo(id, version, build)` & `El::cache()` / `El::cache_key(u64)`: view-tree memoization and offscreen texture caching.
+  - `Cx::layout_size(key)` / `Cx::layout_size_in(scope, key)`: size-only layout reads that do not depend on scroll offset.
+  - `El::virtual_rows_append_only()` + `El::virtual_rows_prefix_version(v)`: O(1) streaming tail appends without re-measuring prefix rows.
+  - `Markdown::on_link_key(key)` (plus `on_link_hover_key`, `link_pill_key`, `link_favicon_key`, `on_inline_text_key`) & `Highlighter::highlight_streaming(lang, code)`: required for `rune-kit` internal cache hits.
+
+---
+
+## P.1 Complete Rune Performance Warning-Class Table
+
+Every diagnostic Rune's debug perf tooling (`crates/rune-devtools/src/tooling/perf_warn*.rs`, `crates/rune-host/src/app/observability.rs`, `crates/rune-el/src/input/key_diagnostics.rs`) can emit:
+
+| Class | Source | Trigger / Threshold | Prescribed Rune Fix | Exact API Names |
+| --- | --- | --- | --- | --- |
+| `first-frame` | `perf_warn/launch.rs` | `setup + init + first view > 100 ms` (`APP_MS`) | Move IO, disk hydration, subprocess probes, and heavy setup out of `main`/`init`/first `view` into `App::on_ready` (or background threads); memoize static hero chrome | `App::on_ready`, `AppHandle::update`, `Tx::instant`, `rune::task::spawn_background`, `rune::memo` |
+| `stall` | `perf_warn.rs` + `runq.rs` | Any `init`, `poll`, `update`, or event handler wall time `> 8.0 ms` (`STALL_MS`) AND `blocked > 4.0 * cpu` (`STALL_CPU_RATIO`) with `major_faults == 0` | Move all file IO, subprocesses (`Command::new`), JSON decode, image decode, and `O(N^2)` work off the UI thread | `rune::Latest`, `rune::task::spawn_background`, `crate::bg::*`, `AppHandle::update` / `update_if`, `rune::LocalTime::at` |
+| `poll-round-cap` | `perf_warn.rs` | Follow-up `poll` rounds hit `MAX_POLL_ROUNDS` with work still queued | Never re-enqueue unbounded synchronous follow-ups in `poll`; coalesce batches per tick | `AppSpec::poll`, `Tx::wake_after_key` |
+| `idle-poll` | `perf_warn/idle.rs` | `poll` returned `true` on `30` consecutive quiet frames (`POLL_FRAMES = 30`) with identical drawn instances | Return `true` from `poll` ONLY when visible state read by `view()` actually changed | `AppSpec::poll` return `bool` |
+| `idle-draw` | `perf_warn/idle.rs` | `120` self-woken frames (`IDLE_FRAMES`) within `2.0 s` (`IDLE_SECS`) with no input/motion/visible change | Stop rescheduling `wake_after` once timers/animations settle; cancel keyed wakes when idle | `Tx::wake_after_key`, `Tx::wake_at_key`, `Tx::cancel_wake` |
+| `scroll-commit-poll` | `perf_warn/commits.rs` | `poll` returned `true` and committed on `>= 6` frames (`COMMITS = 6`) and `>= 1/4` (`SHARE = 4`) of a scroll's frames | Drive continuous indicator/media motion via `LoopSpec` / `Sequence` / `LiveShape` / `Live<T>` (`poll` returns `false`); debounce scroll-stop with `Tx::wake_after_key` | `El::looping`, `LoopSpec`, `LiveShape`, `El::live_shape`, `Live<T>`, `Tx::wake_after_key` |
+| `scroll-commit-handler` | `perf_warn/commits.rs` | Handler (`on_hover`, `on_hover_change`, `on_layout_tx`, `on_drawn_layout_tx`, `on_pointer_move_local`, `on_wheel`, `on_scroll_offset_state`, `on_visible_rows*`) committed on `>= 6` frames and `>= 1/4` of a scroll | Call `Tx::live_only()` when handler only updates `Live<T>` or bookkeeping, or when `on_wheel` returns `false` / `on_layout_tx` sees unchanged size; move hover visuals to `El::hover*` | `Tx::live_only`, `El::on_scroll_offset`, `El::on_scroll_offset_state`, `El::on_layout_tx`, `Live<T>` |
+| `scroll-commit-read` | `perf_warn/commits.rs` | View's layout read (`Cx::window_layout`, `window_layout_in`, `anchor_placement`, `layout`) moved and committed on `>= 6` frames and `>= 1/4` of a scroll | Use `Cx::layout_size` for width/height reads, or gate `window_layout` strictly to active drag / open overlay | `Cx::layout_size`, `Cx::layout_size_in`, `Cx::window_layout_with`, `El::on_layout_tx` |
+| `hover-rows` | `perf_warn/commits.rs` | Single `on_hover` / `on_hover_change` registration site committed the view for `>= 8` distinct elements (`HOVER_ROWS = 8`) | Paint hover via `El::hover` / `hover_fill` / `hover_group` / `group_*` / `hover_alone`; for hover popovers/tips, combine `El::hover_delays(enter, leave)` with `Tx::live_only()` + `Tx::wake_after_key` | `El::hover`, `El::hover_fill`, `El::hover_group`, `El::group_*`, `El::hover_alone`, `El::hover_delays`, `Tx::defer_hover_enter`, `Tx::live_only` |
+| `instant-scroll` | `perf_warn/commits.rs` | `Tx::scroll_to_instant` / `scroll_to_y` / `scroll_key_to` moved the same scroll key on `8` consecutive committing frames (`INSTANT_FRAMES = 8`) | Use spring glide (`Tx::scroll_to_with`) instead of per-frame instant jumps | `Tx::scroll_to_with`, `Tx::scroll_to_bottom` |
+| `virtual-overbuild` | `perf_warn.rs` | `El::virtualize` built `> 200` rows (`OVERBUILD_ROWS`) and `> 4×` mounted rows (`OVERBUILD_RATIO`) | Use `El::virtual_rows(count, est_h, key, build)` so offscreen rows are never built | `El::virtual_rows` |
+| `virtual-remount-fallback` | `perf_warn.rs` | Virtual list shifted window on scroll-only commit (`CommitWhy::VIRTUAL`) but fell back to a full view rebuild | Keep `virtual_rows_version` & `virtual_rows_prefix_version` stable during scroll (never bump on scroll or unrelated ticks) | `El::virtual_rows_version`, `El::virtual_rows_prefix_version` |
+| `virtual-reveal-selected` | `perf_warn.rs` | `.reveal_selected(true)` set on `virtual_rows` without `.virtual_selected_row(..)` | Set `.virtual_selected_row(idx)` or call `Tx::scroll_into_view*` explicitly | `El::virtual_selected_row`, `Tx::scroll_into_view` |
+| `virtual-append-broken` | `perf_warn.rs` | `.virtual_rows_append_only()` changed an existing row's key without bumping `.virtual_rows_version(..)` | Always bump `virtual_rows_prefix_version` on prepend/edit and keep keys monotonic on tail append | `El::virtual_rows_append_only`, `El::virtual_rows_version`, `El::virtual_rows_prefix_version` |
+| `memo-key-replaced` | `perf_warn.rs` | `rune::memo(id, ..)` wrapped a root element already keyed differently | Match the inner key to `id` or omit redundant `.key(..)` inside `memo` | `rune::memo`, `El::key` |
+| `memo-id-reused` | `perf_warn.rs` | Same resolved memo/region `id` used twice in one view build | Give every `memo` / `region` a unique scoped key (include session/entry/block index) | `rune::memo`, `rune::region` |
+| `live-text-ignored` | `perf_warn.rs` | `.live_text(..)` placed on a non-text, editable, rich, link, or secure element | Apply `.live_text(..)` only on plain `text(..)` elements | `El::live_text`, `LiveText` |
+| `text-wrap-ignored` | `perf_warn.rs` | `.wrap()` / `.set_wrap()` / `.wrap_anywhere()` called on a non-text element | Remove or use `.flex_wrap()` on containers; keep `.wrap()`/`.wrap_anywhere()` on `text(..)` only | `El::wrap`, `El::wrap_anywhere`, `El::flex_wrap` |
+| `text-align-ignored` | `perf_warn.rs` | `.align()` / `.set_align()` / `.align_y()` / `.set_align_y()` called on a non-text element (`col()`, `row()`, `el()`) | Replace with container alignment `.items_start()` / `.items_center()` / `.justify_center()` / `.center()` / `.self_center()` | `El::items_start`, `El::items_center`, `El::justify_center`, `El::center` |
+| `commit-over-budget` / `ui-stall-watchdog` / `live-only-stale` / `duplicate-key` | `perf_warn/budget.rs`, `watchdog.rs`, `live_check`, `key_diagnostics.rs` | Commit exceeds `RUNE_COMMIT_BUDGET_MS` / `App::commit_budget`; UI thread stalls past `App::stall_watchdog`; `Tx::live_only()` used when view output would change; duplicate sibling keys | Memoize heavy view work (`Markdown`, `Highlighter`, Sugiyama, JSON parsing, `session_tree` lookups); pass Markdown `*_key` memo keys; keep `strict_keys(true)` | `rune::memo`, `El::cache`, `Markdown::on_link_key`, `Highlighter::highlight_streaming`, `App::commit_budget`, `App::stall_watchdog`, `App::strict_keys` |
+
+---
+
+## P.2 Complete `rune-ui` Performance Audit Table
+
+Every site in `rune-ui/src/` and `rune-ui/crates/trellis/src/` that currently triggers or can trigger a Rune perf warning under live interactions:
+
+| File : Line | Warning Class | Root Cause & Exact Fix | Owning Lane |
+| --- | --- | --- | --- |
+| `src/app.rs:76` | `first-frame`, `stall` | `State::default()` calls synchronous `prefs::hydrate_state(&mut state)` (`std::fs::read`) during `init`. Remove from `State::default()`; run `prefs::hydrate_async()` from `App::on_ready` via `bg::read_file_then` (headless keeps defaults). | `perf-rpc-host` |
+| `src/app.rs:150` | `stall` | `setup(_s, _waker)` discards the `Waker`. Call `crate::bg::set_waker(waker)` here and `crate::bg::set_handle(handle.clone())` in `build_app()` so every lane can use `bg::*` and `rune::Latest`. | `perf-rpc-host` |
+| `src/app.rs:483-493` | `first-frame`, `stall` | `on_ready` starts RPC and lanes; also call `crate::bg::warm_local_tz()` and `crate::sidebar::prefs::hydrate_async()` here, and wire optional `RUNE_PERF_WATCHDOG_MS` / `RUNE_COMMIT_BUDGET_MS` debug hooks in `build_app()`. | `perf-rpc-host` |
+| `src/rpc/client.rs:328-332` | `first-frame`, `stall` | `Rpc::start` constructs `LocalTransport::from_env` on UI thread (ensure `discover` / `std::fs::read_to_string` in `transport.rs:126,152` executes exclusively inside `Worker::run` on `theuth-rpc`, never during `from_env`). | `perf-rpc-host` |
+| `src/rpc/client.rs:382-389` | `stall` | `Rpc::call<M>` runs `serde_json::from_value::<M::Result>(val)` INSIDE `handle.update(...)` on the **main UI thread** (blocks hundreds of ms on 4,874-session `ListSessions` payloads). Move typed decoding to the `theuth-rpc` worker thread (`Cmd::CallDecoded`) and add `Rpc::call_map<M, R>` for off-thread post-decode transforms. | `perf-rpc-host` |
+| `src/rpc/client.rs:1468-1481` | `stall`, `scroll-commit-poll`, `commit-over-budget` | `Worker::run` calls `self.handle.update(...)` once per `subscribe_events` notification (floods UI thread with dozens of commits per streaming burst). Coalesce all notifications drained in one socket-read slice (up to 64 events / 8 ms) into a **single** `handle.update` batch. | `perf-rpc-host` |
+| `src/rpc/transport.rs:126,152` | `stall` | `LocalTransport::discover` / `read_engine_listen` perform sync `std::fs::read_to_string` / `std::fs::read`. Assert/guarantee `discover` is only ever called on the `theuth-rpc` background thread (and `live_check` CLI). | `perf-rpc-host` |
+| `src/sidebar/store.rs:399-413` | `stall` (**Owner Warning #4: 2283 ms**) | `effective_lingering_map` loops over all 4,874 sessions calling `session_tree::root_of(&sess.id, sessions)`, which rebuilds `remote_mirrors(sessions)` (3 `BTreeMap`s over all 4,874 rows) on every iteration — `O(N^2 log N)` on UI thread! Replace with O(1) lookup on precomputed `SessionIndex`. | `perf-sidebar-store` |
+| `src/sidebar/store.rs:351-383` | `stall`, `commit-over-budget` | `rebuild_rows` recomputes `active_roots`, `effective_lingering_map`, `build_rows`, and `SessionIndex` synchronously on UI thread after `ListSessions` arrives. Migrate `ListSessions` fetch to `s.rpc.call_map` to build `SessionIndex` off-thread, cache `index`, `active_roots`, and `rail_rows` on `StoreState`, and use `SessionIndex` in `rebuild_rows`. | `perf-sidebar-store` |
+| `src/sidebar/store.rs:327-348` | `idle-draw` | `store::poll` relies on passive polling for `RELATIVE_TIME_TICK_MS` & linger expiry. Arm `tx.wake_after_key(bg::wake_keys::SIDEBAR_LINGER, next_due)` when lingering rows exist or relative tick is active; cancel when idle. | `perf-sidebar-store` |
+| `src/sidebar/session_tree.rs:59-93,115-260` | `stall`, `commit-over-budget` | `root_of`, `open_target`, `is_root_chat`, `subtrees`, `active_roots`, and `build_rows` each rebuild `remote_mirrors` (`O(N log N)`) from scratch per call. Add `SessionIndex::build(&[SessionSummary])` (`O(N)`) and `*_with_index` methods (`O(1)` lookup). | `perf-sidebar-store` |
+| `src/sidebar/session_tree.rs:691,726` | `stall` (**Owner Warning #5: 28 ms**) | `local_utc_offset_ms()` and `local_tz_abbr()` synchronously fork+exec `Command::new("date").output()` on the UI thread! Replace `local_utc_offset_ms` with `crate::bg::local_utc_offset_ms(now_ms)` (`rune::LocalTime::at`, 0 subprocesses) and `local_tz_abbr` with `crate::bg::local_tz_abbr()`. | `perf-sidebar-store` |
+| `src/sidebar/prefs.rs:108,157,179-180` | `first-frame`, `stall` | `load()` does sync `std::fs::read` during `init`; `save_state()` does sync `create_dir_all` + `write` + `rename` on UI thread on every resize/toggle/space switch. Add `hydrate_async()` via `bg::read_file_then` and rewrite `save_state()` to dispatch via `bg::write_file_atomic`. | `perf-sidebar-store` |
+| `src/sidebar/agent_tree.rs:226-253` | `idle-draw`, `scroll-commit-poll` | `agent_tree::poll` needs explicit `tx.wake_after_key(bg::wake_keys::SIDEBAR_AGENT_AGO, ...)` when `expanded_roots` is non-empty and `tx.cancel_wake` when empty; use `s.sidebar.store.index` instead of rescanning `sessions` in `agent_tree_row`. | `perf-sidebar-store` |
+| `src/sidebar/mod.rs:96-136` | `scroll-commit-poll` (**Owner Warning #2: 6/6 scroll frames**), `virtual-remount-fallback`, `idle-draw` | `poll` scans all 4,874 sessions in `has_visible_thinking`, updates `ANIM_CLOCK_MS` every 33 ms, increments `s.sidebar.store.rows_version += 1`, and returns `true` — forcing full view + virtual-list rebuilds at 30 fps even during scroll! Replace with `indicators::tick_thinking_live(now_ms)` updating a shared `LiveShape`, arming `tx.wake_after_key(bg::wake_keys::SIDEBAR_THETA, Duration::from_millis(33))`, checking cached `!s.sidebar.store.active_roots.is_empty()` in O(1), and returning **`false`** (0 view commits, 0 `rows_version` bumps). | `perf-sidebar-indicators` |
+| `src/sidebar/indicators.rs:20-36,199-213` | `scroll-commit-poll`, `commit-over-budget` | `thinking_indicator` rebuilds SVG path strings on every view rebuild using global `ANIM_CLOCK_MS`. Store a shared `LiveShape` per color (small `HashMap<u32, LiveShape>` or unit-normalized color-tinted `LiveShape` / `canvas_live`) updated in-place by `tick_thinking_live(now_ms)` via `LiveShape::update` so the exact `Moon \ Shadow` crescent animates at 30 fps with **zero** view commits (and holds `+1.2` rest pose in headless mode). | `perf-sidebar-indicators` |
+| `src/sidebar/session_list.rs:526-540,563-586` | `scroll-commit-handler`, `virtual-remount-fallback` | Verify `on_scroll_offset_state` retains `tx.live_only()` on every branch; verify `rows_version` only increments on actual structural/label changes (never on animation ticks). | `perf-sidebar-indicators` |
+| `src/sidebar/session_item.rs` | `commit-over-budget`, `hover-rows` | Audit `session_item` row builder: ensure all hover visuals use `El::hover_group()` + `group_*` / `hover_alone()` (zero `on_hover*` state); use O(1) `s.sidebar.store.index` for root/subtree/open_target checks. | `perf-sidebar-indicators` |
+| `src/sidebar/rail.rs:535` | `hover-rows` (**Owner Warning #3: 8 elements**), `scroll-commit-handler` | `on_hover_change` on every rail section button commits the view on every pointer enter/leave. Add `.hover_delays(Duration::from_millis(HOVER_DWELL_MS), Duration::from_millis(CLOSE_DELAY_MS))`, call `tx.live_only()` when only mutating hover bookkeeping (or when `open_popover` does not change), and arm `tx.wake_after_key(bg::wake_keys::SIDEBAR_RAIL_HOVER, ...)`. | `perf-sidebar-rail` |
+| `src/sidebar/rail.rs:125,168,202,210,362,384,614,628` | `commit-over-budget`, `first-frame` | `rail::view` calls `session_tree::{root_of, active_roots, build_rows, subtrees}` over all 4,874 sessions on EVERY view build! Read cached `s.sidebar.store.index`, `s.sidebar.store.active_roots`, and `s.sidebar.store.rail_rows` in O(1). | `perf-sidebar-rail` |
+| `src/sidebar/rail.rs:975-1020` | `idle-draw` | `rail::poll` checks dwell/close timers without keyed wakes. Arm `tx.wake_after_key(bg::wake_keys::SIDEBAR_RAIL_HOVER, remaining)` only while a timer is active and cancel when idle. | `perf-sidebar-rail` |
+| `src/sidebar/rail_popover.rs:102` | `hover-rows`, `scroll-commit-handler` | `on_hover_change` on popover surface commits on enter/leave even though it only toggles `pointer_in_popover` / `close_since_ms`. Call `tx.live_only()` and arm/cancel `bg::wake_keys::SIDEBAR_RAIL_HOVER`. | `perf-sidebar-rail` |
+| `src/sidebar/rail_popover.rs:364,455,460,570,803,845,863,1015,1033,1281` | `commit-over-budget` | 10 per-frame `session_tree::{subtrees, is_root_chat, open_target, active_roots}` calls over all sessions inside `view` and click handlers. Replace all with O(1) `s.sidebar.store.index` & `s.sidebar.store.active_roots` lookups. | `perf-sidebar-rail` |
+| `src/sidebar/app_sidebar.rs:104-161` | `scroll-commit-poll`, `idle-draw` | `app_sidebar::poll` steps `display_width` and checks `rail_tip_close_ms` without keyed wakes. Arm `tx.wake_after_key(bg::wake_keys::SIDEBAR_WIDTH, Duration::from_millis(16))` ONLY while `(target - display_width).abs() >= 0.5` and `SIDEBAR_RAIL_TIP` ONLY while `rail_tip_close_ms.is_some()`, cancelling immediately on settle. | `perf-sidebar-rail` |
+| `src/sidebar/app_sidebar.rs:345,433` | `hover-rows` | `on_hover_change` on every rail nav button (8+ buttons!) and on the `RailTip` card commits the view on every pointer enter/leave. Add `.hover_delays(...)` on triggers, call `tx.live_only()` whenever `rail_tip_key` does not change, and arm `bg::wake_keys::SIDEBAR_RAIL_TIP` on leave. | `perf-sidebar-rail` |
+| `src/sidebar/workspaces.rs:323-353,1410,1501,1623` | `hover-rows`, `idle-draw` | Three `on_hover_change` handlers commit on bookkeeping-only updates (`close_at_ms` / `pointer_in_popover`). Add `.hover_delays(...)` on rail trigger, call `tx.live_only()` when `popover_open` did not flip, and arm/cancel `bg::wake_keys::SIDEBAR_SPACES_HOVER`. | `perf-sidebar-rail` |
+| `src/sidebar/library_popover.rs:374-410,1456,1484` | `hover-rows`, `idle-draw` | `on_hover_change` on rail Library trigger and popover surface commit on bookkeeping updates. Add `.hover_delays(...)`, call `tx.live_only()` when `open` did not flip, and arm/cancel `bg::wake_keys::SIDEBAR_LIBRARY_HOVER`. | `perf-sidebar-rail` |
+| `crates/trellis/src/workspace.rs:2694-2700` | `scroll-commit-handler` | `.on_layout` commits unconditionally on every layout callback even when `[w, h]` and system flags are unchanged. Switch to `.on_layout_tx` and call `tx.live_only()` whenever `is_dark`/`reduced_motion`/`forced_colors` and `(w, h)` did not change. | `perf-trellis` |
+| `crates/trellis/src/workspace.rs:2711-2714` | `scroll-commit-handler` | `.on_wheel` commits on EVERY wheel event over the workspace even when `ws.handle_wheel(ev)` returns `false` (ordinary transcript/sidebar scrolling!). Call `tx.live_only()` whenever `handle_wheel` returns `false`. | `perf-trellis` |
+| `crates/trellis/src/tabs.rs:174,280,286,327,329` | `scroll-commit-read` | `cx.window_layout` called 5× per tabbar in `view`. Replace width-only reads (`327, 329`) with `cx.layout_size(...)`; gate root/tablist/tab `window_layout` calls (`174, 280, 286`) so they only run while a drag is active or overflow/drag metrics are needed. | `perf-trellis` |
+| `crates/trellis/src/panel.rs:566,567,1340` | `scroll-commit-read` | `cx.window_layout` used solely for width (`r[2]`) at `566, 567` → replace with `cx.layout_size(...)`. At `1340`, gate `window_layout(&pill_key)` to when the pill menu/drag is open or compute anchor on press. | `perf-trellis` |
+| `crates/trellis/src/menu.rs:1001,1066,1138` | `hover-rows`, `scroll-commit-read` | `on_hover_change` at `1001` commits on every menu item crossed (8+ items in context menus!). Call `tx.live_only()` when submenu/hover target did not change and use `.hover_fill(...)` for highlight + `.hover_delays` for submenu open. Gate `window_layout` (`1066, 1138`) strictly to when the menu/submenu is open. | `perf-trellis` |
+| `crates/trellis/src/persist.rs:118,125,133-138,146,190` | `stall`, `first-frame` | `FileStorage` performs synchronous `std::fs::read_to_string`/`write`/`rename`/`remove_file` inside `start` and `poll`. Keep `FileStorage` for sync callers/tests, and expose `PersistDebouncer::take_due(&mut self, now_ms: f64) -> Option<LayoutDocument>` + `FileStorage::path_for_key(&self, key: &str) -> PathBuf` so host apps (`panes`) can run disk IO off-thread without `trellis` importing app crates. | `perf-trellis` |
+| `src/panes/lib_panes.rs:476,499,516-551` | `stall`, `first-frame`, `scroll-commit-poll` | `configure_workspace` installs sync `trellis::FileStorage` and `start()` calls sync `hydrate_workspaces`. Replace with an async `BgFileStorage` (in-memory cache + `bg::write_file_atomic` / `bg::remove_file` + async initial load in `on_ready` via `bg::read_file_then`). In `poll`, arm `tx.wake_after_key(bg::wake_keys::PANES_*, ...)` only while Trellis springs/persist/arrivals are active, cancelling when idle. | `perf-panes-status` |
+| `src/panes/mod.rs:290-325` | `idle-draw` | Ensure `panes::poll` propagates keyed wakes and returns `false` when nothing visible changed. | `perf-panes-status` |
+| `src/status/store.rs:811-965` | `scroll-commit-poll`, `idle-draw` | `poll` drives Plucked-Cord spring (`904-957`) every frame and relies on passive wakes for notice expiry, 1 s rate roll, and reconnect countdown. Arm `tx.wake_after_key(bg::wake_keys::STATUS_*, ...)` for each active timer and cancel when settled; render the sparkline curve through a shared `LiveShape` (`status/bar.rs`) updated without view commits during scroll (`poll` returns `false` for pure sparkline wave frames, `true` only on width/notice/bucket transitions). | `perf-panes-status` |
+| `src/status/store.rs:1080` | `stall` | `Command::new(bin).spawn()` runs on the UI thread in `relaunch_engine`. Dispatch via `crate::bg::spawn("theuth-relaunch", move || { ... })`. | `perf-panes-status` |
+| `src/status/background_area.rs:60-115` | `scroll-commit-poll`, `idle-draw` | `poll` steps `horizon_anim` and 1 Hz deadlines without keyed wakes. Arm `tx.wake_after_key(bg::wake_keys::STATUS_HORIZON, Duration::from_millis(16))` ONLY while `(target - horizon_anim).abs() > 1e-4` and `STATUS_HELD_DEADLINE` ONLY while `has_active_deadlines`, cancelling on settle. | `perf-panes-status` |
+| `src/status/bar.rs` | `scroll-commit-poll`, `commit-over-budget` | Bind sparkline `LiveShape` (`El::live_shape` / `canvas_live`) so wave animation runs at 60 fps with 0 view commits; ensure all status bar chip popovers/menus incur 0 view work when closed. | `perf-panes-status` |
+| `src/ui/command.rs:600` | `hover-rows` | `item.on_hover(...)` fires on every command list item (348 items in `ModelPicker`!). Replace pointer-driven `set_highlighted` commits with pure `.hover_fill(t.accent)` + `El::hover_group()` (or `on_hover_change` with `tx.live_only()` if pointer only needs keyboard-sync on next arrow key) so sweeping the pointer across all 348 models emits **0** view commits. | `perf-ui-composer` |
+| `src/ui/tooltip.rs:180` | `hover-rows` | Already uses `hover_delays`, but `on_hover_change` commits even when `is_tooltip_open(&key) == inside` (e.g. pointer leaves an un-opened tooltip). Call `tx.live_only()` whenever `set_tooltip_open` makes no state change. | `perf-ui-composer` |
+| `src/composer/mod.rs:308-365` | `idle-draw` | Uses unkeyed `tx.wake_after(...)` in `poll` (`344, 354`), which accumulates overlapping timers. Switch to `tx.wake_after_key(bg::wake_keys::COMPOSER_STOP_HOLD / COMPOSER_SEND_ANIM, ...)` and cancel when idle. | `perf-ui-composer` |
+| `src/composer/voice_hold.rs:85-113` | `idle-draw` | Uses unkeyed `tx.wake_at(...)` (`97, 109`). Switch to `tx.wake_at_key(bg::wake_keys::COMPOSER_VOICE_HOLD, ...)` and cancel when `Idle`. | `perf-ui-composer` |
+| `src/composer/attach/mod.rs:447,701` | `stall` | `add_file_path` synchronously runs `std::fs::metadata` (`701`) and `decode_local_image` (`std::fs::read` + `raster_rgba_contain`, `447`) on the UI thread! Insert the `HeldItem::File` immediately with `size_bytes: None, pixels: None`, then run `metadata` + `decode_local_image` off-thread via `bg::spawn_then` and patch the held item by key when ready. | `perf-ui-composer` |
+| `src/composer_meta/mod.rs:574-582` | `idle-draw` | `poll` disarms two-tap Clear confirmation without a keyed wake. Accept `tx: &mut Tx` (or arm `tx.wake_after_key(bg::wake_keys::COMPOSER_META_CLEAR, ...)` when armed and cancel on disarm). | `perf-ui-composer` |
+| `src/composer_meta/composer_meta.rs:971` | `hover-rows` | `on_hover_change` on compact buttons commits the whole view on hover enter/leave. Call `tx.live_only()` when `context_compact_hint` did not change, and add `.hover_delays(Duration::from_millis(80), Duration::from_millis(60))` (or drive caption via `LiveText` + `tx.live_only()`). | `perf-ui-composer` |
+| `src/new_chat/new_chat_pane.rs` | `first-frame`, `commit-over-budget` | Memoize static hero mark (`EclipseMark`) + greeting subtree with `rune::memo` keyed on `(dark, compact_mode)` to reduce first-frame and idle view build time. | `perf-ui-composer` |
+| `src/session/transcript.rs:172,287-288` | `virtual-remount-fallback`, `commit-over-budget` | Sets `.virtual_rows_prefix_version(slice.prefix_version)` without `.virtual_rows_append_only()`! Add `.virtual_rows_append_only()` so streaming appends skip re-measuring all prior rows (ensure `reduce.rs` / `transcript.rs` bumps `prefix_version` on prepend/edit). | `perf-session-transcript` |
+| `src/session/transcript.rs:425-456` | `scroll-commit-handler` | `on_scroll_offset_state` mutates `sl.scroll.active_row` on EVERY scroll frame WITHOUT calling `tx.live_only()` — committing the entire view on every frame of transcript scroll! Store a per-session `Live<f32>` scroll fraction (read by `ruler.rs`), update it inside `on_scroll_offset_state`, and call `tx.live_only()` unless `pinned_bottom` actually flipped or `should_load` triggered. | `perf-session-transcript` |
+| `src/session/ruler.rs` | `scroll-commit-handler` | Read the per-session `Live<f32>` scroll fraction (via `El::live_offset` / `LiveShape` or debounced `SESSION_SCROLL_SETTLE` wake) instead of requiring per-frame `sl.scroll.active_row` view commits during scroll. | `perf-session-transcript` |
+| `src/session/scroll.rs:114-185` | `idle-draw`, `instant-scroll` | Wire `tx.wake_after_key(bg::wake_keys::SESSION_SCROLL_SETTLE, ...)` for entering/flash expiry and cancel when empty; verify jump/restore paths never emit 8 consecutive `scroll_to_instant` commits. | `perf-session-transcript` |
+| `src/session/message_assistant.rs:280-325` | `commit-over-budget` | Re-splits segments and rebuilds `Markdown::new(...)` on every commit without `rune::memo`, and attaches `.on_link_tx` (`304`) WITHOUT `.on_link_key(...)` (which defeats `rune-kit`'s internal Markdown cache!). Add `.on_link_key("theuth-href")` and wrap settled (`!*streaming`) assistant message bodies in `rune::memo`. | `perf-session-transcript` |
+| `src/session/message_simple.rs:166,615` | `commit-over-budget` | Rebuilds `Markdown::new(...)` without `rune::memo` or `.on_link_key(...)`. Add `.on_link_key(...)` where links are wired and wrap settled message bodies in `rune::memo`. | `perf-session-transcript` |
+| `src/session/mod.rs:603-650` | `idle-draw` | Ensure `session::poll` returns `false` when no sub-poll changed visible state and propagates `tx` to all sub-polls for keyed wakes. | `perf-session-transcript` |
+| `src/session/artifact_card.rs:736` | `text-align-ignored` | `.align(Align::Start)` called on `col()`. Replace with `.items_start()`. Also wrap `Markdown::new` (`590, 592`) in `rune::memo`. | `perf-session-tools-artifacts` |
+| `src/session/mermaid_card.rs:386` | `text-align-ignored`, `commit-over-budget` | `.align(Align::Start)` called on `col()` → replace with `.items_start()`. Wrap settled Mermaid diagram builds in `rune::memo` keyed on `(key, src_hash, dark)`. | `perf-session-tools-artifacts` |
+| `src/session/model3d_card.rs:1303` | `text-align-ignored`, `commit-over-budget` | `.align(Align::Start)` called on `col()` → replace with `.items_start()`. Memoize JSON parse / card body with `rune::memo` keyed on `(key, src_hash, dark)`. | `perf-session-tools-artifacts` |
+| `src/session/typst_card.rs:1603` | `text-align-ignored`, `commit-over-budget` | `.align(Align::Start)` called on `col()` → replace with `.items_start()`. Memoize settled Typst body with `rune::memo`. | `perf-session-tools-artifacts` |
+| `src/session/code_cards.rs:782,1197,1272` | `commit-over-budget` | Constructs `Highlighter::builtin()` and re-highlights full file/diff code blocks on every view build! Reuse a `thread_local!` `Highlighter` (and `highlight_streaming` when streaming) and wrap settled `FileViewCard` / `DiffViewCard` / code blocks in `rune::memo`. | `perf-session-tools-artifacts` |
+| `src/session/artifact_panel.rs:1034,1091,1639` | `commit-over-budget` | Rebuilds `Markdown::new` on every frame for open artifact panels. Wrap preview body in `rune::memo` keyed on `(art_id, content_hash, dark, view_mode)`. | `perf-session-tools-artifacts` |
+| `src/session/diagram_frame.rs:359,876` | `scroll-commit-handler`, `stall` | `on_wheel` (`359`) commits on ordinary scroll when `!(ev.mods.ctrl \|\| ev.mods.cmd)` → call `tx.live_only()` before returning `false`. `save_bytes_dialog` (`876`) runs sync `std::fs::write(path, &bytes)` on UI thread → dispatch via `crate::bg::write_file(path, bytes)`. | `perf-session-tools-artifacts` |
+| `src/session/job_card.rs:81-125` | `idle-draw` | `job_card::poll` tails running jobs every 2 s without keyed wakes. Arm `tx.wake_after_key(bg::wake_keys::SESSION_JOB_TAIL, Duration::from_secs(2))` ONLY when `any_active`, and cancel when idle. | `perf-session-tools-artifacts` |
+| `src/session/approvals_store.rs:441-545` | `idle-draw` | `approvals_store::poll` wakes every 1 s via unkeyed `tx.wake_after` while collecting or showing a secret countdown. Switch to `tx.wake_after_key(bg::wake_keys::SESSION_APPROVALS, ...)` and cancel when idle. | `perf-session-tools-artifacts` |
+| `src/session/media_image.rs:1340,1343,1459` | `stall`, `scroll-commit-handler` | Save callback (`1340, 1343`) synchronously executes `std::fs::read(&src_path)` + `std::fs::write(&dest, data)` on the UI thread → move to `crate::bg::spawn_then`! `on_wheel` (`1459`) returns `false` without `tx.live_only()` on normal scroll → call `tx.live_only()` when `!(ctrl \|\| cmd)`. | `perf-session-media` |
+| `src/session/media_compare.rs:769,795` | `scroll-commit-handler`, `hover-rows` | `on_pointer_move_local` (`769`) and `on_hover_change` (`795`) commit the full view on every pointer move over the compare stage. Call `tx.live_only()` when only hover/cursor overlay moves (or drive reticle/loupe via `Live<f32>`). | `perf-session-media` |
+| `src/session/media_annotations.rs:1264,1278` | `scroll-commit-handler`, `hover-rows` | `on_pointer_move_local` (`1264`) and `on_hover_change` (`1278`) commit the full view on every mouse pixel when hovering annotations/eraser. Always call `tx.live_only()` when tool != Eraser, and drive eraser cursor ring via `Live<[f32; 2]>` + `tx.live_only()`. | `perf-session-media` |
+| `src/session/media_gallery.rs:987` | `scroll-commit-handler` | Lightbox `on_wheel` (`987`) commits view on every wheel notch; drive lightbox zoom/pan via `Live` or call `tx.live_only()` when zoom is clamped at min/max. | `perf-session-media` |
+| `src/session/media_player.rs:467-522,1646,1651,2381,2386` | `scroll-commit-poll`, `scroll-commit-handler`, `hover-rows` | `media_player::poll` (`467`) returns `true` EVERY frame while playing — triggering `scroll-commit-poll` whenever the user scrolls while audio/video plays! Drive playhead fraction (`Live<f32>`) and timecode (`LiveText`) without view commits, arm `tx.wake_after_key(bg::wake_keys::SESSION_MEDIA_PLAYER, Duration::from_millis(50))`, and return `true` ONLY on play/pause/ended/A-B state transitions. In scrub-bar `on_pointer_move_local`/`on_hover_change` (`1646, 1651, 2381, 2386`), drive scrub preview via `Live` + `tx.live_only()`. | `perf-session-media` |
+| `src/session/surface/diagrams/charts.rs:74,154,674,751,1079,1518,1793,2027` | `hover-rows`, `commit-over-budget` | `on_hover` (`154, 751`) across chart bars/series triggers `hover-rows` when sweeping >= 8 bars; replace with `El::hover_fill` / `hover_group` + `tx.live_only()` / `LiveText` tooltip readout. Memoize `serde_json::from_value` + chart builds (`74, 674, 1079, 1518, 1793, 2027`) with `rune::memo`. | `perf-session-surface-cells` |
+| `src/session/surface/diagrams/flow_area.rs:169,531,930` | `commit-over-budget` | Re-deserializes `TreemapProps`, `SankeyProps`, `VennProps` and recomputes layouts on every view build. Wrap each diagram in `rune::memo` keyed on `(key, props_hash, dark)`. | `perf-session-surface-cells` |
+| `src/session/surface/diagrams/matrix.rs:53,358` | `commit-over-budget` | Re-deserializes `HeatmapProps`, `QuadrantProps` on every view build. Wrap in `rune::memo` keyed on `(key, props_hash, dark)`. | `perf-session-surface-cells` |
+| `src/session/surface/diagrams/graph.rs:2020,2136,2386,2866` | `commit-over-budget` | Runs full `layout_sugiyama(...)` graph layout inside `view` on EVERY frame! Wrap graph/state/entity/tree diagram renders in `rune::memo` keyed on `(key, props_hash, dark)`. | `perf-session-surface-cells` |
+| `src/session/surface/diagrams/process.rs:1299` | `commit-over-budget` | Runs `layout_sugiyama(...)` inside `view` on every frame. Wrap in `rune::memo` keyed on `(key, props_hash, dark)`. | `perf-session-surface-cells` |
+| `src/session/surface/parse.rs:214-275` | `commit-over-budget` | Re-parses full JSON / JSONL patch streams from `&str` on every view build. Cache parsed `SurfaceDoc` in a bounded thread-local LRU (`(hash, len) -> Arc<ParsedSurface>`) so unchanged fences hit in O(1). | `perf-session-surface-cells` |
+| `src/session/surface/openui.rs:708,934,967` | `commit-over-budget` | Re-runs `Highlighter::builtin().highlight(...)` and `Markdown::new` every frame. Reuse a `thread_local!` `Highlighter` and wrap settled OpenUI blocks in `rune::memo`. | `perf-session-surface-cells` |
+| `src/session/surface/registry.rs:1971,2290` | `commit-over-budget` | Calls `Highlighter::builtin()` on every view build. Reuse a `thread_local!` `Highlighter` and wrap code/diff widgets in `rune::memo`. | `perf-session-surface-cells` |
+| `src/session/surface/widgets.rs:183-270` | `commit-over-budget` | Re-deserializes `ListItem`, `WidgetFamily`, `WidgetSnapshot`, `WidgetSpec`, `WidgetsNode` via `serde_json::from_value` on every frame. Wrap `view_widget` in `rune::memo` keyed on `(fence_key, spec_hash, dark)`. | `perf-session-surface-cells` |
+| `src/session/cells/outputs.rs:312,835,851,1311` | `commit-over-budget` | Re-parses JSON outputs and rebuilds `Markdown::new` on every frame for cell outputs. Wrap rendered output items in `rune::memo` keyed on `(cell_key, output_idx, content_hash, dark)`. | `perf-session-surface-cells` |
+
+---
+
+## P.3 Frozen Shared Mechanisms (Exact Rust Signatures)
+
+All parallel lanes MUST code directly against these frozen signatures. Do not rename, alter arguments, or duplicate them.
+
+### P.3.1 Shared Off-Thread Runner, Timezone Cache & `WakeKey` Registry (`src/bg.rs` — IMPLEMENTED)
+
+Already written in full in `rune-ui/src/bg.rs` and wired via `mod bg;` in `rune-ui/src/main.rs`:
+
+```rust
+// rune-ui/src/bg.rs
+pub mod wake_keys {
+    pub const RPC_EVENT_BATCH: WakeKey = WakeKey::new(1);
+    pub const SIDEBAR_LINGER: WakeKey = WakeKey::new(2);
+    pub const SIDEBAR_AGENT_AGO: WakeKey = WakeKey::new(3);
+    pub const SIDEBAR_THETA: WakeKey = WakeKey::new(4);
+    pub const SIDEBAR_WIDTH: WakeKey = WakeKey::new(5);
+    pub const SIDEBAR_RAIL_HOVER: WakeKey = WakeKey::new(6);
+    pub const SIDEBAR_RAIL_TIP: WakeKey = WakeKey::new(7);
+    pub const SIDEBAR_LIBRARY_HOVER: WakeKey = WakeKey::new(8);
+    pub const SIDEBAR_SPACES_HOVER: WakeKey = WakeKey::new(9);
+    pub const COMPOSER_STOP_HOLD: WakeKey = WakeKey::new(10);
+    pub const COMPOSER_SEND_ANIM: WakeKey = WakeKey::new(11);
+    pub const COMPOSER_VOICE_HOLD: WakeKey = WakeKey::new(12);
+    pub const COMPOSER_META_CLEAR: WakeKey = WakeKey::new(13);
+    pub const PANES_PERSIST: WakeKey = WakeKey::new(14);
+    pub const PANES_ARRIVAL: WakeKey = WakeKey::new(15);
+    pub const PANES_SPRING: WakeKey = WakeKey::new(16);
+    pub const STATUS_NOTICE: WakeKey = WakeKey::new(17);
+    pub const STATUS_SPARK: WakeKey = WakeKey::new(18);
+    pub const STATUS_RATE_ROLL: WakeKey = WakeKey::new(19);
+    pub const STATUS_RECONNECT: WakeKey = WakeKey::new(20);
+    pub const STATUS_HORIZON: WakeKey = WakeKey::new(21);
+    pub const STATUS_HELD_DEADLINE: WakeKey = WakeKey::new(22);
+    pub const SESSION_SCROLL_SETTLE: WakeKey = WakeKey::new(23);
+    pub const SESSION_APPROVALS: WakeKey = WakeKey::new(24);
+    pub const SESSION_JOB_TAIL: WakeKey = WakeKey::new(25);
+    pub const SESSION_MEDIA_PLAYER: WakeKey = WakeKey::new(26);
+}
+
+pub fn set_handle(handle: AppHandle<State>);
+pub fn set_waker(waker: Waker);
+pub fn handle() -> Option<AppHandle<State>>;
+pub fn waker() -> Option<Waker>;
+
+pub fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static);
+pub fn spawn_then<T, W, A>(name: &'static str, work: W, apply: A)
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+    A: FnOnce(&mut State, T, &mut Tx) + Send + 'static;
+pub fn spawn_then_if<T, W, A>(name: &'static str, work: W, apply: A)
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+    A: FnOnce(&mut State, T, &mut Tx) -> bool + Send + 'static;
+
+pub fn write_file(path: PathBuf, bytes: Vec<u8>);
+pub fn write_file_atomic(path: PathBuf, bytes: Vec<u8>);
+pub fn remove_file(path: PathBuf);
+pub fn write_file_then(
+    path: PathBuf,
+    bytes: Vec<u8>,
+    done: impl FnOnce(&mut State, std::io::Result<()>, &mut Tx) + Send + 'static,
+);
+pub fn read_file_then(
+    path: PathBuf,
+    done: impl FnOnce(&mut State, std::io::Result<Vec<u8>>, &mut Tx) + Send + 'static,
+);
+
+pub fn local_utc_offset_ms(epoch_ms: i64) -> i64;
+pub fn local_tz_abbr() -> &'static str;
+pub fn warm_local_tz();
+```
+
+### P.3.2 Off-Thread Typed RPC Decode & Coalesced Event Pump (`src/rpc/client.rs` — owned by `perf-rpc-host`)
+
+1. **`Rpc::call<M: Method>` (existing signature UNCHANGED)**:
+   - Every existing caller automatically receives off-thread JSON deserialization!
+   - Internally, `Rpc::call<M>` sends a worker-side transform closure (`Box<dyn FnOnce(Result<Value, RpcError>) -> Box<dyn FnOnce(&mut State, &mut Tx) + Send + 'static> + Send + 'static>`) on `Cmd::Call`, which runs `serde_json::from_value::<M::Result>(val)` **on the `theuth-rpc` worker thread** before invoking `self.handle.update(ui_apply)`.
+2. **New frozen method `Rpc::call_map` (for heavy post-decode work such as `ListSessions` → `SessionIndex`)**:
+   ```rust
+   impl Rpc {
+       /// Typed RPC call whose `map` closure runs on the `theuth-rpc` worker thread immediately
+       /// after deserializing `M::Result`, delivering the precomputed `R` to `done` on the UI thread.
+       pub fn call_map<M, R>(
+           &self,
+           params: M::Params,
+           map: impl FnOnce(M::Result) -> R + Send + 'static,
+           done: impl FnOnce(&mut State, Result<R, RpcError>, &mut Tx) + Send + 'static,
+       )
+       where
+           M: Method,
+           R: Send + 'static;
+   }
+   ```
+3. **Coalesced `subscribe_events` Event Pump (`Worker::run`)**:
+   - In `Worker::run`, accumulate decoded `crate::wire::Event` notifications from `SubOwner::MainFeed` in a `Vec<crate::wire::Event>` buffer (`event_batch`, max `64` events or flushed at end of each socket-drain pass / `8 ms` window).
+   - Flush the entire `event_batch` in a **single** `self.handle.update(move |s, tx| { for ev in batch { crate::app::on_event(s, &ev, tx); } })` call instead of calling `self.handle.update` once per event. Preserve exact FIFO event order relative to RPC responses (flush `event_batch` immediately before delivering any RPC response or `ConnState` transition!).
+
+### P.3.3 Precomputed `O(N)` `SessionIndex` & Cached Store Data (`src/sidebar/session_tree.rs` & `src/sidebar/store.rs` — owned by `perf-sidebar-store`, consumed by `perf-sidebar-rail` & `perf-sidebar-indicators`)
+
+```rust
+// rune-ui/src/sidebar/session_tree.rs
+#[derive(Clone, Debug, Default)]
+pub struct SessionIndex { /* O(N) precomputed HashMap/BTreeMap lookups */ }
+
+impl SessionIndex {
+    /// Build all mirror/root/open_target/subtree maps in a single O(N) pass over `sessions`.
+    pub fn build(sessions: &[SessionSummary]) -> Self;
+    /// O(1) lookup by session id.
+    pub fn get<'a>(&self, id: &str, sessions: &'a [SessionSummary]) -> Option<&'a SessionSummary>;
+    /// O(1) root chat id (falls back to `id` if unknown).
+    pub fn root_of<'a>(&'a self, id: &'a str) -> &'a str;
+    /// O(1) navigation target (folds mirrored remote root onto its proxy).
+    pub fn open_target<'a>(&'a self, id: &'a str) -> &'a str;
+    /// O(1) root chat predicate (matches `is_root_chat`).
+    pub fn is_root_chat(&self, id: &str) -> bool;
+    /// O(1) slice of session ids in `root_id`'s subtree (empty slice if none).
+    pub fn subtree(&self, root_id: &str) -> &[String];
+}
+
+// O(N) variants using a prebuilt `SessionIndex` (existing public signatures remain for tests):
+pub fn active_roots_with_index(
+    sessions: &[SessionSummary],
+    index: &SessionIndex,
+    activities: &BTreeMap<String, LiveActivity>,
+    pending: &BTreeMap<String, PendingCounts>,
+) -> BTreeSet<String>;
+
+pub fn build_rows_with_index(
+    sessions: &[SessionSummary],
+    index: &SessionIndex,
+    projects: &[Project],
+    active_ids: &BTreeSet<String>,
+    lingering: &BTreeMap<String, u64>,
+    active_lens: &Lens,
+    collapsed_projects: &BTreeSet<String>,
+    expanded_roots: &BTreeSet<String>,
+    archived_open: bool,
+    now_ms: u64,
+) -> (Vec<Row>, usize);
+```
+
+```rust
+// rune-ui/src/sidebar/store.rs (fields added to `StoreState`, updated in `rebuild_rows` and `ListSessions`)
+pub struct StoreState {
+    // ... existing fields unchanged ...
+    pub index: crate::sidebar::session_tree::SessionIndex,
+    pub active_roots: BTreeSet<String>,
+    /// Uncollapsed `build_rows` snapshot for `rail.rs` (zero `session_tree` work in `view`).
+    pub rail_rows: Vec<crate::sidebar::session_tree::Row>,
+    pub rail_elsewhere: usize,
+}
+```
+
+```rust
+// rune-ui/src/sidebar/prefs.rs (new frozen async hydration seam called from `app.rs` `on_ready`)
+pub fn hydrate_async();
+```
+
+### P.3.4 Strict `poll` Return Contract (ALL Lanes)
+
+1. Every `poll(s, now, tx) -> bool` function MUST return `true` **if and only if** a field read by `view()` actually changed.
+2. Any sub-module that drives a timer (hover grace, countdown, toast expiry, relative-time tick, finite tween, job tail, media clock) MUST schedule its next wake using its reserved `bg::wake_keys::*` token via `tx.wake_after_key` / `tx.wake_at_key` and MUST call `tx.cancel_wake(key)` as soon as the timer becomes idle.
+3. Continuous indicator/playhead/wave animations (`thinking_indicator`, status sparkline wave, media playhead) MUST update `Live<T>` / `LiveShape` / `LiveText` or use `El::looping` (`LoopSpec` / `Sequence`) and return **`false`** from `poll` so scrolling NEVER triggers `scroll-commit-poll`.
+4. `composer_meta::poll` updates its signature to `pub fn poll(s: &mut State, now_ms: u64, tx: &mut Tx) -> bool` (updated in `composer_meta/mod.rs` by `perf-ui-composer` and call site in `app.rs:155` by `perf-rpc-host`).
+5. Sidebar sub-module wake seams (keeps existing `poll` signatures unchanged while `sidebar/mod.rs` arms/cancels `bg::wake_keys::SIDEBAR_*`):
+   ```rust
+   // perf-sidebar-store
+   // src/sidebar/store.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+   // src/sidebar/agent_tree.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+
+   // perf-sidebar-rail
+   // src/sidebar/rail.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+   // src/sidebar/app_sidebar.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+   // src/sidebar/workspaces.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+   // src/sidebar/library_popover.rs
+   pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64>;
+   ```
+
+### P.3.5 Trellis Persistence Seam (`crates/trellis/src/persist.rs` — owned by `perf-trellis`, consumed by `perf-panes-status`)
+
+Preserves the strict zero-`theuth-rune`-imports invariant in `crates/trellis/`:
+
+```rust
+// rune-ui/crates/trellis/src/persist.rs
+impl FileStorage {
+    /// Resolve the on-disk JSON path for `key` so host adapters can perform async disk I/O.
+    pub fn path_for_key(&self, key: &str) -> std::path::PathBuf;
+}
+
+impl PersistDebouncer {
+    /// If the debounce window has elapsed, take and return the pending `LayoutDocument`
+    /// without invoking synchronous storage I/O.
+    pub fn take_due(&mut self, now_ms: f64) -> Option<LayoutDocument>;
+}
+```
+
+### P.3.6 Transcript ↔ Ruler Live Scroll Seam (`src/session/transcript.rs` & `src/session/ruler.rs` — both owned by `perf-session-transcript`)
+
+- Store a per-session `Live<f32>` scroll fraction (range `0.0..=1.0`) in `SessionScrollState` (or thread-local keyed by `session_id`).
+- `transcript.rs`'s `on_scroll_offset_state` updates the `Live<f32>` directly and calls `tx.live_only()` unless `pinned_bottom` flipped or `should_load` fired (0 view commits per scroll frame!).
+- `ruler.rs` binds its active indicator position to that `Live<f32>` via `El::live_offset` / `LiveShape`, and only rebuilds on turn-list count/height changes.
+
+---
+
+## P.4 File Ownership Table (11 File-Disjoint Lanes)
+
+Every modified file belongs to **exactly one** lane. `src/bg.rs` and `src/main.rs` are already finalized in the skeleton and MUST NOT be edited by any lane.
+
+| Lane | Owned Files (Exclusive) | Site Count |
+| --- | --- | --- |
+| `perf-rpc-host` | `src/rpc/client.rs`, `src/rpc/transport.rs`, `src/app.rs` | 7 |
+| `perf-sidebar-store` | `src/sidebar/store.rs`, `src/sidebar/session_tree.rs`, `src/sidebar/prefs.rs`, `src/sidebar/agent_tree.rs` | 7 |
+| `perf-sidebar-indicators` | `src/sidebar/mod.rs`, `src/sidebar/indicators.rs`, `src/sidebar/session_item.rs`, `src/sidebar/session_list.rs` | 4 |
+| `perf-sidebar-rail` | `src/sidebar/rail.rs`, `src/sidebar/rail_popover.rs`, `src/sidebar/app_sidebar.rs`, `src/sidebar/workspaces.rs`, `src/sidebar/library_popover.rs` | 9 |
+| `perf-trellis` | `crates/trellis/src/workspace.rs`, `crates/trellis/src/tabs.rs`, `crates/trellis/src/panel.rs`, `crates/trellis/src/menu.rs`, `crates/trellis/src/persist.rs` | 6 |
+| `perf-panes-status` | `src/panes/lib_panes.rs`, `src/panes/mod.rs`, `src/status/store.rs`, `src/status/background_area.rs`, `src/status/bar.rs` | 6 |
+| `perf-ui-composer` | `src/ui/command.rs`, `src/ui/tooltip.rs`, `src/composer/mod.rs`, `src/composer/voice_hold.rs`, `src/composer/attach/mod.rs`, `src/composer_meta/mod.rs`, `src/composer_meta/composer_meta.rs`, `src/new_chat/new_chat_pane.rs` | 8 |
+| `perf-session-transcript` | `src/session/transcript.rs`, `src/session/scroll.rs`, `src/session/ruler.rs`, `src/session/message_assistant.rs`, `src/session/message_simple.rs`, `src/session/mod.rs` | 7 |
+| `perf-session-tools-artifacts` | `src/session/code_cards.rs`, `src/session/artifact_card.rs`, `src/session/artifact_panel.rs`, `src/session/typst_card.rs`, `src/session/mermaid_card.rs`, `src/session/model3d_card.rs`, `src/session/diagram_frame.rs`, `src/session/job_card.rs`, `src/session/approvals_store.rs` | 9 |
+| `perf-session-media` | `src/session/media_image.rs`, `src/session/media_compare.rs`, `src/session/media_gallery.rs`, `src/session/media_player.rs`, `src/session/media_annotations.rs` | 5 |
+| `perf-session-surface-cells` | `src/session/surface/parse.rs`, `src/session/surface/openui.rs`, `src/session/surface/registry.rs`, `src/session/surface/widgets.rs`, `src/session/surface/diagrams/charts.rs`, `src/session/surface/diagrams/flow_area.rs`, `src/session/surface/diagrams/matrix.rs`, `src/session/surface/diagrams/graph.rs`, `src/session/surface/diagrams/process.rs`, `src/session/cells/outputs.rs` | 10 |
+
+*(Total: 11 lanes, 64 files, 78 audit entries, 0 overlapping files.)*
+
+---
+
+## P.5 Integrator Measurement & Verification Plan
+
+### 1. Build & Regression Gates
+1. `cargo check --workspace` and `cargo test --workspace` in `rune-ui/` — 0 errors, 0 new warnings.
+2. Verify `#![forbid(unsafe_code)]` and crate-boundary invariants (`crates/trellis/` has zero `theuth_rune` / `crate::` app imports; `src/session/` has zero `trellis` imports).
+3. Run all 36 headless scenes (`--scene <name> --snap <out.png> --tree <out.txt>`) and `python3 tools/overflow.py` — **0 overflows**, **0 duplicate-key panics**, **0 visual diffs** against pre-pass baseline snaps.
+
+### 2. Live Instrumentation & Capture Command
+Run a **debug** build against the live local theuth engine with all Rune perf diagnostics enabled and stderr teed to a log file:
+
+```bash
+RUNE_PERF_WARN=1 \
+RUNE_COMMIT_BUDGET_MS=12 \
+RUNE_PERF_WATCHDOG_MS=16 \
+./target/debug/theuth-rune 2>&1 | tee /tmp/theuth-perf-after.log
+```
+
+*(Record a matching `/tmp/theuth-perf-before.log` on the pre-pass commit for before/after comparison. Also run one trace capture with `--trace /tmp/theuth-perf.trace.json` if desired to inspect per-stage commit timings: `view`, `layout`, `text`, `apply`, `paint`.)*
+
+### 3. Mandatory Interaction Script (Exercise Every Surface for >= 60 s)
+Execute each interaction sequentially in one live session while capturing stderr:
+1. **Cold start**: Launch `theuth-rune` against a live engine with ~4,800+ sessions, wait 3 s for initial `ListSessions` + `on_ready` hydration to settle.
+2. **Hover sweep (expanded sidebar + collapsed icon rail)**:
+   - Hover smoothly across >= 15 session rows in the expanded sidebar.
+   - Collapse to the 56 pt icon rail (`⌘B`), sweep quickly across all >= 8 rail buttons (New chat, Active, Projects, Library, Spaces, Settings) without pausing, then dwell 200 ms on one section to open its popover and move into the popover.
+3. **Scroll (sidebar + long transcript)**:
+   - Expand sidebar, scroll rapidly up and down through hundreds of rows while at least one session is in `Thinking` state.
+   - Open a long session transcript (50+ messages with Markdown, code blocks, tool cards, diagrams/charts, and media cards) and scroll continuously top-to-bottom and back for >= 3 s.
+4. **Open & switch sessions**: Switch rapidly between 5 sessions (including one with a deep subagent tree and one with `json-render` / Mermaid / code cards).
+5. **Stream a reply**: Send a prompt in a session and observe a multi-paragraph streaming assistant reply with fenced code while scrolling slightly up and clicking Jump-to-Latest.
+6. **Panes split / resize / drag**: Open a second pane via split, drag a tab between panels, resize a split gutter, open a tab context menu and hover across all >= 8 menu items, then close a tab and reopen with `⌘⇧T`.
+7. **Status-bar & composer menus**:
+   - Open each status-bar popover (`WorkspaceChip`, `PauseAll`, `NoticeHistory`, `EventsChip`), trigger a transient notice (e.g. copy action) so the Plucked-Cord sparkline animates, and wait 5 s idle.
+   - Open the `ModelPicker` (348 models) and sweep the pointer across >= 15 models; open the `ContextMenu` and hover compact buttons; attach a local image file.
+8. **Idle rest**: Leave the window completely untouched for 10 s.
+
+### 4. Pass / Fail Criteria & Metrics Table
+Record the following before/after metrics in `rune-ui/notes/integrator.md`:
+
+| Metric | Target (Pass Bar) |
+| --- | --- |
+| `rune: first frame took ...` (`first-frame`) | **0 warnings** (`setup + init + first view < 100 ms`; record exact breakdown ms) |
+| `rune: ... blocked ... ms` (`stall`) | **0 warnings** (0 UI-thread stalls `> 8 ms`) |
+| `rune: poll returned true ... of ... frames of a scroll` (`scroll-commit-poll`) | **0 warnings** |
+| `rune: ... committed the view on ... of ... frames of a scroll` (`scroll-commit-handler` / `scroll-commit-read`) | **0 warnings** |
+| `rune: on_hover... committed the view for ... elements` (`hover-rows`) | **0 warnings** |
+| `rune: poll returned true on 30 consecutive quiet frames` / `idle-draw` | **0 warnings** (0% steady-state CPU at idle) |
+| `text-align-ignored` / `text-wrap-ignored` / `live-text-ignored` / `virtual-*` / `memo-*` / `instant-scroll` | **0 warnings** |
+| `UiStalled` watchdog events (`RUNE_PERF_WATCHDOG_MS=16`) | **0 events** across all 8 interactions |
+| `commit-over-budget` (`RUNE_COMMIT_BUDGET_MS=12`) during scroll & hover | **0 events** during scroll/hover; record p50/p95 commit ms before & after |
+| `ListSessions` (4,874 sessions) UI-thread update duration | **`< 8 ms`** (down from **2,283 ms**) |
+| Headless scenes (`36/36`) + `tools/overflow.py` | **36/36 pass**, **0 overflows**, **0 visual regressions** |
