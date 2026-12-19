@@ -295,7 +295,7 @@ impl Lang {
 pub fn lang_of(token: &str) -> Option<Lang> {
     let first = token.trim().split_whitespace().next().unwrap_or("");
     match first.to_ascii_lowercase().as_str() {
-        "bash" | "shell" => Some(Lang::Bash),
+        "bash" | "shell" | "shellscript" => Some(Lang::Bash),
         "zsh" => Some(Lang::Zsh),
         "sh" => Some(Lang::Sh),
         "pwsh" | "powershell" => Some(Lang::Pwsh),
@@ -381,8 +381,8 @@ fn parse_bool(raw: &str) -> bool {
 /// Port of `grammar.ts::cellOf(lang, body)`.
 ///
 /// A fence is a runnable cell iff its info-string language is a known runnable language
-/// (`bash`/`zsh`/`sh`/`pwsh`/`python`/`monty`) AND the body starts (optionally after a `#!`
-/// shebang) with at least one `#|` (or `//|`) header directive line.
+/// (`bash`/`zsh`/`sh`/`pwsh`/`python`/`monty`) AND the body starts (optionally after leading
+/// blank lines and a `#!` shebang) with at least one `#|` (or `//|`) header directive line.
 pub fn cell_of(lang: &str, body: &str) -> Option<CellSpec> {
     let parsed_lang = lang_of(lang)?;
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
@@ -390,11 +390,18 @@ pub fn cell_of(lang: &str, body: &str) -> Option<CellSpec> {
 
     let mut idx = 0usize;
     let mut shebang = None;
-    if let Some(first) = lines.first() {
-        if first.starts_with("#!") {
-            shebang = Some((*first).to_string());
-            idx = 1;
+    while idx < lines.len() {
+        let line = lines[idx];
+        if line.trim().is_empty() {
+            idx += 1;
+            continue;
         }
+        if shebang.is_none() && line.starts_with("#!") {
+            shebang = Some(line.to_string());
+            idx += 1;
+            continue;
+        }
+        break;
     }
 
     let mut options = CellOptions::default();
@@ -422,7 +429,7 @@ pub fn cell_of(lang: &str, body: &str) -> Option<CellSpec> {
                     raw: val.to_string(),
                 });
                 match key.as_str() {
-                    "title" => {
+                    "title" | "label" => {
                         if !val.is_empty() {
                             options.title = Some(val.to_string());
                         }

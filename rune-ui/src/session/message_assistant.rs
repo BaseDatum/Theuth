@@ -151,25 +151,34 @@ fn is_fence_close(line: &str, ch: u8, min_count: usize) -> bool {
     line[indent + count..].trim().is_empty()
 }
 
+struct ActiveFence {
+    ch: u8,
+    len: usize,
+    custom: Option<(CustomFenceKind, String)>,
+    open_line: String,
+    candidate_cell_lang: Option<String>,
+    buf: String,
+}
+
 /// Splits assistant markdown into alternating prose runs and custom fenced blocks.
 /// Handles BOTH closed fences and in-progress unclosed streaming fences so `json-render`,
-/// `openui`, `mermaid`, `typst`, `model3d`, `widget`, and runnable `cell` fences render
-/// incrementally as tokens arrive without flashing raw JSON.
+/// `openui`, `mermaid`, `typst`, `model3d`, `widget`, and runnable `cell` fences (both explicit
+/// `run`/`cell` info tokens and React-parity `#|` / `//|` directive headers inside standard
+/// runnable-language fences like `python`, `bash`, `sh`, `zsh`, `pwsh`) render cleanly.
 pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut prose = String::new();
     let mut surface_ordinal: u32 = 0;
 
-    // Active fence state: (marker_byte, marker_count, Option<(CustomFenceKind, lang)>, body_buf)
-    let mut in_fence: Option<(u8, usize, Option<(CustomFenceKind, String)>, String)> = None;
+    let mut in_fence: Option<ActiveFence> = None;
 
     for raw_line in src.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']);
 
-        if let Some((f_ch, f_len, custom, buf)) = &mut in_fence {
-            if is_fence_close(line, *f_ch, *f_len) {
+        if let Some(active) = &mut in_fence {
+            if is_fence_close(line, active.ch, active.len) {
                 let finished = in_fence.take().unwrap();
-                match finished.2 {
+                match finished.custom {
                     Some((kind, lang)) => {
                         let surface_index = if kind.is_surface_shakeable() {
                             let idx = surface_ordinal;
@@ -181,18 +190,36 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
                         out.push(Segment::CustomFence {
                             kind,
                             lang,
-                            body: finished.3,
+                            body: finished.buf,
                             closed: true,
                             surface_index,
                         });
                     }
                     None => {
-                        prose.push_str(&finished.3);
-                        prose.push_str(raw_line);
+                        if let Some(cell_lang) = finished.candidate_cell_lang
+                            && cells::store::cell_of(&cell_lang, &finished.buf).is_some()
+                        {
+                            if !prose.trim().is_empty() {
+                                out.push(Segment::Prose(std::mem::take(&mut prose)));
+                            } else {
+                                prose.clear();
+                            }
+                            out.push(Segment::CustomFence {
+                                kind: CustomFenceKind::Cell,
+                                lang: cell_lang,
+                                body: finished.buf,
+                                closed: true,
+                                surface_index: None,
+                            });
+                        } else {
+                            prose.push_str(&finished.open_line);
+                            prose.push_str(&finished.buf);
+                            prose.push_str(raw_line);
+                        }
                     }
                 }
             } else {
-                buf.push_str(raw_line);
+                active.buf.push_str(raw_line);
             }
             continue;
         }
@@ -204,12 +231,36 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
                 } else {
                     prose.clear();
                 }
-                in_fence = Some((f_ch, f_len, Some((kind, lang)), String::new()));
+                in_fence = Some(ActiveFence {
+                    ch: f_ch,
+                    len: f_len,
+                    custom: Some((kind, lang)),
+                    open_line: String::new(),
+                    candidate_cell_lang: None,
+                    buf: String::new(),
+                });
             } else {
-                // Ordinary code block — keep intact in prose for `rune_kit::Markdown`
-                let mut buf = String::with_capacity(raw_line.len() + 64);
-                buf.push_str(raw_line);
-                in_fence = Some((f_ch, f_len, None, buf));
+                // Ordinary code block — keep intact unless its body has a `#|` / `//|` cell header.
+                let lang_token = info
+                    .trim()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                let candidate_cell_lang = if cells::store::lang_of(&lang_token).is_some() {
+                    Some(lang_token)
+                } else {
+                    None
+                };
+                in_fence = Some(ActiveFence {
+                    ch: f_ch,
+                    len: f_len,
+                    custom: None,
+                    open_line: raw_line.to_string(),
+                    candidate_cell_lang,
+                    buf: String::with_capacity(64),
+                });
             }
         } else {
             prose.push_str(raw_line);
@@ -217,8 +268,8 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
     }
 
     // Flush any unclosed fence at EOF (crucial while streaming!).
-    if let Some((_, _, custom, buf)) = in_fence {
-        match custom {
+    if let Some(finished) = in_fence {
+        match finished.custom {
             Some((kind, lang)) => {
                 let surface_index = if kind.is_surface_shakeable() {
                     let idx = surface_ordinal;
@@ -230,13 +281,31 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
                 out.push(Segment::CustomFence {
                     kind,
                     lang,
-                    body: buf,
+                    body: finished.buf,
                     closed: false,
                     surface_index,
                 });
             }
             None => {
-                prose.push_str(&buf);
+                if let Some(cell_lang) = finished.candidate_cell_lang
+                    && cells::store::cell_of(&cell_lang, &finished.buf).is_some()
+                {
+                    if !prose.trim().is_empty() {
+                        out.push(Segment::Prose(std::mem::take(&mut prose)));
+                    } else {
+                        prose.clear();
+                    }
+                    out.push(Segment::CustomFence {
+                        kind: CustomFenceKind::Cell,
+                        lang: cell_lang,
+                        body: finished.buf,
+                        closed: false,
+                        surface_index: None,
+                    });
+                } else {
+                    prose.push_str(&finished.open_line);
+                    prose.push_str(&finished.buf);
+                }
             }
         }
     }
@@ -583,4 +652,42 @@ fn asst_icon_btn(
         .help(tooltip)
         .child(icon)
         .on_press(handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_pipe_header_promotes_standard_code_fence_to_cell() {
+        let md = "Intro text.\n\n```python\n#| name: cells-system-python\n#| label: Check Python\nprint(1 + 1)\n```\n\nTrailing text.\n";
+        let segs = split_assistant_segments(md);
+        assert_eq!(segs.len(), 3);
+        assert!(matches!(&segs[0], Segment::Prose(p) if p.contains("Intro text.")));
+        match &segs[1] {
+            Segment::CustomFence {
+                kind,
+                lang,
+                body,
+                closed,
+                surface_index,
+            } => {
+                assert_eq!(*kind, CustomFenceKind::Cell);
+                assert_eq!(lang, "python");
+                assert!(body.contains("#| name: cells-system-python"));
+                assert!(*closed);
+                assert_eq!(*surface_index, None);
+            }
+            other => panic!("expected CustomFence::Cell, got {other:?}"),
+        }
+        assert!(matches!(&segs[2], Segment::Prose(p) if p.contains("Trailing text.")));
+    }
+
+    #[test]
+    fn ordinary_code_fence_without_hash_pipe_remains_prose() {
+        let md = "Plain snippet:\n\n```python\nprint(1 + 1)\n```\n";
+        let segs = split_assistant_segments(md);
+        assert_eq!(segs.len(), 1);
+        assert!(matches!(&segs[0], Segment::Prose(p) if p.contains("```python\nprint(1 + 1)")));
+    }
 }

@@ -338,3 +338,54 @@ Exercising the live window against the real `theuth` engine caught and fixed 7 l
 - [x] **Verification**: `cargo build` (0 errors), `cargo test --workspace` (`39/39`), `--live-check` (exit 0), `36/36` headless scenes (`0` overflows, `0` warnings), and visually inspected live window captures (`notes/session-live.png`, `notes/panes-live.png`).
 - [ ] **Platform gaps (documented above)**: In-process WebView (`show{html}` / MCP app / archive Page / `text/html` cell / web tiles), interactive VT100 cell terminal, non-Mermaid fence snapshots, PBR 3D mesh loader, and Typst live editor.
 
+---
+
+## GAPS Pass Integration (`rune-gaps` on top of Surface 3 `5e8c496c4`)
+
+Integrated all 11 parallel writer lanes (`9ae54530a` + `31bee4dcf`) across the 5 fidelity gaps:
+1. **Gap 1 — Inline Web View (`crate::web`, SEAM W)**: `wry 0.58` (`WKWebView` via `El::native_view`), `show{html}` artifacts, cell `text/html` outputs, `WebFrame` browser/web tiles, `McpAppCard` + SEP-1865 bridge.
+2. **Gap 2 — Cell Terminals (`crate::term`, SEAM T)**: Vendored `rune-ui/crates/ghostty-term` (`libghostty-vt` v1.4.0, zero `vt100` fallback), full-screen PTY/alt-screen/truecolor/mouse/clipboard rendering inside runnable shell cells (`live_terminal.rs`).
+3. **Gap 3 — Diagram Snapshots (`crate::snapshot`)**: Snapshot rasterization for all 30 diagram/surface kinds (all 25 `json-render` kinds + `Mermaid` + `Openui` + `Html` + `Model3d` + `Typst`), `ArtifactPagePreviewRequested` probe runner, Copy/Save PNG in `DiagramFrame`.
+4. **Gap 4 — Interactive 3D Viewer (`crate::three_d`, SEAM D)**: `wgpu 31` + CPU fallback renderer for GLB, glTF, STL, OBJ, PLY, Forma, and `.scene3d` (all 7 layer kinds: `points`, `lines`, `mesh`, `surface`, `graph`, `bars`, `labels`) plus offscreen `render_png`.
+5. **Gap 5 — Typst Live Editing (`crate::typst_doc`, SEAM Y)**: Split live `.typ` editor (syntax highlighting, diagnostics/squiggles, completions, find bar, jump sync), live paged SVG preview + thumbnail rail, error state, and fullscreen Present mode.
+
+### Native Toolchain & `libghostty-vt` Build Notes
+- `zig` (`0.15.2`) was already present user-locally on `PATH`; no system-wide or `sudo` installs were needed.
+- `rune-ui/crates/ghostty-term/build.rs` compiled `libghostty-vt` v1.4.0 cleanly and cached the static library under `~/.cache/seer/ghostty-vt` (`GHOSTTY_VT_LIB` override honored). No `vt100` fallback was used.
+
+### Lane Notes-File Edits Applied (All 11 Lanes)
+
+| Lane note file | Required cross-file edits | Status |
+|---|---|---|
+| `gaps-web-host.md` | Add `wry = "0.58"` to `rune-ui/Cargo.toml`; remove `#![forbid(unsafe_code)]` (confined to `crate::web` FFI/NSView); add `mod web;` in `main.rs`; wire `web::setup(waker)` and `web::poll(s, now, tx)` in `app.rs`; fix `web/theme.rs` `Tok` field names | **Done** (`56c90b1b2`) |
+| `gaps-web-html.md` | Route `show{html}` inline cards + `artifact_panel::view_html_page` to live `crate::web::web_view`; route `panes/tiles/kinds/browser.rs` `url` props to `panes::web_frame::view_tile_url`; forward `web_frame::on_event` in `panes/mod.rs`; wire cell `text/html` outputs to `crate::web::web_view` | **Done** (`56c90b1b2`) |
+| `gaps-web-mcp.md` | Wire `McpAppCard` (`session/mcp_app_card.rs`) + SEP-1865 bridge (`web/mcp_bridge.rs`) into `session/tools_rich.rs` and `app.rs` `web::poll` | **Done** (`56c90b1b2`) |
+| `gaps-term-core.md` | Add `ghostty-term = { path = "crates/ghostty-term" }` + workspace member in `rune-ui/Cargo.toml`; add `mod term;` in `main.rs`; wire `term::poll(now, tx)` in `app.rs`; fix `isize::from(u16)` cast in `term/input.rs` | **Done** (`56c90b1b2`) |
+| `gaps-term-cells.md` | Wire `cells::live_terminal` PTY event handling + interactive `TermView` inside `session/cells/cell_fence.rs` and `session/cells/mod.rs`; wire `session/message_assistant.rs` `#|` / `//|` cell fence detection matching React `grammar.ts` | **Done** (`56c90b1b2` + Milestone 4) |
+| `gaps-snapshots.md` | Add `mod snapshot;` in `main.rs`; wire `snapshot::setup`, `snapshot::poll`, `snapshot::on_event`, and `snapshot::host_view` in `app.rs`; enable `rune` `svg-text` feature + bundled font `SvgRasterOptions` (`svg_raster_options`) so Mermaid & Typst `<text>` rasterizes crisply with zero OS font scans | **Done** (`56c90b1b2` + `3901dce20`) |
+| `gaps-3d-render.md` | Add `wgpu = "31"`, `bytemuck`, `pollster`, `png = "0.18"`, `gltf = "1.4"`, `stl_io = "0.11"`, `tobj = "4"` to `rune-ui/Cargo.toml`; add `mod three_d;` in `main.rs`; wire `three_d::init_waker` + `three_d::take_pending_ui_updates()` in `app.rs` | **Done** (`56c90b1b2`) |
+| `gaps-3d-cards.md` | Wire `model3d_card::set_waker` + `model3d_card::poll` in `app.rs`/`session/mod.rs`; update `surface/catalog.rs`, `surface/registry.rs`, `surface/diagrams/mod.rs`, `message_assistant.rs`, and `artifact_panel.rs` (`art.kind == "model"` & `.scene3d`) to route to `model3d_card`; fix Scene3D legend text layout collapse (`max_w(164.0).truncate()`) | **Done** (`56c90b1b2` + `3901dce20`) |
+| `gaps-typst-session.md` | Add `mod typst_doc;` in `main.rs`; wire `typst_doc::set_global_waker` in `app.rs` | **Done** (`56c90b1b2`) |
+| `gaps-typst-editor.md` | Verify §2.3 editor integration inside `typst_doc/preview.rs` (already wired by preview lane) and route `.typ` files through split editor+preview pane | **Done** (`56c90b1b2`) |
+| `gaps-typst-preview.md` | Wire `typst_doc::preview::{warm_raster_worker, register_waker, poll_raster_cache, poll_live_docs, on_event}` in `app.rs`/`session/mod.rs`; route `.typ` files in `panes/tiles/kinds/file.rs` and `session/artifact_panel.rs` to `typst_card::view_file_doc_pane`; use bundled-font `svg_raster_options` for Typst SVG rasterization | **Done** (`56c90b1b2` + `3901dce20`) |
+
+### API Corrections & Bugs Fixed During Integration
+1. **Rune `Waker` API (`three_d/worker.rs`)**: `rune::Waker` is a callable `Arc<dyn Fn() + Send + Sync>`, not a struct with `.wake()`. Changed `w.wake()` -> `w()`.
+2. **Rune `El` padding API (`three_d/mod.rs`)**: `.p(sp(4.0))` -> `.padding(sp(4.0))`.
+3. **Rune `El` flex sizing inside `.pin(...)` (`session/model3d_card.rs`)**: Removed `.grow(1.0).min_w(0.0)` on Scene3D legend labels inside fit-content pinned container (collapsed intrinsic width to 0 px); replaced with `.max_w(164.0).truncate()`.
+4. **Rust type/borrow fixes (`term/input.rs`, `three_d/worker.rs`, `three_d/scene3d.rs`, `snapshot/page_preview.rs`)**: Fixed `isize::from(u16)` -> `as isize`; copied `scene.bounds` / `initial_camera` and cloned `Arc<RenderScene>` before mutably borrowing `st.camera`; removed redundant `ref` and `Option<Duration>` mutability warning.
+5. **Theme token field names (`web/theme.rs`)**: Aligned CSS variable bridge with actual `crate::theme::Tok` fields (`foreground`, `background`, `fg_secondary`, `fg_tertiary`, `bg_layer_1`, `bg_layer_2`, `border_default`, `border_subtle`, `fg_accent`, etc.).
+6. **SVG `<text>` rasterization (`Cargo.toml`, `snapshot/mod.rs`, `typst_doc/preview.rs`)**: `rune-image` isolates SVG rasterization from host OS fonts; enabled `features = ["svg-text"]` on `rune` and added `crate::snapshot::svg_raster_options(max_side)` decoding bundled Inter/Newsreader `.woff2` once via `rune::text::decode_woff2` into `OnceLock<Vec<Arc<[u8]>>>`.
+7. **Live windowed `--scene` boot & ephemeral read-only hooks (`app.rs`)**: Skipped live RPC boot in `on_ready` when `--scene` is passed; added strictly ephemeral (`s.panes.ws.storage = None`) `THEUTH_OPEN_SESSION`, `THEUTH_OPEN_FILE`, `THEUTH_SCROLL_MATCH`, and `THEUTH_OPEN_ARTIFACT_MATCH` read-only inspection hooks.
+8. **Real engine `#|` runnable cell fence parity (`session/message_assistant.rs`, `session/cells/store.rs`)**: Live read-only inspection of session `01a1a512-8147-7548-95f2-d2057e559aa5` revealed real engine cells use standard ```` ```python ```` / ```` ```bash ```` fences starting with `#|` directives (without a `run` token on the info line). Updated `split_assistant_segments` to promote runnable-language fences matching `cells::store::cell_of` to `CustomFenceKind::Cell` and aligned `cells::store::{lang_of, cell_of}` with React `grammar.ts` (`shellscript`, leading blank lines, `#| label:`). Added unit tests.
+
+### Verification Summary
+- **Build & Unit Tests**: `cargo build --workspace` = 0 errors, 0 new warnings; `cargo test --workspace` = **83/83 passed** (61 `theuth-rune` incl. real local macOS PTY `/usr/bin/less` alt-screen test `real_local_pty_less_alt_screen_into_ghostty_term` and 2 `#|` cell fence tests + 22 `trellis`).
+- **Existing Scenes (Regression Check)**: `./target-own/debug/theuth-rune --live-check` exit 0; all 34 existing headless scenes pass at `1440×900` with `RUNE_STRICT_KEYS=1` and `python3 tools/overflow.py` = **0 overflows, 0 duplicate keys**.
+- **Gap Proof Captures (All Visually Inspected)**:
+  - Gap 1 (Inline Web + MCP App): `rune-ui/notes/gaps-web.png` (live macOS window, both `WKWebView`s active: HTML artifact + SEP-1865 MCP App completing `ui/initialize` & `ui/notifications/tool-input`), `rune-ui/notes/gaps-live-html.png` (live engine session `01a27ebe-b8d2-76af-9c1c-cbf49fc4148e`, `owner-gate-demo.html` interactive voice-gate simulator).
+  - Gap 2 (Cell Terminals): `rune-ui/notes/gaps-term.png` (`libghostty-vt` full-screen `htop` alt-screen + truecolor + box-drawing + `TUI` badge + `CELL_KEYS`), `rune-ui/notes/gaps-live-cell.png` (live engine session `01a1a512-8147-7548-95f2-d2057e559aa5`, runnable `#|` cell card `cells-system-python`), plus live OS PTY `/usr/bin/less` unit test.
+  - Gap 3 (Diagram Snapshots — 30/30 kinds, 0 failures): `rune-ui/notes/gaps-diag-1-graphs.png`, `gaps-diag-2-charts.png`, `gaps-diag-3-process.png`, `gaps-diag-4-fences.png`, `gaps-diag-html.png`, plus `rune-ui/notes/gaps-live-diagram.png` (live engine session `01a1a243-956d-723b-ba07-e3932e4752c7`).
+  - Gap 4 (Interactive 3D Viewer): `rune-ui/notes/gaps-3d-glb.png`, `gaps-3d-stl.png`, `gaps-3d-scene3d.png` (all 7 `.scene3d` layer kinds + legend + viridis colorbar), `rune-ui/notes/gaps-live-3d.png` (live engine session `01a2526c-8b9a-7687-b07f-a051e7bd01cb` with 261 KB `22da925b6dd77935.glb` `Air-mouse dictation case v2` rendered live in `wgpu 31` in the split Artifact pane).
+  - Gap 5 (Typst Live Editing): `rune-ui/notes/gaps-typst-edit.png`, `gaps-typst-error.png`, `gaps-typst-present.png`, and `rune-ui/notes/gaps-live-typst.png` (live engine RPC `doc_open`/`doc_render` compiling math & table in split editor + paged preview).
+- **`RUNE_PERF_WARN=1` Audit**: Ran live `gaps-web` and all 5 live read-only engine captures with `RUNE_PERF_WARN=1` and `RUNE_STRICT_KEYS=1`. **0 perf warnings** introduced by any of the 5 new gap subsystems (only standard cold-start debug-build `first frame` / `init` timing notes and pre-existing frame-0 trellis `scroll viewport is 0 pt tall` layout notice before initial window resize).

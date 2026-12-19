@@ -202,6 +202,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let three_d_changed = crate::three_d::take_pending_ui_updates();
     let typst_raster_changed = crate::typst_doc::preview::poll_raster_cache();
     let typst_docs_changed = crate::typst_doc::preview::poll_live_docs(tx);
+    let scroll_match_changed = poll_ephemeral_scroll_match(s, tx);
     meta_changed
         || composer_changed
         || sidebar_changed
@@ -215,6 +216,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || three_d_changed
         || typst_raster_changed
         || typst_docs_changed
+        || scroll_match_changed
 }
 
 /// Global keyboard shortcut preview: pane shortcuts run before sidebar shortcuts.
@@ -554,31 +556,206 @@ pub fn build_app() -> App<State> {
                 navigate(s, Route::Session(sid), tx);
             }
             if let Some(path) = open_file {
-                let host = match &s.route {
-                    Route::Session(id) => id.clone(),
-                    Route::NewChat => "file-preview".to_owned(),
-                };
-                let title = std::path::Path::new(&path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&path)
-                    .to_owned();
-                crate::panes::open_tile(
-                    s,
-                    crate::panes::TileKind::File,
-                    host.clone(),
-                    Some(path.clone()),
-                    title,
-                    serde_json::json!({ "path": path }),
-                    None,
-                    tx,
-                );
-                if matches!(s.route, Route::NewChat) {
-                    s.route = Route::Session(host);
-                }
+                mount_ephemeral_file_tile(s, &path);
             }
         });
     })
+}
+
+/// Mount a single full-width `TileKind::File` panel in an ephemeral layout (never persisted to
+/// disk) for read-only live file inspection (e.g. `THEUTH_OPEN_FILE=/path/to/doc.typ`).
+fn mount_ephemeral_file_tile(s: &mut State, path: &str) {
+    let title = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+        .to_owned();
+    let tile_id = format!("file:live-{}", title.replace('.', "-"));
+    let leaf_id = crate::panes::lib_panes::tile_leaf(&tile_id);
+
+    let tile_rec = crate::panes::TileRecord {
+        id: tile_id.clone(),
+        kind: crate::panes::TileKind::File,
+        host_session: String::new(),
+        key: path.to_owned(),
+        title: title.clone(),
+        subtitle: Some(path.to_owned()),
+        props: serde_json::json!({
+            "path": path,
+            "title": title,
+        }),
+        arrived_at_ms: crate::composer_meta::money::now_ms() as f64,
+    };
+    s.panes.tiles.insert(tile_id.clone(), tile_rec);
+
+    let mut params = trellis::Params::new();
+    params.insert("tileId".into(), serde_json::json!(tile_id));
+    params.insert("kind".into(), serde_json::json!("file"));
+    params.insert("hostSession".into(), serde_json::json!(""));
+
+    let mut views = std::collections::BTreeMap::new();
+    views.insert(
+        leaf_id.clone(),
+        trellis::ViewRecord {
+            view_type: crate::panes::TileKind::File.trellis_type(),
+            title: Some(title),
+            params: Some(params),
+        },
+    );
+
+    let doc = trellis::LayoutDocument {
+        schema: 1,
+        version: None,
+        root: Some(trellis::LayoutNode::Panel(trellis::PanelNode {
+            id: "panel-live-file".into(),
+            views: vec![leaf_id.clone()],
+            selected: leaf_id.clone(),
+        })),
+        floating: Vec::new(),
+        hidden: Vec::new(),
+        views,
+        navigation: None,
+    };
+
+    crate::panes::pane_leaf::register_theuth_view_types(&mut s.panes.ws.options);
+    s.panes.ws.set_document(doc, false);
+    s.panes.ws.focus("panel-live-file");
+    s.panes.leaves = vec![leaf_id.clone()];
+    s.panes.first = Some(leaf_id.clone());
+    s.panes.focused = Some(leaf_id.clone());
+    s.panes.selected = Some(leaf_id);
+    s.route = Route::Session("file-preview".to_owned());
+}
+
+/// Optional read-only inspection hook (`THEUTH_SCROLL_MATCH=<needle>`): once the active session
+/// finishes loading its transcript, scrolls the transcript to the first row matching `<needle>`
+/// (case-insensitive) so live captures can inspect artifacts or cards above the scroll fold.
+fn poll_ephemeral_scroll_match(s: &mut State, tx: &mut Tx) -> bool {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Acquire) {
+        return false;
+    }
+    let Ok(needle_raw) = std::env::var("THEUTH_SCROLL_MATCH") else {
+        DONE.store(true, Ordering::Release);
+        return false;
+    };
+    let needle = needle_raw.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        DONE.store(true, Ordering::Release);
+        return false;
+    }
+    let Route::Session(sid) = &s.route else {
+        return false;
+    };
+    let sid = sid.clone();
+    let Some(slice) = s.session.slices.get(&sid) else {
+        return false;
+    };
+    if !slice.loaded || slice.rows.is_empty() {
+        return false;
+    }
+
+    let entry_matches = |idx: usize| -> bool {
+        let Some(entry) = slice.entries.get(idx) else {
+            return false;
+        };
+        match &entry.kind {
+            crate::session::EntryKind::Assistant { text, .. }
+            | crate::session::EntryKind::User { text, .. }
+            | crate::session::EntryKind::Reasoning { text, .. }
+            | crate::session::EntryKind::Peer { text, .. }
+            | crate::session::EntryKind::Engine { text, .. } => {
+                text.to_ascii_lowercase().contains(&needle)
+            }
+            crate::session::EntryKind::Tool {
+                name,
+                input,
+                output,
+                meta,
+                ..
+            } => {
+                name.to_ascii_lowercase().contains(&needle)
+                    || input.to_string().to_ascii_lowercase().contains(&needle)
+                    || output
+                        .as_ref()
+                        .is_some_and(|v| v.to_string().to_ascii_lowercase().contains(&needle))
+                    || meta.to_string().to_ascii_lowercase().contains(&needle)
+            }
+            crate::session::EntryKind::Desk { title, summary, .. } => {
+                title.to_ascii_lowercase().contains(&needle)
+                    || summary.to_ascii_lowercase().contains(&needle)
+            }
+            _ => false,
+        }
+    };
+
+    let matched = slice.rows.iter().enumerate().find_map(|(row_idx, row)| match row {
+        crate::session::Row::Entry { key, entry_idx, .. } if entry_matches(*entry_idx) => {
+            Some((row_idx, key.clone()))
+        }
+        crate::session::Row::Run {
+            key, entry_indices, ..
+        } if entry_indices.iter().any(|&i| entry_matches(i)) => Some((row_idx, key.clone())),
+        _ => None,
+    });
+
+    let art_needle = std::env::var("THEUTH_OPEN_ARTIFACT_MATCH")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let matched_artifact = art_needle.as_deref().and_then(|an| {
+        slice.entries.iter().rev().find_map(|entry| {
+            let crate::session::EntryKind::Tool {
+                call_id,
+                name,
+                input,
+                output,
+                meta,
+                ..
+            } = &entry.kind
+            else {
+                return None;
+            };
+            if !name.eq_ignore_ascii_case("show") {
+                return None;
+            }
+            let hay = format!(
+                "{} {} {}",
+                input,
+                output.as_ref().map(|v| v.to_string()).unwrap_or_default(),
+                meta
+            )
+            .to_ascii_lowercase();
+            if !hay.contains(an) {
+                return None;
+            }
+            let title = input
+                .get("title")
+                .or_else(|| input.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Artifact")
+                .to_owned();
+            Some((call_id.clone(), title))
+        })
+    });
+
+    DONE.store(true, Ordering::Release);
+    let mut changed = false;
+    if let Some((row_idx, row_key)) = matched {
+        let scroll_key = format!("session/{sid}/transcript/scroll");
+        tx.release_stick_bottom(&scroll_key);
+        if let Some(sl) = s.session.slices.get_mut(&sid) {
+            sl.scroll.pinned_bottom = false;
+            sl.scroll.active_row = row_idx;
+        }
+        tx.scroll_key_to(row_key, 24.0);
+        changed = true;
+    }
+    if let Some((call_id, title)) = matched_artifact {
+        crate::session::artifact_panel::show_artifact(s, &sid, &call_id, &title, tx);
+        changed = true;
+    }
+    changed
 }
 
 /// Launch the application event loop (or Rune's headless `--scene/--snap/--tree` tooling).
