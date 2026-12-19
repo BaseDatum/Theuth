@@ -360,13 +360,50 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
 
         Event::BrowserElementFormRequested(req) => {
             let sid = req.session.clone();
+            let fid = req.id.clone();
             insert_element_form(s, req.clone());
             rebuild_if_loaded(s, &sid);
+            if s.conn == crate::rpc::ConnState::Open {
+                s.rpc.call::<crate::wire::methods::ElementFormShown>(
+                    (fid, Some(sid)),
+                    |_s, _res, _tx| {},
+                );
+            }
         }
 
         Event::BrowserElementFormResolved(res) => {
             if let Some(prev) = s.session.forms.remove(&res.id) {
                 rebuild_if_loaded(s, &prev.session_id);
+            }
+        }
+
+        Event::AgentEvents(crate::wire::types::AgentEvent::ToolCallFinished {
+            session,
+            call_id,
+            output,
+            ..
+        }) => {
+            let is_secret_show = s.session.slices.get(session).is_some_and(|sl| {
+                sl.entries.iter().rev().any(|e| match &e.kind {
+                    crate::session::EntryKind::Tool {
+                        call_id: cid,
+                        name,
+                        ..
+                    } => cid == call_id && name == "secret_show",
+                    _ => false,
+                })
+            });
+            if is_secret_show {
+                if let Ok(val) = serde_json::from_str::<Value>(output) {
+                    if let Some(cid) = val
+                        .get("card_id")
+                        .or_else(|| val.get("cardId"))
+                        .or_else(|| val.get("id"))
+                        .and_then(|v| v.as_str())
+                    {
+                        crate::session::secret_cards::prefetch_show_card(s, cid.to_owned());
+                    }
+                }
             }
         }
 
@@ -402,9 +439,9 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
 /// Returns `true` ONLY when visible state changed.
 /// Frozen seam signature.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let _ = (now, tx);
     let now_ms = crate::composer_meta::money::now_ms();
     let mut changed = false;
+    let mut has_collecting = false;
     let mut touched_sessions: BTreeSet<String> = BTreeSet::new();
     let mut groups_to_explain: Vec<(String, Vec<String>)> = Vec::new();
     let mut groups_to_double: Vec<ApprovalGroupDescriptor> = Vec::new();
@@ -418,6 +455,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 batch.sealed = true;
                 touched_sessions.insert(batch.root_session.clone());
                 changed = true;
+            } else if !batch.sealed {
+                has_collecting = true;
             }
         }
 
@@ -428,6 +467,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 group.sealed = true;
                 touched_sessions.insert(group.root_session.clone());
                 changed = true;
+            } else if !group.sealed {
+                has_collecting = true;
             }
             if group.sealed && group.member_ids.len() >= min_size {
                 if !group.explained_requested {
@@ -482,6 +523,19 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             let _ = s;
         });
+    }
+
+    // 1 s wake tick while any collecting countdown or active SecretShowCard is mounted.
+    let active_show = crate::session::secret_cards::has_active_show_countdown(now_ms);
+    if has_collecting || active_show {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_TICK_SEC: AtomicU64 = AtomicU64::new(0);
+        let sec = now.floor() as u64;
+        let prev = LAST_TICK_SEC.swap(sec, Ordering::Relaxed);
+        if prev != sec {
+            changed = true;
+        }
+        tx.wake_at(now + 1.0);
     }
 
     changed

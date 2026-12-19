@@ -11,6 +11,9 @@
 
 #![allow(dead_code, unused_variables)]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
+
 use rune::{Color, Cursor, Cx, El, Side, Tx, col, el, row, text};
 
 use crate::app::{Route, State};
@@ -18,7 +21,82 @@ use crate::icons;
 use crate::session::AttachmentRef;
 use crate::theme::{Tok, radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
 use crate::ui::{PopoverAnchor, PopoverProps, popover_with};
-use crate::wire::methods::ResolveTaskKeys;
+use crate::wire::methods::{CiteResolve, ResolveTaskKeys};
+use crate::wire::types::{Citation, LocateStatus};
+
+#[derive(Default)]
+struct CitationCache {
+    resolved: BTreeMap<String, Citation>,
+    pending: BTreeSet<String>,
+    inflight: BTreeSet<String>,
+}
+
+fn cite_cache() -> &'static Mutex<CitationCache> {
+    static CACHE: OnceLock<Mutex<CitationCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CitationCache::default()))
+}
+
+fn lookup_citation(href: &str) -> Option<Citation> {
+    let mut g = cite_cache().lock().ok()?;
+    if let Some(c) = g.resolved.get(href) {
+        return Some(c.clone());
+    }
+    if !g.inflight.contains(href) && !g.pending.contains(href) {
+        g.pending.insert(href.to_owned());
+    }
+    None
+}
+
+/// Dispatches batched `cite_resolve` RPC for any queued `theuth://` hrefs. Zero work when idle.
+pub fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+    if s.conn != crate::rpc::ConnState::Open {
+        return false;
+    }
+    let batch: Vec<String> = {
+        let Ok(mut g) = cite_cache().lock() else {
+            return false;
+        };
+        if g.pending.is_empty() {
+            return false;
+        }
+        let mut out = Vec::with_capacity(g.pending.len().min(32));
+        for href in std::mem::take(&mut g.pending) {
+            g.inflight.insert(href.clone());
+            out.push(href);
+        }
+        out
+    };
+    if batch.is_empty() {
+        return false;
+    }
+    let batch_cb = batch.clone();
+    s.rpc.call::<CiteResolve>((batch,), move |_s, res, tx| {
+        if let Ok(mut g) = cite_cache().lock() {
+            for h in &batch_cb {
+                g.inflight.remove(h);
+            }
+            if let Ok(list) = res {
+                for c in list {
+                    g.resolved.insert(c.href.clone(), c);
+                }
+            }
+        }
+        tx.instant();
+    });
+    false
+}
+
+fn drift_note(c: &Citation) -> Option<&'static str> {
+    if !c.available || matches!(c.status, LocateStatus::Missing) {
+        Some("target unavailable or missing")
+    } else if matches!(c.status, LocateStatus::Changed) {
+        Some("source changed since this was cited")
+    } else if matches!(c.status, LocateStatus::Moved) {
+        Some("passage moved — opens the document")
+    } else {
+        None
+    }
+}
 
 // ---------------------------------------------------------------------------
 // `theuth://` citation grammar (`lib/citations.ts`)
@@ -335,16 +413,40 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
     }
 
     let kind = parsed.as_ref().map(|c| c.kind);
-    let display = if label.trim().is_empty() {
-        parsed.as_ref().map(|c| c.id.as_str()).unwrap_or("ref")
+    let resolved = if parsed.is_some() {
+        lookup_citation(uri)
     } else {
-        label
+        None
+    };
+    let resolved_title = resolved
+        .as_ref()
+        .map(|c| c.title.trim())
+        .filter(|title| !title.is_empty());
+    let display = if !label.trim().is_empty() {
+        label.to_owned()
+    } else if let Some(title) = resolved_title {
+        title.to_owned()
+    } else {
+        parsed
+            .as_ref()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "ref".to_owned())
     };
     let loc = parsed.as_ref().map(locator_label).unwrap_or_default();
-    let tip = match &parsed {
-        Some(c) if !loc.is_empty() => format!("{} · {} · {loc}", c.kind.label(), c.id),
-        Some(c) => format!("{} · {}", c.kind.label(), c.id),
-        None => uri.to_string(),
+    let drift = resolved.as_ref().and_then(drift_note);
+    let is_dead = resolved
+        .as_ref()
+        .is_some_and(|c| !c.available || matches!(c.status, LocateStatus::Missing));
+    let tip = match (&parsed, resolved_title) {
+        (Some(c), Some(title)) if !loc.is_empty() => format!("{} · {title} · {loc}", c.kind.label()),
+        (Some(c), Some(title)) => format!("{} · {title}", c.kind.label()),
+        (Some(c), None) if !loc.is_empty() => format!("{} · {} · {loc}", c.kind.label(), c.id),
+        (Some(c), None) => format!("{} · {}", c.kind.label(), c.id),
+        (None, _) => uri.to_string(),
+    };
+    let tip = match drift {
+        Some(note) => format!("{tip} ({note})"),
+        None => tip,
     };
 
     let trigger_key = format!("{safe_key}/trigger");
@@ -361,15 +463,19 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
         .h(18.0)
         .px(6.0)
         .radius(radius::FULL)
-        .fill(t.bg_layer_2.alpha(0.85))
+        .fill(if is_dead {
+            t.status_danger_bg.alpha(0.6)
+        } else {
+            t.bg_layer_2.alpha(0.85)
+        })
         .hover_fill(t.bg_layer_3)
-        .border(1.0, t.border_subtle)
+        .border(1.0, if is_dead { t.status_danger_fg.alpha(0.4) } else { t.border_subtle })
         .cursor(Cursor::Pointer)
         .focusable(true)
         .press_on_return()
         .help(tip.clone())
         .on_press(move |st: &mut State, tx: &mut Tx| {
-            if parse_theuth_href(&uri_click).is_some() {
+            if !is_dead && parse_theuth_href(&uri_click).is_some() {
                 open_theuth_href(st, &uri_click, tx);
             } else {
                 st.ui.toggle(&pop_key_toggle);
@@ -377,12 +483,12 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
         });
 
     if let Some(k) = kind {
-        pill = pill.child(k.icon(10.0, t.fg_secondary));
+        pill = pill.child(k.icon(10.0, if is_dead { t.status_danger_fg } else { t.fg_secondary }));
     }
     pill = pill.child(
         text(display)
             .font(text_px(11.0, 14.0, weight::MEDIUM))
-            .color(t.fg_primary),
+            .color(if is_dead { t.status_danger_fg } else { t.fg_primary }),
     );
     if !loc.is_empty() {
         pill = pill.child(
@@ -393,7 +499,7 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
     }
 
     let copy_uri = uri_owned.clone();
-    let popover_body = col()
+    let mut popover_body = col()
         .gap(6.0)
         .child(
             row()
@@ -409,7 +515,16 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
                         .color(t.fg_primary)
                         .wrap(),
                 ),
-        )
+        );
+    if let Some(snippet) = resolved.as_ref().and_then(|c| c.text.as_deref()).filter(|s| !s.trim().is_empty()) {
+        popover_body = popover_body.child(
+            text(snippet.to_owned())
+                .font(text_xs(weight::NORMAL))
+                .color(t.fg_secondary)
+                .wrap(),
+        );
+    }
+    popover_body = popover_body
         .child(
             text(uri)
                 .font(text_xs_mono(weight::NORMAL))
@@ -493,13 +608,21 @@ pub(crate) fn view_references_footer(
             continue;
         };
         let n = idx + 1;
+        let resolved = lookup_citation(href);
+        let row_title = resolved
+            .as_ref()
+            .map(|c| c.title.trim())
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| cite.id.clone());
+        let drift = resolved.as_ref().and_then(drift_note);
         let loc = locator_label(&cite);
         let href_click = href.clone();
 
         let mut item = row()
             .key(format!("{key_prefix}/ref-{idx}"))
             .role("button")
-            .label(format!("Open reference {n}: {}", cite.id))
+            .label(format!("Open reference {n}: {row_title}"))
             .w_full()
             .min_w(0.0)
             .items_center()
@@ -525,7 +648,7 @@ pub(crate) fn view_references_footer(
             )
             .child(cite.kind.icon(12.0, t.fg_tertiary))
             .child(
-                text(cite.id.clone())
+                text(row_title)
                     .font(text_xs(weight::MEDIUM))
                     .color(t.fg_primary)
                     .truncate()
@@ -537,6 +660,14 @@ pub(crate) fn view_references_footer(
                     .font(text_px(11.0, 14.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             );
+
+        if let Some(note) = drift {
+            item = item.child(
+                text(note)
+                    .font(text_px(10.0, 14.0, weight::NORMAL))
+                    .color(t.status_warning_fg),
+            );
+        }
 
         if !loc.is_empty() {
             item = item.child(

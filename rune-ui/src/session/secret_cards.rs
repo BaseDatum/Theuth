@@ -207,6 +207,8 @@ pub fn format_expiry(secs: u64) -> String {
 struct SecretRequestUiState {
     value: String,
     show_value: bool,
+    field_values: BTreeMap<String, String>,
+    show_fields: BTreeMap<String, bool>,
     expiry: ExpiryChoice,
     destination: String,
     custom_connection: String,
@@ -238,19 +240,20 @@ fn update_req_ui(id: &str, f: impl FnOnce(&mut SecretRequestUiState)) {
 
 fn submit_secret_request(s: &mut State, tx: &mut Tx, secret: PendingSecret) {
     let ui = read_req_ui(&secret.id);
-    if ui.value.trim().is_empty() {
-        update_req_ui(&secret.id, |u| {
-            u.error = Some(if secret.is_unlock {
-                "Enter your vault password.".to_owned()
-            } else {
-                "Enter a secret value before storing.".to_owned()
-            });
-        });
-        tx.instant();
-        return;
-    }
+    let meta = crate::session::approvals_store::get_secret_meta(&secret.id);
+    let multi_fields = meta
+        .as_ref()
+        .map(|m| m.fields.clone())
+        .unwrap_or_default();
 
     if secret.is_unlock {
+        if ui.value.trim().is_empty() {
+            update_req_ui(&secret.id, |u| {
+                u.error = Some("Enter your vault password.".to_owned());
+            });
+            tx.instant();
+            return;
+        }
         let id = secret.id.clone();
         let pw = ui.value.clone();
         update_req_ui(&id, |u| {
@@ -284,6 +287,35 @@ fn submit_secret_request(s: &mut State, tx: &mut Tx, secret: PendingSecret) {
         return;
     }
 
+    let (single_val, fields_map) = if !multi_fields.is_empty() {
+        let mut out = BTreeMap::new();
+        for f in &multi_fields {
+            let v = ui
+                .field_values
+                .get(&f.name)
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            if v.is_empty() {
+                update_req_ui(&secret.id, |u| {
+                    u.error = Some(format!("Enter a value for {}.", f.label));
+                });
+                tx.instant();
+                return;
+            }
+            out.insert(f.name.clone(), v);
+        }
+        (None, Some(out))
+    } else {
+        if ui.value.trim().is_empty() {
+            update_req_ui(&secret.id, |u| {
+                u.error = Some("Enter a secret value before storing.".to_owned());
+            });
+            tx.instant();
+            return;
+        }
+        (Some(ui.value.clone()), None)
+    };
+
     let resolved = resolve_expiry(&ui.expiry);
     if let Some(err) = resolved.error {
         update_req_ui(&secret.id, |u| u.error = Some(err));
@@ -291,8 +323,33 @@ fn submit_secret_request(s: &mut State, tx: &mut Tx, secret: PendingSecret) {
         return;
     }
 
-    let dest = if ui.destination == "external" && !ui.custom_connection.trim().is_empty() {
-        Some(SecretsDestination {
+    let server_dest = meta.as_ref().and_then(|m| m.destination.as_ref());
+    let dest_choice = if ui.destination.is_empty() {
+        if server_dest.is_some() {
+            "server"
+        } else {
+            "vault"
+        }
+    } else {
+        ui.destination.as_str()
+    };
+
+    let dest = match dest_choice {
+        "server" => server_dest.map(|d| SecretsDestination {
+            collection: d.collection.clone(),
+            connection: d.connection.clone(),
+            fields: d.fields.clone(),
+            folder: d.folder.clone(),
+            format: d.format.clone(),
+            item: d.item.clone(),
+            keep_local: None,
+            kms_key_id: d.kms_key_id.clone(),
+            name: d.name.clone(),
+            org: d.org.clone(),
+            replace: d.replace.clone(),
+            uri: d.uri.clone(),
+        }),
+        "external" if !ui.custom_connection.trim().is_empty() => Some(SecretsDestination {
             collection: None,
             connection: ui.custom_connection.trim().to_owned(),
             fields: None,
@@ -305,13 +362,11 @@ fn submit_secret_request(s: &mut State, tx: &mut Tx, secret: PendingSecret) {
             org: None,
             replace: None,
             uri: None,
-        })
-    } else {
-        None
+        }),
+        _ => None,
     };
 
     let id = secret.id.clone();
-    let val = ui.value.clone();
     update_req_ui(&id, |u| {
         u.busy = true;
         u.error = None;
@@ -321,13 +376,14 @@ fn submit_secret_request(s: &mut State, tx: &mut Tx, secret: PendingSecret) {
     let id_cb = id.clone();
     let name_cb = secret.name.clone();
     s.rpc.call::<methods::AnswerSecret>(
-        (id, Some(val), None, resolved.ttl_secs, dest),
+        (id, single_val, fields_map, resolved.ttl_secs, dest),
         move |s, res, tx| {
             match res {
                 Ok(_) => {
                     s.session.secrets.remove(&id_cb);
                     update_req_ui(&id_cb, |u| {
                         u.value.clear();
+                        u.field_values.clear();
                         u.busy = false;
                         u.error = None;
                         u.resolved_label = Some(format!("Stored {name_cb}"));
@@ -520,144 +576,323 @@ pub fn view_request(
         );
     }
 
-    // Masked secret/password input + Eye toggle.
-    let input_key = format!("{card_key}/value-input");
-    let empty = ui.value.is_empty();
-    let display_val = if empty {
-        if secret.is_unlock {
-            "Enter password…".to_owned()
-        } else {
-            format!("Paste or type value for {}…", secret.name)
-        }
-    } else if ui.show_value {
-        ui.value.clone()
-    } else {
-        "•".repeat(ui.value.chars().count())
-    };
+    let secret_meta = crate::session::approvals_store::get_secret_meta(&secret.id);
+    let multi_fields = secret_meta
+        .as_ref()
+        .map(|m| m.fields.as_slice())
+        .unwrap_or(&[]);
 
-    let ik_press = input_key.clone();
-    let sid_paste = secret.id.clone();
-    let sid_key = secret.id.clone();
-    let secret_enter = secret.clone();
-
-    let mut value_box = row()
-        .key(input_key)
-        .min_w(0.0)
-        .grow(1.0)
-        .h(34.0)
-        .items_center()
-        .px(10.0)
-        .radius(radius::SM)
-        .fill(t.bg_page)
-        .border(
-            1.0,
-            if ui.error.is_some() {
-                t.status_danger_border
+    if !secret.is_unlock && !multi_fields.is_empty() {
+        for field in multi_fields {
+            let fname = field.name.clone();
+            let cur_val = ui
+                .field_values
+                .get(&field.name)
+                .cloned()
+                .unwrap_or_default();
+            let show_f = !field.masked
+                || ui.show_fields.get(&field.name).copied().unwrap_or(false);
+            let f_empty = cur_val.is_empty();
+            let f_display = if f_empty {
+                format!("Enter {}…", field.label)
+            } else if show_f {
+                cur_val.clone()
             } else {
-                t.border_default
-            },
-        )
-        .focus_border(t.fg_accent)
-        .focus_ring(2.0, 0.0, t.fg_accent.alpha(0.3))
-        .focus_ring_always()
-        .focusable(!disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Text
-        })
-        .label(if secret.is_unlock {
-            "Unlock password".to_owned()
-        } else {
-            format!("Secret value for {}", secret.name)
-        })
-        .child(
-            text(display_val)
-                .font(if empty {
-                    text_xs(weight::NORMAL)
+                "•".repeat(cur_val.chars().count())
+            };
+            let f_key = format!("{card_key}/field/{}", field.name);
+            let fk_focus = f_key.clone();
+            let sid_fp = secret.id.clone();
+            let fn_fp = fname.clone();
+            let sid_fk = secret.id.clone();
+            let fn_fk = fname.clone();
+            let sec_enter = secret.clone();
+
+            let mut f_box = row()
+                .key(f_key)
+                .min_w(0.0)
+                .grow(1.0)
+                .h(34.0)
+                .items_center()
+                .px(10.0)
+                .radius(radius::SM)
+                .fill(t.bg_page)
+                .border(
+                    1.0,
+                    if ui.error.is_some() && f_empty {
+                        t.status_danger_border
+                    } else {
+                        t.border_default
+                    },
+                )
+                .focus_border(t.fg_accent)
+                .focus_ring(2.0, 0.0, t.fg_accent.alpha(0.3))
+                .focus_ring_always()
+                .focusable(!disabled)
+                .cursor(if disabled {
+                    Cursor::Default
                 } else {
-                    text_xs_mono(weight::NORMAL)
+                    Cursor::Text
                 })
-                .color(if empty { t.fg_tertiary } else { t.fg_primary })
+                .label(field.label.clone())
+                .child(
+                    text(f_display)
+                        .font(if f_empty {
+                            text_xs(weight::NORMAL)
+                        } else {
+                            text_xs_mono(weight::NORMAL)
+                        })
+                        .color(if f_empty {
+                            t.fg_tertiary
+                        } else {
+                            t.fg_primary
+                        })
+                        .w_full()
+                        .truncate_fade(),
+                );
+            if !disabled {
+                f_box = f_box
+                    .on_press(move |_s: &mut State, tx: &mut Tx| {
+                        tx.focus(fk_focus.clone(), true);
+                    })
+                    .on_paste(move |_s: &mut State, pasted: &str, tx: &mut Tx| {
+                        let clean = pasted.trim_matches(['\r', '\n']);
+                        update_req_ui(&sid_fp, |u| {
+                            u.field_values
+                                .entry(fn_fp.clone())
+                                .or_default()
+                                .push_str(clean);
+                            u.error = None;
+                        });
+                        tx.instant();
+                    })
+                    .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match &ev.key {
+                        Key::Enter => {
+                            submit_secret_request(s, tx, sec_enter.clone());
+                            true
+                        }
+                        Key::Backspace => {
+                            update_req_ui(&sid_fk, |u| {
+                                let entry = u.field_values.entry(fn_fk.clone()).or_default();
+                                if ev.mods.cmd {
+                                    entry.clear();
+                                } else {
+                                    entry.pop();
+                                }
+                                u.error = None;
+                            });
+                            tx.instant();
+                            true
+                        }
+                        Key::Text(ch) if !ev.mods.cmd && !ev.mods.ctrl => {
+                            update_req_ui(&sid_fk, |u| {
+                                u.field_values
+                                    .entry(fn_fk.clone())
+                                    .or_default()
+                                    .push_str(ch);
+                                u.error = None;
+                            });
+                            tx.instant();
+                            true
+                        }
+                        _ => false,
+                    });
+            }
+
+            let mut f_label_row = row().items_center().justify_between().gap(6.0).child(
+                text(field.label.clone())
+                    .font(text_xs(weight::MEDIUM))
+                    .color(t.fg_secondary),
+            );
+            if let Some(cur_v) = field.current {
+                f_label_row = f_label_row.child(
+                    text(format!("v{cur_v} → v{}", cur_v + 1))
+                        .font(text_xs_mono(weight::NORMAL))
+                        .color(t.fg_tertiary),
+                );
+            }
+
+            let mut f_input_row = row()
                 .w_full()
-                .truncate_fade(),
-        );
-
-    if !disabled {
-        value_box = value_box
-            .on_press(move |_s: &mut State, tx: &mut Tx| {
-                tx.focus(ik_press.clone(), true);
-            })
-            .on_paste(move |_s: &mut State, pasted: &str, tx: &mut Tx| {
-                let clean = pasted.trim_matches(['\r', '\n']);
-                update_req_ui(&sid_paste, |u| {
-                    u.value.push_str(clean);
-                    u.error = None;
-                });
-                tx.instant();
-            })
-            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-                match &ev.key {
-                    Key::Enter => {
-                        submit_secret_request(s, tx, secret_enter.clone());
-                        true
-                    }
-                    Key::Backspace => {
-                        update_req_ui(&sid_key, |u| {
-                            if ev.mods.cmd {
-                                u.value.clear();
-                            } else {
-                                u.value.pop();
-                            }
-                            u.error = None;
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .child(f_box);
+            if field.masked {
+                let sid_fe = secret.id.clone();
+                let fn_fe = fname.clone();
+                f_input_row = f_input_row.child(
+                    button_with(
+                        cx,
+                        if show_f {
+                            icons::eye_off(14.0, t.fg_secondary)
+                        } else {
+                            icons::eye(14.0, t.fg_secondary)
+                        },
+                        ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
+                            .key(format!("{card_key}/field-eye/{}", field.name))
+                            .disabled(disabled)
+                            .a11y_label(if show_f { "Hide field" } else { "Show field" }),
+                    )
+                    .on_press(move |_s: &mut State, tx: &mut Tx| {
+                        update_req_ui(&sid_fe, |u| {
+                            let cur = u.show_fields.get(&fn_fe).copied().unwrap_or(false);
+                            u.show_fields.insert(fn_fe.clone(), !cur);
                         });
                         tx.instant();
-                        true
-                    }
-                    Key::Text(ch) if !ev.mods.cmd && !ev.mods.ctrl => {
-                        update_req_ui(&sid_key, |u| {
-                            u.value.push_str(ch);
-                            u.error = None;
-                        });
-                        tx.instant();
-                        true
-                    }
-                    _ => false,
-                }
-            });
-    }
+                    }),
+                );
+            }
 
-    let sid_eye = secret.id.clone();
-    let eye_btn = button_with(
-        cx,
-        if ui.show_value {
-            icons::eye_off(14.0, t.fg_secondary)
-        } else {
-            icons::eye(14.0, t.fg_secondary)
-        },
-        ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
-            .key(format!("{card_key}/eye"))
-            .disabled(disabled)
-            .a11y_label(if ui.show_value {
-                "Hide secret"
+            body = body.child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(f_label_row)
+                    .child(f_input_row),
+            );
+        }
+    } else {
+        // Masked secret/password input + Eye toggle.
+        let input_key = format!("{card_key}/value-input");
+        let empty = ui.value.is_empty();
+        let display_val = if empty {
+            if secret.is_unlock {
+                "Enter password…".to_owned()
             } else {
-                "Show secret"
-            }),
-    )
-    .on_press(move |_s: &mut State, tx: &mut Tx| {
-        update_req_ui(&sid_eye, |u| u.show_value = !u.show_value);
-        tx.instant();
-    });
+                format!("Paste or type value for {}…", secret.name)
+            }
+        } else if ui.show_value {
+            ui.value.clone()
+        } else {
+            "•".repeat(ui.value.chars().count())
+        };
 
-    body = body.child(
-        row()
-            .w_full()
+        let ik_press = input_key.clone();
+        let sid_paste = secret.id.clone();
+        let sid_key = secret.id.clone();
+        let secret_enter = secret.clone();
+
+        let mut value_box = row()
+            .key(input_key)
             .min_w(0.0)
+            .grow(1.0)
+            .h(34.0)
             .items_center()
-            .gap(6.0)
-            .child(value_box)
-            .child(eye_btn),
-    );
+            .px(10.0)
+            .radius(radius::SM)
+            .fill(t.bg_page)
+            .border(
+                1.0,
+                if ui.error.is_some() {
+                    t.status_danger_border
+                } else {
+                    t.border_default
+                },
+            )
+            .focus_border(t.fg_accent)
+            .focus_ring(2.0, 0.0, t.fg_accent.alpha(0.3))
+            .focus_ring_always()
+            .focusable(!disabled)
+            .cursor(if disabled {
+                Cursor::Default
+            } else {
+                Cursor::Text
+            })
+            .label(if secret.is_unlock {
+                "Unlock password".to_owned()
+            } else {
+                format!("Secret value for {}", secret.name)
+            })
+            .child(
+                text(display_val)
+                    .font(if empty {
+                        text_xs(weight::NORMAL)
+                    } else {
+                        text_xs_mono(weight::NORMAL)
+                    })
+                    .color(if empty { t.fg_tertiary } else { t.fg_primary })
+                    .w_full()
+                    .truncate_fade(),
+            );
+
+        if !disabled {
+            value_box = value_box
+                .on_press(move |_s: &mut State, tx: &mut Tx| {
+                    tx.focus(ik_press.clone(), true);
+                })
+                .on_paste(move |_s: &mut State, pasted: &str, tx: &mut Tx| {
+                    let clean = pasted.trim_matches(['\r', '\n']);
+                    update_req_ui(&sid_paste, |u| {
+                        u.value.push_str(clean);
+                        u.error = None;
+                    });
+                    tx.instant();
+                })
+                .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                    match &ev.key {
+                        Key::Enter => {
+                            submit_secret_request(s, tx, secret_enter.clone());
+                            true
+                        }
+                        Key::Backspace => {
+                            update_req_ui(&sid_key, |u| {
+                                if ev.mods.cmd {
+                                    u.value.clear();
+                                } else {
+                                    u.value.pop();
+                                }
+                                u.error = None;
+                            });
+                            tx.instant();
+                            true
+                        }
+                        Key::Text(ch) if !ev.mods.cmd && !ev.mods.ctrl => {
+                            update_req_ui(&sid_key, |u| {
+                                u.value.push_str(ch);
+                                u.error = None;
+                            });
+                            tx.instant();
+                            true
+                        }
+                        _ => false,
+                    }
+                });
+        }
+
+        let sid_eye = secret.id.clone();
+        let eye_btn = button_with(
+            cx,
+            if ui.show_value {
+                icons::eye_off(14.0, t.fg_secondary)
+            } else {
+                icons::eye(14.0, t.fg_secondary)
+            },
+            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
+                .key(format!("{card_key}/eye"))
+                .disabled(disabled)
+                .a11y_label(if ui.show_value {
+                    "Hide secret"
+                } else {
+                    "Show secret"
+                }),
+        )
+        .on_press(move |_s: &mut State, tx: &mut Tx| {
+            update_req_ui(&sid_eye, |u| u.show_value = !u.show_value);
+            tx.instant();
+        });
+
+        body = body.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .child(value_box)
+                .child(eye_btn),
+        );
+    }
 
     // Non-unlock controls: Expiry preset pills + custom duration + destination selector.
     if !secret.is_unlock {
@@ -851,21 +1086,31 @@ pub fn view_request(
         body = body.child(expiry_col);
 
         // Destination selector strip
+        let server_dest = secret_meta.as_ref().and_then(|m| m.destination.as_ref());
         let dest_val = if ui.destination.is_empty() {
-            "vault"
+            if server_dest.is_some() {
+                "server"
+            } else {
+                "vault"
+            }
         } else {
             ui.destination.as_str()
         };
+        let mut dest_opts = Vec::new();
+        if let Some(d) = server_dest {
+            let label = format!("{}/{} · {}", d.backend, d.connection, d.name);
+            dest_opts.push(SelectOption::new("server", label));
+        }
+        dest_opts.push(SelectOption::new("vault", "Local encrypted vault"));
+        dest_opts.push(SelectOption::new("external", "External secret manager…"));
+
         let sid_dest = secret.id.clone();
         let dest_select = select(
             s,
             cx,
             format!("{card_key}/dest"),
             Some(dest_val),
-            vec![
-                SelectOption::new("vault", "Local encrypted vault"),
-                SelectOption::new("external", "External secret manager…"),
-            ],
+            dest_opts,
             move |_s: &mut State, chosen: String, tx: &mut Tx| {
                 update_req_ui(&sid_dest, |u| u.destination = chosen);
                 tx.instant();
@@ -1394,6 +1639,60 @@ fn update_show_ui(key: &str, f: impl FnOnce(&mut SecretShowUiState)) {
         let entry = map.entry(key.to_owned()).or_default();
         f(entry);
     });
+}
+
+/// Prefetches a `SecretShowCardView` when a `secret_show` tool call finishes.
+pub fn prefetch_show_card(s: &mut State, card_id: String) {
+    if card_id.is_empty() || s.conn != crate::rpc::ConnState::Open {
+        return;
+    }
+    let already = SECRET_SHOW_UI.with(|m| {
+        m.borrow()
+            .get(&card_id)
+            .is_some_and(|st| st.loading || st.card.is_some())
+    });
+    if already {
+        return;
+    }
+    update_show_ui(&card_id, |st| {
+        st.loading = true;
+        st.error = None;
+    });
+    let cid = card_id.clone();
+    s.rpc
+        .call::<methods::SecretShowCard>((card_id,), move |_s, res, tx| {
+            update_show_ui(&cid, |st| {
+                st.loading = false;
+                match res {
+                    Ok(Some(card)) => {
+                        st.card = Some(card);
+                        st.error = None;
+                    }
+                    Ok(None) => {
+                        st.error = Some("Secret card expired or unavailable.".to_owned());
+                    }
+                    Err(err) => {
+                        st.error = Some(err.message);
+                    }
+                }
+            });
+            tx.instant();
+        });
+}
+
+/// Returns `true` while any mounted `SecretShowCard` has an active expiry, reveal, or copy countdown.
+pub fn has_active_show_countdown(now: u64) -> bool {
+    SECRET_SHOW_UI.with(|m| {
+        m.borrow().values().any(|st| {
+            let active_card = st
+                .card
+                .as_ref()
+                .is_some_and(|c| !c.expired && now < c.expires_ms);
+            let active_reveal = st.revealed.values().any(|rf| now < rf.hide_at_ms);
+            let active_copy = st.copied_until.values().any(|(until, _)| now < *until);
+            active_card || active_reveal || active_copy
+        })
+    })
 }
 
 fn source_accent(t: &Tok, kind: SecretSourceKind) -> (Color, &'static str) {

@@ -13,7 +13,13 @@
 //!
 //! Decoupling invariant: never imports `trellis` directly; opens panes via `crate::panes::open_tile`.
 
-use rune::{Align, Color, Cursor, Cx, El, ScrollSpec, Side, TextStyle, Tx, col, el, row, text};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+
+use rune::{
+    Align, Color, Cursor, Cx, El, ImageLimits, Pixels, ScrollSpec, Side, SurfaceFit, TextStyle, Tx,
+    col, el, row, text,
+};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -27,6 +33,99 @@ use crate::ui::{
     dropdown_menu_separator, dropdown_menu_with, text_sm_medium, text_xs, text_xs_medium,
 };
 use crate::wire::methods;
+
+#[derive(Clone, Default)]
+struct ShotState {
+    loading: bool,
+    pixels: Option<Pixels>,
+    dims: Option<(u32, u32)>,
+    error: Option<String>,
+}
+
+fn shot_cache() -> &'static Mutex<BTreeMap<String, ShotState>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, ShotState>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn get_shot_state(key: &str) -> ShotState {
+    shot_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(key).cloned())
+        .unwrap_or_default()
+}
+
+fn decode_b64_bytes(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+fn fetch_archive_shot(s: &mut State, key: String, archive_id: String, snap: Option<String>) {
+    if archive_id.is_empty() || s.conn != crate::rpc::ConnState::Open {
+        return;
+    }
+    let already = shot_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&key).map(|st| st.loading || st.pixels.is_some()))
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    if let Ok(mut g) = shot_cache().lock() {
+        let st = g.entry(key.clone()).or_default();
+        st.loading = true;
+        st.error = None;
+    }
+    let k_cb = key.clone();
+    s.rpc.call::<methods::WebArchiveReadFormat>(
+        (archive_id, "shot".to_owned(), snap),
+        move |_s, res, tx| {
+            if let Ok(mut g) = shot_cache().lock() {
+                let st = g.entry(k_cb).or_default();
+                st.loading = false;
+                match res {
+                    Ok(payload) => {
+                        let raw = decode_b64_bytes(&payload.data);
+                        match rune::raster_rgba_contain(&raw, 1600, 1200, ImageLimits::new()) {
+                            Ok((w, h, rgba)) => {
+                                st.dims = Some((w, h));
+                                st.pixels = Some(Pixels::from_rgba(w, h, rgba));
+                                st.error = None;
+                            }
+                            Err(err) => {
+                                st.error = Some(format!("Failed to decode screenshot: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        st.error = Some(err.message);
+                    }
+                }
+            }
+            tx.instant();
+        },
+    );
+}
 
 // ---------------------------------------------------------------------------
 // Data model parsed from tool input/output
@@ -971,34 +1070,92 @@ fn render_single_card(
         "shot" => {
             let has_shot = item.formats.is_empty()
                 || item.formats.iter().any(|f| f == "shot" || f == "thumb" || f == "image");
-            col()
+            let shot_key = format!(
+                "{}:{}",
+                item.archive_id,
+                selected_snap.as_deref().unwrap_or("latest")
+            );
+            let shot_st = get_shot_state(&shot_key);
+            let mut shot_col = col()
                 .w_full()
                 .px(14.0)
                 .py(12.0)
-                .gap(6.0)
-                .fill(t.background)
-                .child(
-                    row()
-                        .items_center()
-                        .gap(6.0)
-                        .child(icons::eye(13.0, t.fg_secondary))
-                        .child(
-                            text(if has_shot {
-                                "Captured page screenshot ready"
-                            } else {
-                                "No screenshot captured for this snapshot"
-                            })
-                            .font(text_xs_medium())
-                            .color(t.fg_primary),
-                        ),
-                )
-                .child(
-                    text("Click Open archive to view the full-resolution screenshot in a pane.")
-                        .font(text_xs())
-                        .color(t.fg_secondary)
+                .gap(8.0)
+                .fill(t.background);
+
+            if let Some(px) = shot_st.pixels {
+                let aspect_h = shot_st
+                    .dims
+                    .map(|(w, h)| {
+                        let ratio = (h as f32 / w.max(1) as f32).clamp(0.4, 1.2);
+                        (360.0 * ratio).clamp(160.0, 320.0)
+                    })
+                    .unwrap_or(220.0);
+                shot_col = shot_col.child(
+                    el().key(format!("web-archive/shot-img/{call_id}"))
                         .w_full()
-                        .wrap(),
-                )
+                        .h(aspect_h)
+                        .radius(6.0)
+                        .clip_rounded(6.0)
+                        .border(1.0, t.border_subtle)
+                        .pixels_fit(&px, SurfaceFit::Fit),
+                );
+            } else if shot_st.loading {
+                shot_col = shot_col.child(
+                    text("Loading screenshot…")
+                        .font(text_xs())
+                        .color(t.fg_tertiary),
+                );
+            } else {
+                shot_col = shot_col.child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(6.0)
+                                .child(icons::eye(13.0, t.fg_secondary))
+                                .child(
+                                    text(if let Some(err) = shot_st.error {
+                                        err
+                                    } else if has_shot {
+                                        "Captured page screenshot ready".to_owned()
+                                    } else {
+                                        "No screenshot captured for this snapshot".to_owned()
+                                    })
+                                    .font(text_xs_medium())
+                                    .color(t.fg_primary),
+                                ),
+                        )
+                        .child(if has_shot && !item.archive_id.is_empty() && !running {
+                            let sk = shot_key.clone();
+                            let aid = item.archive_id.clone();
+                            let snap = selected_snap.clone();
+                            el().key(format!("web-archive/load-shot/{call_id}"))
+                                .px(6.0)
+                                .py(2.0)
+                                .radius(6.0)
+                                .cursor(Cursor::Pointer)
+                                .hover_fill(t.bg_layer_2)
+                                .press_on_return()
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    fetch_archive_shot(s, sk.clone(), aid.clone(), snap.clone());
+                                    tx.instant();
+                                })
+                                .child(
+                                    text("Load screenshot")
+                                        .font(text_11(500.0))
+                                        .color(t.fg_accent),
+                                )
+                        } else {
+                            el()
+                        }),
+                );
+            }
+            shot_col
         }
         _ => {
             let excerpt_text = fetched_reader
@@ -1103,6 +1260,8 @@ fn render_single_card(
     for (tab_id, label) in [("reader", "Reader"), ("page", "Page"), ("shot", "Shot")] {
         let active = active_tab == tab_id;
         let tk = tab_key.clone();
+        let aid_tab = item.archive_id.clone();
+        let snap_tab = selected_snap.clone();
         seg = seg.child(
             el().key(format!("web-archive/tab-btn/{call_id}/{tab_id}"))
                 .px(8.0)
@@ -1114,6 +1273,14 @@ fn render_single_card(
                 .press_on_return()
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.ui.set_highlighted(tk.clone(), tab_id);
+                    if tab_id == "shot" && !aid_tab.is_empty() {
+                        let sk = format!(
+                            "{}:{}",
+                            aid_tab,
+                            snap_tab.as_deref().unwrap_or("latest")
+                        );
+                        fetch_archive_shot(s, sk, aid_tab.clone(), snap_tab.clone());
+                    }
                     tx.instant();
                 })
                 .child(
@@ -1227,6 +1394,7 @@ fn render_single_card(
             move |s, tx| {
                 tx.copy(copy_url.clone());
                 s.ui.set_open(ck.clone(), true);
+                crate::session::schedule_copy_reset(s, ck.clone());
                 tx.instant();
             },
         )));

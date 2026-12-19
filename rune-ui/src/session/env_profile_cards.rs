@@ -1221,6 +1221,7 @@ fn env_login_card(
                                     .on_press(move |s: &mut State, tx: &mut Tx| {
                                         tx.copy(code_copy.clone());
                                         s.ui.set_open(ck.clone(), true);
+                                        crate::session::schedule_copy_reset(s, ck.clone());
                                         tx.instant();
                                     }),
                                 )
@@ -2290,51 +2291,66 @@ fn access_request_card(
         }
     }
 
-    // Optional deny-note presets drawer (when `+ note` toggled)
+    // Optional free-text deny-note input (when `+ note` toggled)
     if note_open && effective_status == "pending" && !ctx.read_only {
-        let presets = [
-            "Not needed for this task",
-            "Use read-only scope instead",
-            "Ask again later",
-        ];
-        let mut note_row = row().w_full().flex_wrap().items_center().gap(4.0);
-        note_row = note_row.child(
-            text("Deny note:")
-                .font(text_11(500.0))
-                .color(t.fg_secondary),
+        let note_edit = s
+            .session
+            .editors
+            .access_notes
+            .get(call_id)
+            .unwrap_or(&s.session.editors.empty_edit);
+        let cid_edit = call_id.to_owned();
+        let cid_change = call_id.to_owned();
+        let nvk = note_val_key.clone();
+        let note_field = rune::text_input(note_edit, text_xs())
+            .key(format!("env-profile/access-note-input/{call_id}"))
+            .label("Optional note for the agent")
+            .placeholder("Optional note for the agent…", t.fg_tertiary)
+            .single_line()
+            .align_y(rune::Align::Center)
+            .autofocus()
+            .h(28.0)
+            .min_w(160.0)
+            .grow(1.0)
+            .px(8.0)
+            .radius(6.0)
+            .fill(t.background)
+            .border(1.0, t.border_subtle)
+            .color(t.fg_primary)
+            .caret(t.fg_primary, t.fg_accent.alpha(0.25))
+            .on_edit(move |st: &mut State| {
+                st.session
+                    .editors
+                    .access_notes
+                    .entry(cid_edit.clone())
+                    .or_default()
+            })
+            .on_input_change(move |st: &mut State, _tx: &mut Tx| {
+                let val = st
+                    .session
+                    .editors
+                    .access_notes
+                    .get(&cid_change)
+                    .map(|te| te.text.trim().to_owned())
+                    .unwrap_or_default();
+                if val.is_empty() {
+                    st.ui.clear_highlighted(&nvk);
+                } else {
+                    st.ui.set_highlighted(nvk.clone(), val);
+                }
+            });
+        card = card.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    text("Note:")
+                        .font(text_11(500.0))
+                        .color(t.fg_secondary),
+                )
+                .child(note_field),
         );
-        for preset in presets {
-            let active = selected_note.as_deref() == Some(preset);
-            let nvk = note_val_key.clone();
-            note_row = note_row.child(
-                el().key(format!("env-profile/access-note-preset/{call_id}/{preset}"))
-                    .px(7.0)
-                    .py(3.0)
-                    .radius(6.0)
-                    .fill(if active { t.primary } else { t.background })
-                    .border(1.0, if active { t.primary } else { t.border_subtle })
-                    .cursor(Cursor::Pointer)
-                    .press_on_return()
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if active {
-                            s.ui.clear_highlighted(&nvk);
-                        } else {
-                            s.ui.set_highlighted(nvk.clone(), preset);
-                        }
-                        tx.instant();
-                    })
-                    .child(
-                        text(preset)
-                            .font(text_11(400.0))
-                            .color(if active {
-                                t.primary_foreground
-                            } else {
-                                t.fg_primary
-                            }),
-                    ),
-            );
-        }
-        card = card.child(note_row);
     }
 
     // Resolution note banner

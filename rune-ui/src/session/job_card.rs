@@ -11,7 +11,8 @@
 //! - `crates/desktop/ui/src/lib/scrape.ts`
 //! - `crates/desktop/ui/src/lib/showTime.ts`
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
 
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::Spinner;
@@ -28,7 +29,111 @@ use crate::sidebar::indicators::pulse_dot;
 use crate::theme::{self, Tok, text_px, text_xs, text_xs_mono, weight};
 use crate::theme_kit;
 use crate::ui::{ButtonProps, ButtonSize, ButtonVariant, button_with};
-use crate::wire::methods::CancelJob;
+use crate::wire::methods::{CancelJob, JobLog};
+
+#[derive(Clone, Default)]
+struct JobTailState {
+    text: String,
+    offset: u64,
+    total_bytes: u64,
+    inflight: bool,
+    last_poll_secs: f64,
+    active_running: bool,
+}
+
+fn job_tail_cache() -> &'static Mutex<BTreeMap<(String, String), JobTailState>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<(String, String), JobTailState>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn read_job_tail(session_id: &str, job_id: &str, watch_running: bool) -> (String, Option<u64>) {
+    let Ok(mut g) = job_tail_cache().lock() else {
+        return (String::new(), None);
+    };
+    let key = (session_id.to_owned(), job_id.to_owned());
+    if watch_running {
+        let st = g.entry(key).or_default();
+        st.active_running = true;
+        return (
+            st.text.clone(),
+            if st.total_bytes > 0 {
+                Some(st.total_bytes)
+            } else {
+                None
+            },
+        );
+    }
+    if let Some(st) = g.get_mut(&key) {
+        st.active_running = false;
+        return (
+            st.text.clone(),
+            if st.total_bytes > 0 {
+                Some(st.total_bytes)
+            } else {
+                None
+            },
+        );
+    }
+    (String::new(), None)
+}
+
+/// Tails `job_log` RPC for expanded running job cards every 2 s. Zero frames when idle.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.conn != crate::rpc::ConnState::Open {
+        return false;
+    }
+    let mut to_fetch: Vec<(String, String, u64)> = Vec::new();
+    let mut any_active = false;
+    if let Ok(mut g) = job_tail_cache().lock() {
+        for ((sid, jid), st) in g.iter_mut() {
+            if !st.active_running || !s.session.slices.contains_key(sid) {
+                st.active_running = false;
+                continue;
+            }
+            any_active = true;
+            if !st.inflight && (st.last_poll_secs == 0.0 || now - st.last_poll_secs >= 2.0) {
+                st.inflight = true;
+                st.last_poll_secs = now;
+                to_fetch.push((sid.clone(), jid.clone(), st.offset));
+            }
+        }
+    }
+    for (sid, jid, offset) in to_fetch {
+        let sid_cb = sid.clone();
+        let jid_cb = jid.clone();
+        s.rpc.call::<JobLog>(
+            (sid, jid, Some(offset), Some(65_536)),
+            move |_s, res, tx2| {
+                if let Ok(mut g) = job_tail_cache().lock() {
+                    if let Some(st) = g.get_mut(&(sid_cb, jid_cb)) {
+                        st.inflight = false;
+                        if let Ok(page) = res {
+                            if !page.text.is_empty() {
+                                st.text.push_str(&page.text);
+                                // Cap retained tail at 256 KiB.
+                                if st.text.len() > 262_144 {
+                                    let cut = st.text.len() - 262_144;
+                                    let mut idx = cut;
+                                    while idx < st.text.len() && !st.text.is_char_boundary(idx) {
+                                        idx += 1;
+                                    }
+                                    st.text.drain(..idx);
+                                }
+                            }
+                            st.offset = page.end;
+                            st.total_bytes = page.total_bytes;
+                        }
+                    }
+                }
+                tx2.instant();
+            },
+        );
+    }
+    if any_active {
+        tx.wake_at(now + 2.0);
+    }
+    false
+}
 
 // ---------------------------------------------------------------------------
 // 1. JobCard (`JobCard.tsx`)
@@ -433,18 +538,26 @@ fn view_job_card_inner(
     }
 
     // Collapsible Output section with ANSI log rendering, wrap toggle, and plain-text copy
-    if !info.log_text.is_empty() {
-        let out_toggle_key = format!("job-out:{key}");
+    let out_toggle_key = format!("job-out:{key}");
+    let default_open = running || info.log_text.lines().count() <= 12;
+    let out_open = default_open ^ s.ui.is_open(&out_toggle_key);
+    let (tail_text, _tail_bytes) =
+        read_job_tail(ctx.session_id, &info.job_id, running && out_open);
+    let effective_log = if !tail_text.is_empty() {
+        tail_text.as_str()
+    } else {
+        info.log_text.as_str()
+    };
+
+    if !effective_log.is_empty() {
         let wrap_key = format!("job-wrap:{key}");
         let copy_out_key = format!("job-out-copied:{key}");
 
-        let default_open = running || info.log_text.lines().count() <= 12;
-        let out_open = default_open ^ s.ui.is_open(&out_toggle_key);
         let wrap = s.ui.is_open(&wrap_key);
         let out_copied = s.ui.is_open(&copy_out_key);
 
         let mut ansi = AnsiLog::new();
-        ansi.push(&info.log_text);
+        ansi.push(effective_log);
         ansi.finish();
         let plain_for_copy = ansi.plain_text();
 

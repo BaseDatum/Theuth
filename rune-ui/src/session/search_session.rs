@@ -159,6 +159,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let input_key = format!("session/{session_id}/search-input");
     let scroll_key = format!("session/{session_id}/transcript/scroll");
 
+    let sid_edit = session_id.to_string();
+    let sid_change = session_id.to_string();
+    let skey_change = scroll_key.clone();
     let sid_key = session_id.to_string();
     let skey_key = scroll_key.clone();
     let sid_prev = session_id.to_string();
@@ -168,26 +171,77 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let sid_clear = session_id.to_string();
     let sid_close = session_id.to_string();
 
-    let query_display = if slice.search_query.is_empty() {
-        text("Find in session…")
-            .font(text_xs(weight::NORMAL))
-            .color(t.fg_tertiary)
-            .truncate()
-            .min_w(0.0)
-            .grow(1.0)
-    } else {
-        text(slice.search_query.clone())
-            .font(text_xs(weight::NORMAL))
-            .color(t.fg_primary)
-            .truncate()
-            .min_w(0.0)
-            .grow(1.0)
-    };
+    let search_edit = s
+        .session
+        .editors
+        .search
+        .get(session_id)
+        .unwrap_or(&s.session.editors.empty_edit);
+
+    let field = rune::text_input(search_edit, text_xs(weight::NORMAL))
+        .key(input_key.clone())
+        .label("Find in session")
+        .placeholder("Find in session…", t.fg_tertiary)
+        .single_line()
+        .align_y(rune::Align::Center)
+        .autofocus()
+        .h(26.0)
+        .min_w(120.0)
+        .grow(1.0)
+        .color(t.fg_primary)
+        .caret(t.fg_primary, t.fg_accent.alpha(0.25))
+        .on_edit(move |st: &mut State| {
+            let initial = st
+                .session
+                .slices
+                .get(&sid_edit)
+                .map(|sl| sl.search_query.clone())
+                .unwrap_or_default();
+            st.session
+                .editors
+                .search
+                .entry(sid_edit.clone())
+                .or_insert_with(|| {
+                    let mut te = rune::TextEdit::default();
+                    te.text = initial.clone();
+                    te.anchor = te.text.len();
+                    te.focus = te.text.len();
+                    te
+                })
+        })
+        .on_input_change(move |st: &mut State, tx: &mut Tx| {
+            let next_q = st
+                .session
+                .editors
+                .search
+                .get(&sid_change)
+                .map(|te| te.text.clone())
+                .unwrap_or_default();
+            if let Some(sl) = st.session.slices.get_mut(&sid_change) {
+                sl.search_query = next_q;
+                sl.search_match_idx = 0;
+            }
+            jump_to_current_match(st, &sid_change, &skey_change, tx);
+        })
+        .on_input_key(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            match ev.key {
+                Key::Escape => {
+                    if let Some(sl) = st.session.slices.get_mut(&sid_key) {
+                        sl.search_open = false;
+                    }
+                    true
+                }
+                Key::Enter => {
+                    let delta = if ev.mods.shift { -1 } else { 1 };
+                    step_match(st, &sid_key, &skey_key, delta, tx);
+                    true
+                }
+                _ => false,
+            }
+        });
 
     let mut input_box = row()
-        .key(input_key.clone())
-        .role("textbox")
-        .label("Find in session")
+        .key(format!("session/{session_id}/search-box"))
         .min_w(160.0)
         .grow(1.0)
         .h(28.0)
@@ -197,19 +251,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         .radius(radius::SM)
         .fill(t.bg_page)
         .border(1.0, t.border_default)
-        .cursor(Cursor::Text)
-        .focusable(true)
         .child(icons::search(13.0, t.fg_tertiary))
-        .child(query_display)
-        .on_press({
-            let k = input_key.clone();
-            move |_st: &mut State, tx: &mut Tx| {
-                tx.focus(k.clone(), true);
-            }
-        })
-        .on_key(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            handle_search_key(st, &sid_key, &skey_key, ev, tx)
-        });
+        .child(field);
 
     if !slice.search_query.is_empty() {
         input_box = input_box.child(
@@ -229,6 +272,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     if let Some(sl) = st.session.slices.get_mut(&sid_clear) {
                         sl.search_query.clear();
                         sl.search_match_idx = 0;
+                    }
+                    if let Some(te) = st.session.editors.search.get_mut(&sid_clear) {
+                        te.text.clear();
+                        te.anchor = 0;
+                        te.focus = 0;
                     }
                 }),
         );

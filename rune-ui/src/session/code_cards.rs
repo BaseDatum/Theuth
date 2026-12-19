@@ -9,7 +9,9 @@
 //! - `crates/desktop/ui/src/components/code/FileView.tsx`
 //! - `crates/desktop/ui/src/lib/editDiff.ts`
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
 
 use rune::{
     Color, Cursor, Cx, El, Span, TextStyle, Tx, col, el, rich, rich_shared, row, spacer, text,
@@ -27,6 +29,121 @@ use crate::session::{CardCtx, Entry, EntryKind, ToolStatus};
 use crate::theme::{self, Tok, text_px, text_xs, text_xs_mono, weight};
 use crate::theme_kit;
 use crate::ui::{ButtonProps, ButtonSize, ButtonVariant, button_with};
+use crate::wire::methods::{DiffViewRead, FileViewRead};
+use crate::wire::types::{ArtifactDiffSpecInput, DiffMode};
+
+#[derive(Default)]
+struct CodeFetchCache {
+    diffs: BTreeMap<String, Vec<FileDiff>>,
+    files: BTreeMap<String, String>,
+    inflight: BTreeMap<String, bool>,
+}
+
+fn code_fetch_cache() -> &'static Mutex<CodeFetchCache> {
+    static CACHE: OnceLock<Mutex<CodeFetchCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CodeFetchCache::default()))
+}
+
+fn cached_diff_files(key: &str) -> Option<Vec<FileDiff>> {
+    code_fetch_cache().lock().ok()?.diffs.get(key).cloned()
+}
+
+fn cached_file_text(key: &str) -> Option<String> {
+    code_fetch_cache().lock().ok()?.files.get(key).cloned()
+}
+
+fn build_diff_spec(input: &Value, meta: &Value) -> ArtifactDiffSpecInput {
+    let mode_str = json_str(input, &["mode"])
+        .or_else(|| json_str(meta, &["mode"]))
+        .unwrap_or("worktree");
+    let mode = match mode_str {
+        "staged" => DiffMode::Staged,
+        "commit" => DiffMode::Commit,
+        "range" => DiffMode::Range,
+        "files" => DiffMode::Files,
+        _ => DiffMode::Worktree,
+    };
+    let a = json_str(input, &["a", "base", "from", "commit"])
+        .or_else(|| json_str(meta, &["a"]))
+        .map(str::to_owned);
+    let b = json_str(input, &["b", "head", "to"])
+        .or_else(|| json_str(meta, &["b"]))
+        .map(str::to_owned);
+    let root = json_str(input, &["root", "cwd", "repo"])
+        .or_else(|| json_str(meta, &["root"]))
+        .map(str::to_owned);
+    let paths = input
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .or_else(|| json_str(input, &["path"]).map(|p| vec![p.to_owned()]));
+    let three_dot = input.get("three_dot").and_then(Value::as_bool);
+    ArtifactDiffSpecInput {
+        a,
+        b,
+        mode,
+        paths,
+        root,
+        three_dot,
+    }
+}
+
+fn fetch_diff_on_demand(
+    s: &mut State,
+    key: String,
+    session_id: String,
+    spec: ArtifactDiffSpecInput,
+) {
+    if s.conn != crate::rpc::ConnState::Open {
+        return;
+    }
+    if let Ok(mut g) = code_fetch_cache().lock() {
+        if g.inflight.get(&key).copied().unwrap_or(false) {
+            return;
+        }
+        g.inflight.insert(key.clone(), true);
+    }
+    let k_cb = key.clone();
+    s.rpc
+        .call::<DiffViewRead>((session_id, spec), move |_s, res, tx| {
+            if let Ok(mut g) = code_fetch_cache().lock() {
+                g.inflight.remove(&k_cb);
+                if let Ok(diff_res) = res {
+                    let parsed = parse(&diff_res.text);
+                    g.diffs.insert(k_cb, parsed);
+                }
+            }
+            tx.instant();
+        });
+}
+
+fn fetch_file_on_demand(s: &mut State, key: String, session_id: String, path: String) {
+    if path.is_empty() || s.conn != crate::rpc::ConnState::Open {
+        return;
+    }
+    if let Ok(mut g) = code_fetch_cache().lock() {
+        if g.inflight.get(&key).copied().unwrap_or(false) {
+            return;
+        }
+        g.inflight.insert(key.clone(), true);
+    }
+    let k_cb = key.clone();
+    s.rpc
+        .call::<FileViewRead>((session_id, path, None), move |_s, res, tx| {
+            if let Ok(mut g) = code_fetch_cache().lock() {
+                g.inflight.remove(&k_cb);
+                if let Ok(file_res) = res {
+                    g.files.insert(k_cb, file_res.text);
+                }
+            }
+            tx.instant();
+        });
+}
 
 /// Default line cap for inline diff previews inside chat cards (mirrors `DiffView.tsx` `MAX_ROWS`).
 const INLINE_DIFF_ROW_CAP: usize = 400;
@@ -85,17 +202,22 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .as_deref()
         .is_some_and(|id| is_tile_open(s, TileKind::Diff, id));
 
-    let inline_files = extract_card_diff_files(input, output.as_ref(), meta, &parsed);
+    let card_key = format!("diff-card:{}:{}", ctx.session_id, entry.id);
+    let preview_key = format!("diff-preview:{}:{}", ctx.session_id, call_id);
+    let split_key = format!("diff-split:{}:{}", ctx.session_id, call_id);
+
+    let mut inline_files = extract_card_diff_files(input, output.as_ref(), meta, &parsed);
+    if inline_files.is_empty() {
+        if let Some(fetched) = cached_diff_files(&card_key) {
+            inline_files = fetched;
+        }
+    }
     let (added, removed) = if let (Some(a), Some(r)) = (parsed.added, parsed.removed) {
         (a, r)
     } else {
         sum_diff_stats(&inline_files)
     };
     let file_count = parsed.file_count.unwrap_or(inline_files.len());
-
-    let card_key = format!("diff-card:{}:{}", ctx.session_id, entry.id);
-    let preview_key = format!("diff-preview:{}:{}", ctx.session_id, call_id);
-    let split_key = format!("diff-split:{}:{}", ctx.session_id, call_id);
 
     // Inline preview defaults open when compact/embedded or toggled open by the user.
     let has_inline = !inline_files.is_empty();
@@ -160,6 +282,29 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
             s.ui.toggle(pk.clone());
         });
         actions = actions.child(preview_btn);
+    } else if !running && !is_error {
+        let ck = card_key.clone();
+        let sid = ctx.session_id.to_owned();
+        let spec = build_diff_spec(input, meta);
+        let pk = preview_key.clone();
+        let load_btn = button_with(
+            cx,
+            vec![
+                icons::eye(12.0, t.fg_secondary),
+                text("Load diff")
+                    .font(text_px(11.0, 14.0, weight::MEDIUM))
+                    .color(t.fg_secondary),
+            ],
+            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
+                .key(format!("{card_key}:load-diff"))
+                .has_svg(true),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            fetch_diff_on_demand(s, ck.clone(), sid.clone(), spec.clone());
+            s.ui.set_open(pk.clone(), true);
+            tx.instant();
+        });
+        actions = actions.child(load_btn);
     }
 
     if !running && !is_error {
@@ -377,6 +522,9 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .as_deref()
         .is_some_and(|id| is_tile_open(s, TileKind::File, id));
 
+    let card_key = format!("file-card:{}:{}", ctx.session_id, entry.id);
+    let preview_key = format!("file-preview:{}:{}", ctx.session_id, call_id);
+
     let content = json_str(meta, &["content", "text"])
         .or_else(|| json_str(input, &["content", "text"]))
         .or_else(|| {
@@ -384,14 +532,13 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
                 .as_ref()
                 .and_then(|v| json_str(v, &["content", "text"]))
         })
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| cached_file_text(&card_key));
 
     let lang = json_str(input, &["lang", "language"])
         .or_else(|| json_str(meta, &["lang", "language"]))
         .or_else(|| lang_from_path(&path));
 
-    let card_key = format!("file-card:{}:{}", ctx.session_id, entry.id);
-    let preview_key = format!("file-preview:{}:{}", ctx.session_id, call_id);
     let has_inline = content.as_deref().is_some_and(|c| !c.is_empty());
     let default_open = has_inline && (ctx.compact || tile_id.is_none());
     let show_inline = has_inline && (default_open ^ s.ui.is_open(&preview_key));
@@ -429,6 +576,29 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
             s.ui.toggle(pk.clone());
         });
         actions = actions.child(preview_btn);
+    } else if !running && !is_error && !path.is_empty() {
+        let ck = card_key.clone();
+        let sid = ctx.session_id.to_owned();
+        let p_fetch = path.clone();
+        let pk = preview_key.clone();
+        let load_btn = button_with(
+            cx,
+            vec![
+                icons::eye(12.0, t.fg_secondary),
+                text("Load file")
+                    .font(text_px(11.0, 14.0, weight::MEDIUM))
+                    .color(t.fg_secondary),
+            ],
+            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
+                .key(format!("{card_key}:load-file"))
+                .has_svg(true),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            fetch_file_on_demand(s, ck.clone(), sid.clone(), p_fetch.clone());
+            s.ui.set_open(pk.clone(), true);
+            tx.instant();
+        });
+        actions = actions.child(load_btn);
     }
 
     if !running && !is_error && !path.is_empty() {

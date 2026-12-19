@@ -476,6 +476,31 @@ pub struct PaneOpenRequest {
     pub props: serde_json::Value,
 }
 
+#[derive(Clone, Default)]
+pub struct UserEditDraft {
+    pub entry_id: String,
+    pub turn: Option<i64>,
+    pub edit: rune::TextEdit,
+}
+
+#[derive(Clone, Default)]
+pub struct SessionEditors {
+    pub search: BTreeMap<String, rune::TextEdit>,
+    pub user_edit: BTreeMap<String, UserEditDraft>,
+    pub access_notes: BTreeMap<String, rune::TextEdit>,
+    pub empty_edit: rune::TextEdit,
+}
+
+impl std::fmt::Debug for SessionEditors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionEditors")
+            .field("search_len", &self.search.len())
+            .field("user_edit_len", &self.user_edit.len())
+            .field("access_notes_len", &self.access_notes.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SessionState {
     pub slices: BTreeMap<String, SessionSlice>,
@@ -487,6 +512,49 @@ pub struct SessionState {
     pub cells: cells::CellsState,
     pub media_lightboxes: BTreeMap<String, media_gallery::LightboxState>,
     pub pending_pane_requests: Vec<PaneOpenRequest>,
+    pub editors: SessionEditors,
+    /// `s.ui` keys set open for "Copied" feedback; automatically closed after 1.5 s in `poll`.
+    pub copy_resets: BTreeMap<String, f64>,
+    pub last_poll_now: f64,
+}
+
+/// Record a `s.ui` key to auto-close 1.5 s after copy confirmation.
+pub fn schedule_copy_reset(s: &mut State, key: String) {
+    let deadline = if s.session.last_poll_now > 0.0 {
+        s.session.last_poll_now + 1.5
+    } else {
+        -1.5
+    };
+    s.session.copy_resets.insert(key, deadline);
+}
+
+fn poll_copy_resets(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.session.last_poll_now = now;
+    if s.session.copy_resets.is_empty() {
+        return false;
+    }
+    let mut expired = Vec::new();
+    let mut soonest = f64::INFINITY;
+    for (k, deadline) in s.session.copy_resets.iter_mut() {
+        if *deadline < 0.0 {
+            *deadline = now + 1.5;
+        }
+        if now >= *deadline {
+            expired.push(k.clone());
+        } else {
+            soonest = soonest.min(*deadline);
+        }
+    }
+    let changed = !expired.is_empty();
+    for k in expired {
+        s.session.copy_resets.remove(&k);
+        s.ui.close(&k);
+    }
+    if soonest.is_finite() {
+        let wait = (soonest - now).max(0.05);
+        tx.wake_at(now + wait);
+    }
+    changed
 }
 
 pub fn start(s: &mut State) {
@@ -537,7 +605,10 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let b = approvals_store::poll(s, now, tx);
     let c = cells::poll(s, now, tx);
     let d = media_player::poll(s, now, tx);
-    a || b || c || d
+    let e = poll_copy_resets(s, now, tx);
+    let f = job_card::poll(s, now, tx);
+    let g = citations::poll(s, now, tx);
+    a || b || c || d || e || f || g
 }
 
 pub fn ensure_loaded(s: &mut State, session_id: &str) {
