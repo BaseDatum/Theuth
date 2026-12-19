@@ -20,7 +20,7 @@
 #                        against crates/update/pubkey.txt (sha256 vs SHA256SUMS when minisign
 #                        is not installed — cargo tauri signer has no verify subcommand)
 #   latest.json          jq; {version, platforms: {darwin-aarch64, cli-macos-aarch64, cli-linux-x86_64,
-#                        cli-linux-aarch64, and when the artifact exists: cli-lite-macos-aarch64 /
+#                        cli-linux-aarch64, and when THEUTH_BUILD_LITE=true and the artifact exists: cli-lite-macos-aarch64 /
 #                        cli-lite-linux-x86_64 / cli-lite-linux-aarch64 (scripts/package-lite.sh), windows-x86_64 / windows-aarch64
 #                        (-setup.exe), cli-windows-x86_64 / cli-windows-aarch64 (zip), linux-x86_64 /
 #                        linux-aarch64 (AppImage) — absent → one WARN, key omitted}} — written last
@@ -65,6 +65,8 @@
 #   THEUTH_RELEASE_ADD          auto | linux-x86_64 | linux-aarch64 | windows-x86_64 | windows-aarch64 (comma list):
 #                            add-arch mode (above) instead of a release. With THEUTH_RELEASE_LINUX=skip,
 #                            auto leaves the Linux platforms out; naming one is an error.
+#   THEUTH_BUILD_LITE           true | false (default: false; release.yml sets it workflow-wide). false = lite paused:
+#                            no lite tarball is looked for, signed or published, the manifest gets no cli-lite-* key
 #   THEUTH_SKIP_LINUX_SMOKE=1   gate 7 off: no Docker on this Mac (the Ubuntu build host already ran
 #                            `t --version` natively; glibc breakage of the Docker-built aarch64 tarball
 #                            would reach users). Without it, a missing docker fails gate 7.
@@ -391,10 +393,10 @@ else
 fi
 [[ -n "$ADD" ]] || fetch_windows   # just build-remote <host> windows
 # The lite CLI tarballs (scripts/package-lite.sh: the headless `t`, desktop-only subsystems compiled out).
-# Optional on a release: each present one ships under `cli-lite-<platform>`, the key only a lite `t`
-# reads (crates/update `Flavor`), so neither flavour ever installs the other. Add-arch leaves them alone.
+# Optional on a release with THEUTH_BUILD_LITE=true: each present one ships under `cli-lite-<platform>`, the key
+# only a lite `t` reads (crates/update `Flavor`), so neither flavour ever installs the other. Add-arch leaves them alone.
 LITE_TGZ=()
-if [[ -z "$ADD" ]]; then
+if [[ -z "$ADD" && "${THEUTH_BUILD_LITE:-false}" == "true" ]]; then
   for p in macos-aarch64 linux-x86_64 linux-aarch64; do
     [[ "$LINUX" != "skip" || "$p" != linux-* ]] || continue
     f="theuth_${VERSION}_lite-${p}.tar.gz"

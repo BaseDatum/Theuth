@@ -9,7 +9,8 @@
 #   6. iOS/iPadOS          (aarch64-apple-ios signed IPA) on macos-26 (`build-ios`)
 # Every native build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
 # macOS compiles in `build-macos-arm64` and signs/notarizes in `package-macos-arm64` (design 253 row 1.6); the
-# lite `t` (profile release-lite) is built in each macOS/Linux build job after the full build. Every job
+# lite `t` (profile release-lite) is built in each macOS/Linux build job after the full build only when
+# THEUTH_BUILD_LITE (workflow env below) is 'true'; it is paused ('false'). Every job
 # installs the Rust toolchain pinned in rust-toolchain.toml (.github/actions/rust-toolchain; 253 row 0.2).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
@@ -100,6 +101,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The lite `t` (cli-lite-* manifest keys): 'true' builds, packs and publishes it (scripts/release-s3.sh reads
+  # the same variable); 'false' pauses it and releases carry no lite artefact or cli-lite-* key.
+  THEUTH_BUILD_LITE: 'false'
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -616,6 +620,7 @@ jobs:
       # saved by now, and later steps read only the app bundle and the top-level app-parser stub, so drop the
       # intermediates first.
       - name: Free target/release build intermediates before the lite build
+        if: env.THEUTH_BUILD_LITE == 'true'
         run: |
           set -euo pipefail
           df -h .
@@ -627,6 +632,7 @@ jobs:
       # → target/release/lite-bin/t. Signed and packed by package-macos-arm64; release-s3.sh publishes it under
       # `cli-lite-macos-aarch64`.
       - name: Build macOS lite t
+        if: env.THEUTH_BUILD_LITE == 'true'
         env:
           THEUTH_LITE_STAGE: build
         run: |
@@ -647,11 +653,12 @@ jobs:
         run: |
           set -euo pipefail
           test -d target/release/bundle/macos/theuth.app
-          test -x target/release/lite-bin/t
+          LITE_BIN=()
+          if [[ "$THEUTH_BUILD_LITE" == "true" ]]; then test -x target/release/lite-bin/t; LITE_BIN=(target/release/lite-bin/t); fi
           test -x target/release/theuth-app-parser-stub
           COPYFILE_DISABLE=1 tar --no-xattrs -cf "$RUNNER_TEMP/build-macos-aarch64.tar" \
             target/release/bundle/macos/theuth.app \
-            target/release/lite-bin/t \
+            ${LITE_BIN[@]+"${LITE_BIN[@]}"} \
             target/release/theuth-app-parser-stub
           ls -lh "$RUNNER_TEMP/build-macos-aarch64.tar"
 
@@ -703,7 +710,7 @@ jobs:
           set -euo pipefail
           tar -xf "$RUNNER_TEMP/build-macos-aarch64/build-macos-aarch64.tar"
           rm -f "$RUNNER_TEMP/build-macos-aarch64/build-macos-aarch64.tar"
-          ls -la target/release target/release/bundle/macos target/release/lite-bin
+          ls -la target/release target/release/bundle/macos ${{ env.THEUTH_BUILD_LITE == 'true' && 'target/release/lite-bin' || '' }}
 
       - name: Configure ephemeral Apple signing keychain and notary key
         env:
@@ -772,6 +779,7 @@ jobs:
       # The lite `t` built and stripped by build-macos-arm64: codesign (hardened runtime) + CLI tarball;
       # release-s3.sh publishes it under `cli-lite-macos-aarch64`.
       - name: Sign and package macOS lite CLI tarball
+        if: env.THEUTH_BUILD_LITE == 'true'
         env:
           THEUTH_LITE_STAGE: package
           THEUTH_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -951,6 +959,7 @@ jobs:
       # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
       # top-level app-parser stub, so drop the intermediates first.
       - name: Free target/release build intermediates before the lite build
+        if: env.THEUTH_BUILD_LITE == 'true'
         run: |
           set -euo pipefail
           df -h .
@@ -960,6 +969,7 @@ jobs:
 
       # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
       - name: Build and package Linux lite CLI tarball
+        if: env.THEUTH_BUILD_LITE == 'true'
         run: ./scripts/package-lite.sh
 
       - name: Show sccache stats
@@ -994,6 +1004,9 @@ jobs:
           grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
           [[ "$OUT" == *"theuth-app-parser $HELPER_HASH"* ]] || { echo "::error::$HELPER --version did not print expected hash"; exit 1; }
 
+          ls -l "target/release/dist/$TGZ"
+          [[ "$THEUTH_BUILD_LITE" == "true" ]] || exit 0
+
           LITE="theuth_${VERSION}_lite-linux-${ARCH}.tar.gz"
           LISTED="$(tar -tzf "target/release/dist/$LITE" | sed 's|^\./||' | sort | tr '\n' ' ')"
           [[ "$LISTED" == "t $HELPER " ]] || { echo "::error::$LITE lists '$LISTED', expected 't $HELPER'"; exit 1; }
@@ -1003,7 +1016,7 @@ jobs:
           echo "$OUT"
           [[ "$OUT" == *"$VERSION"* ]] || { echo "::error::lite t --version did not print $VERSION"; exit 1; }
           grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::lite t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
-          ls -l "target/release/dist/theuth_${VERSION}_linux-${ARCH}.tar.gz" "target/release/dist/$LITE"
+          ls -l "target/release/dist/$LITE"
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v7

@@ -1,9 +1,10 @@
 # Nightly cache warming (design 253 row 1.3).
 #
-# Compiles what a release compiles — `cargo build --release -p theuth` and, where lite ships (macOS, Linux),
-# the lite `t` from the same target dir — on main every night, with the same runners, toolchain, env and
-# sccache-on-Wasabi settings as release.yml's build jobs. A tag then pays only for the commits since the
-# last night: sccache serves the rest, and the pruned target/ cache it saves is what the release jobs restore.
+# Compiles what a release compiles — `cargo build --release -p theuth` and, where lite ships (macOS, Linux) and
+# THEUTH_BUILD_LITE is 'true' (paused, as in release.yml), the lite `t` from the same target dir — on main every
+# night, with the same runners, toolchain, env and sccache-on-Wasabi settings as release.yml's build jobs. A tag
+# then pays only for the commits since the last night: sccache serves the rest, and the pruned target/ cache it
+# saves is what the release jobs restore.
 #
 # No packaging, no signing, no notarization, no publishing, and no secrets beyond the Wasabi cache keys.
 # Keep the env, the cargo commands and the per-platform setup in step with release.yml: any difference in
@@ -26,6 +27,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Keep equal to release.yml's THEUTH_BUILD_LITE: 'false' while lite releases are paused.
+  THEUTH_BUILD_LITE: 'false'
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -133,6 +136,7 @@ jobs:
 
       # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).
       - name: cargo build --release --no-default-features --features lite -p theuth
+        if: env.THEUTH_BUILD_LITE == 'true'
         run: cargo build --locked --release --no-default-features --features lite -p theuth
 
       - name: Save pruned target/ cache (Wasabi S3)
@@ -251,6 +255,7 @@ jobs:
 
       # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).
       - name: cargo build --release --no-default-features --features lite -p theuth
+        if: env.THEUTH_BUILD_LITE == 'true'
         run: cargo build --locked --release --no-default-features --features lite -p theuth
 
       - name: Save pruned target/ cache (Wasabi S3)
