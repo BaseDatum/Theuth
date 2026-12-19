@@ -1,6 +1,6 @@
 //! Port of `crates/desktop/ui/src/components/chat/web-native-frame.ts`:
 //! bounds synchronization, occlusion detection, and visibility gating for native embedded
-//! web views hosted inside Trellis panes.
+//! web views hosted inside Trellis panes via [`crate::web::web_view`].
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -14,6 +14,11 @@ use crate::panes::lib_panes;
 pub const FOLLOW_FRAMES: u32 = 30;
 /// Idle debounce window (ms) after a resize or pane split settles.
 pub const FOLLOW_IDLE_MS: u64 = 250;
+
+/// Stable [`crate::web::WebSpec::key`] for a browser / `show_web` pane (`web:<id>`).
+pub fn web_slot_key(web_id: &str) -> String {
+    format!("web:{web_id}")
+}
 
 /// Last synchronized native frame bounds for each `web_id`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,29 +40,38 @@ pub fn same_rect(a: Rect, b: Rect) -> bool {
         && (a.h - b.h).abs() < 0.5
 }
 
-/// True when any modal overlay, popover, dialog, or sidebar drag is currently occluding
-/// the main pane surface and native webviews must be parked/hidden so they do not float
-/// above Rune overlays.
+/// True when any modal overlay, popover, dialog, sheet, or sidebar drag is currently occluding
+/// the main pane surface and embedded native webviews should park behind a quiet placeholder
+/// so they never cover Rune overlays (`web-native-frame.ts:isOccluded`).
+///
+/// Tooltips are deliberately excluded so hovering toolbar icons never parks the page.
 pub fn is_occluded(s: &State) -> bool {
     s.panes.sidebar_drag.is_some()
         || s.pickers.create_project_open
+        || s.pickers.browse_open
+        || s.pickers.mode_info_open
         || s.session.open_sheet.is_some()
         || s.status.active_popover.is_some()
         || s.composer.add_menu_open
         || s.composer.stop_hold_menu_open
         || s.composer.send_context_menu_open
-        || s.panes.floating_dock.open && !s.panes.floating_dock.minimized
+        || s.sidebar.shell.engine_menu_open
+        || s.sidebar.list.bulk_delete_open
+        || s.sidebar.spaces.popover_open
+        || s.sidebar.spaces.switcher_open
+        || s.sidebar.spaces.editor_open
+        || (s.panes.floating_dock.open && !s.panes.floating_dock.minimized)
 }
 
 /// Synchronize the desired native web-view bounds and visibility for `web_id`.
 ///
 /// Mirrors `useNativeFrame` in `web-native-frame.ts`: suppresses duplicate updates when
-/// geometry and visibility are unchanged, forces `visible = false` whenever the frame has
-/// degenerate bounds or is occluded by an active overlay, and updates `State::panes.web_views`
-/// membership tracking.
+/// geometry and visibility are unchanged and forces `visible = false` whenever the frame has
+/// degenerate bounds or is occluded by an active overlay. Actual OS child-view positioning is
+/// performed automatically by Rune's `El::native_view` inside [`crate::web::web_view`].
 pub fn sync_native_frame(s: &mut State, web_id: &str, bounds: Rect, visible: bool) {
     let exists = s.panes.web_views.contains_key(web_id);
-    let leaf = format!("web:{web_id}");
+    let leaf = web_slot_key(web_id);
     let mounted_in_panes = s.panes.leaves.iter().any(|l| l == &leaf);
     let popped = s
         .panes
@@ -84,8 +98,6 @@ pub fn sync_native_frame(s: &mut State, web_id: &str, bounds: Rect, visible: boo
         guard.insert(web_id.to_string(), next);
     }
 
-    // Native child-webview hosting is not yet embedded inside Rune's wgpu viewport;
-    // when the native webview bridge lands, this seam forwards `(web_id, next.bounds, next.visible)`.
     let _ = lib_panes::is_web(&leaf);
 }
 

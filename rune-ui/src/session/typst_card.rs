@@ -13,17 +13,22 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use std::path::Path;
+
 use rune::{
-    Align, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer, text,
+    Align, Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent, ScrollSpec, SurfaceFit, Tx,
+    col, el, row, spacer, text,
 };
 
 use crate::app::State;
 use crate::icons;
-use crate::session::diagram_frame::{
-    color_hex, hash_stem, open_diagram_tile, rasterize_svg_pixels, rasterize_svg_to_png,
-    save_bytes_dialog,
-};
+use crate::session::diagram_frame::{color_hex, hash_stem, open_diagram_tile};
 use crate::theme::{Tok, radius, sp, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::typst_doc::preview::{
+    RasterLookup, export_svg_to_png_async, request_svg_pixels, view_live_typst_pane,
+    write_bytes_async,
+};
+use crate::typst_doc::session::DocTarget;
 use crate::ui::{
     BadgeVariant, ButtonContent, ButtonProps, ButtonSize, ButtonVariant, DialogProps,
     DropdownEntry, DropdownMenuItemProps, badge, button_with, dialog_with, dropdown_menu,
@@ -219,8 +224,8 @@ pub fn view(
     )
 }
 
-/// Full-pane Typst document viewer (`TypstDocPane.tsx`) used by `artifact_panel.rs`
-/// for `.typ` artifacts.
+/// Full-pane live Typst document editor + paged preview (`TypstDocPane.tsx`) used by
+/// `artifact_panel.rs` and artifact tiles for `.typ` artifacts.
 pub fn view_doc_pane(
     s: &State,
     cx: &mut Cx<State>,
@@ -228,32 +233,64 @@ pub fn view_doc_pane(
     title: &str,
     session_id: &str,
 ) -> El {
-    let t = tok(cx);
-    let dark = cx.system_dark();
-    let mode_tag = if dark { "d" } else { "l" };
-    let key = format!("typdoc:{artifact_id}");
-    let cache_key = format!("doc:{mode_tag}:{artifact_id}");
-    let rev_key = format!("typ:rev:{key}");
-    let _rev = s.ui.highlighted_index(&rev_key);
-    let state = ensure_opened_doc(s, &cache_key, &rev_key, artifact_id, t, dark);
+    view_doc_pane_with_version(s, cx, artifact_id, title, None, session_id)
+}
 
-    render_typst_view(
+/// Live Typst document editor + paged preview with an explicit artifact version hint.
+pub fn view_doc_pane_with_version(
+    s: &State,
+    cx: &mut Cx<State>,
+    artifact_id: &str,
+    title: &str,
+    version: Option<u32>,
+    session_id: &str,
+) -> El {
+    let key = format!("typdoc:{artifact_id}");
+    view_live_typst_pane(
         s,
         cx,
-        t,
         &key,
-        &cache_key,
-        &rev_key,
+        DocTarget::Artifact(artifact_id.to_owned()),
         title,
-        Some(artifact_id),
-        "",
+        version,
+        (!session_id.is_empty()).then_some(session_id),
+        true,
+    )
+}
+
+/// Live Typst document editor + paged preview for a `.typ` file on disk (used when a
+/// `.typ` file is opened in a File tile or via `show_file`).
+pub fn view_file_doc_pane(
+    s: &State,
+    cx: &mut Cx<State>,
+    path: &Path,
+    title: &str,
+    session_id: Option<&str>,
+) -> El {
+    let key = format!("typfile:{}", path.display());
+    let display_title = if !title.is_empty() {
+        title.to_owned()
+    } else {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document.typ")
+            .to_owned()
+    };
+    view_live_typst_pane(
+        s,
+        cx,
+        &key,
+        DocTarget::Path(path.to_path_buf()),
+        &display_title,
+        None,
         session_id,
-        state,
         true,
     )
 }
 
 /// Compact first-page thumbnail for `ArtifactCard` (`TypstThumb.tsx`, 56×72 slot).
+///
+/// Uses the off-thread SVG rasterization cache so artifact cards in chat never block the UI thread.
 pub fn typst_thumb(s: &State, cx: &mut Cx<State>, artifact_id: &str) -> Option<El> {
     let t = tok(cx);
     let dark = cx.system_dark();
@@ -264,13 +301,18 @@ pub fn typst_thumb(s: &State, cx: &mut Cx<State>, artifact_id: &str) -> Option<E
     let st = ensure_opened_doc(s, &cache_key, &rev_key, artifact_id, t, dark);
     if let CompileState::Ready { output, .. } = st {
         if let Some(first) = output.pages.first() {
-            if let Some(px) = rasterize_svg_pixels(&first.svg, 144) {
-                return Some(
-                    el().key(format!("typ:thumbimg:{artifact_id}"))
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(&px, SurfaceFit::Fill),
-                );
+            let slot = format!("typthumb:{artifact_id}");
+            match request_svg_pixels(Some(&slot), &first.svg, 144) {
+                RasterLookup::Ready(px) | RasterLookup::Stale(px) => {
+                    return Some(
+                        el().key(format!("typ:thumbimg:{artifact_id}"))
+                            .w_full()
+                            .h_full()
+                            .fill(Color::WHITE)
+                            .pixels_fit(&px, SurfaceFit::Fill),
+                    );
+                }
+                RasterLookup::Pending | RasterLookup::Failed(_) => {}
             }
         }
     }
@@ -789,13 +831,17 @@ fn build_toolbar(
             format!("Export page {page_num} as SVG…"),
             DropdownMenuItemProps::default().icon(icons::file_code(13.0, t.fg_secondary)),
             move |_s, tx| {
-                save_bytes_dialog(
-                    tx,
-                    &format!("{stem_svg}-p{page_num}.svg"),
-                    "SVG Image",
-                    "svg",
-                    svg_export.as_bytes().to_vec(),
-                );
+                let default_name = format!("{stem_svg}-p{page_num}.svg");
+                let mut opts = FileDialogOptions::default();
+                opts.title = format!("Save {default_name}");
+                opts.file_name = Some(default_name);
+                opts.filters = vec![("SVG Image".to_owned(), vec!["svg".to_owned()])];
+                let bytes = svg_export.as_bytes().to_vec();
+                tx.save_file::<State>(opts, move |_s, res, _tx| {
+                    if let Ok(Some(path)) = res {
+                        write_bytes_async(path, bytes, |_| {});
+                    }
+                });
             },
         )),
         DropdownEntry::Item(dropdown_menu_item(
@@ -805,15 +851,17 @@ fn build_toolbar(
             format!("Export page {page_num} as PNG…"),
             DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
             move |_s, tx| {
-                if let Some(png) = rasterize_svg_to_png(&png_export, 2400) {
-                    save_bytes_dialog(
-                        tx,
-                        &format!("{stem_png}-p{page_num}.png"),
-                        "PNG Image",
-                        "png",
-                        png,
-                    );
-                }
+                let default_name = format!("{stem_png}-p{page_num}.png");
+                let mut opts = FileDialogOptions::default();
+                opts.title = format!("Save {default_name}");
+                opts.file_name = Some(default_name);
+                opts.filters = vec![("PNG Image".to_owned(), vec!["png".to_owned()])];
+                let svg_src = png_export.clone();
+                tx.save_file::<State>(opts, move |_s, res, _tx| {
+                    if let Ok(Some(path)) = res {
+                        export_svg_to_png_async(svg_src, 2400, path, |_| {});
+                    }
+                });
             },
         )),
     ];
@@ -902,17 +950,33 @@ fn render_page_stage(
     let draw_h = (base_h * zoom).clamp(90.0, 2200.0);
     let raster_side = (draw_w.max(draw_h) * 1.5).clamp(480.0, 2048.0) as u32;
 
-    let page_surface = if let Some(px) = rasterize_svg_pixels(&page.svg, raster_side) {
-        el().key(format!("typ:pgimg:{key}:{}", page.index))
+    let slot = format!("typcard:{key}:{}", page.index);
+    let page_surface = match request_svg_pixels(Some(&slot), &page.svg, raster_side) {
+        RasterLookup::Ready(px) | RasterLookup::Stale(px) => el()
+            .key(format!("typ:pgimg:{key}:{}", page.index))
             .w(draw_w)
             .h(draw_h)
             .radius(radius::SM)
             .clip_rounded(radius::SM)
             .border(1.0, t.border_subtle)
             .fill(t.bg_page)
-            .pixels_fit(&px, SurfaceFit::Fit)
-    } else {
-        col()
+            .pixels_fit(&px, SurfaceFit::Fit),
+        RasterLookup::Pending => col()
+            .key(format!("typ:pgfb:{key}:{}", page.index))
+            .w(draw_w)
+            .h(draw_h.min(240.0))
+            .center()
+            .gap(sp(1.5))
+            .radius(radius::SM)
+            .border(1.0, t.border_subtle)
+            .fill(t.bg_page)
+            .child(icons::loader_2(18.0, t.fg_tertiary))
+            .child(
+                text(format!("Rendering page {}…", page.index + 1))
+                    .font(text_xs(weight::NORMAL))
+                    .color(t.fg_tertiary),
+            ),
+        RasterLookup::Failed(_) => col()
             .key(format!("typ:pgfb:{key}:{}", page.index))
             .w(draw_w)
             .h(draw_h.min(240.0))
@@ -931,7 +995,7 @@ fn render_page_stage(
                 ))
                 .font(text_xs(weight::NORMAL))
                 .color(t.fg_tertiary),
-            )
+            ),
     };
 
     let mut stage = col()
@@ -973,13 +1037,14 @@ fn render_page_strip(
         let thumb_w = if vertical { 84.0 } else { 64.0 };
         let thumb_h = (thumb_w * aspect).clamp(44.0, 120.0);
 
-        let thumb_img = if let Some(px) = rasterize_svg_pixels(&p.svg, 192) {
-            el().key(format!("typ:th:{key}:{idx}"))
+        let thumb_slot = format!("typcard-th:{key}:{idx}");
+        let thumb_img = match request_svg_pixels(Some(&thumb_slot), &p.svg, 192) {
+            RasterLookup::Ready(px) | RasterLookup::Stale(px) => el()
+                .key(format!("typ:th:{key}:{idx}"))
                 .w(thumb_w)
                 .h(thumb_h)
-                .pixels_fit(&px, SurfaceFit::Fit)
-        } else {
-            col()
+                .pixels_fit(&px, SurfaceFit::Fit),
+            RasterLookup::Pending | RasterLookup::Failed(_) => col()
                 .key(format!("typ:thfb:{key}:{idx}"))
                 .w(thumb_w)
                 .h(thumb_h)
@@ -988,7 +1053,7 @@ fn render_page_strip(
                     text(format!("{}", idx + 1))
                         .font(text_xs_mono(weight::MEDIUM))
                         .color(t.fg_tertiary),
-                )
+                ),
         };
 
         let tile = col()
@@ -1076,16 +1141,17 @@ fn render_present_modal(
         .map(|n| n.text.as_str())
         .collect();
 
-    let slide_el = if let Some(px) = rasterize_svg_pixels(&slide.svg, 1920) {
-        el().key(format!("typ:presslide:{key}:{idx}"))
+    let slide_slot = format!("typcard-pres:{key}:{idx}");
+    let slide_el = match request_svg_pixels(Some(&slide_slot), &slide.svg, 1920) {
+        RasterLookup::Ready(px) | RasterLookup::Stale(px) => el()
+            .key(format!("typ:presslide:{key}:{idx}"))
             .w(880.0)
             .h(500.0)
             .radius(radius::SM)
             .clip_rounded(radius::SM)
             .fill(t.bg_page)
-            .pixels_fit(&px, SurfaceFit::Fit)
-    } else {
-        col()
+            .pixels_fit(&px, SurfaceFit::Fit),
+        RasterLookup::Pending | RasterLookup::Failed(_) => col()
             .key(format!("typ:presslidefb:{key}:{idx}"))
             .w(880.0)
             .h(500.0)
@@ -1095,7 +1161,7 @@ fn render_present_modal(
                 text(format!("Slide {} / {}", idx + 1, total))
                     .font(text_sm(weight::MEDIUM))
                     .color(t.fg_secondary),
-            )
+            ),
     };
 
     let pk_prev = page_key.to_owned();

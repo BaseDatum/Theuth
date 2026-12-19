@@ -1323,8 +1323,9 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
                 let run_id = run.clone();
                 let sc = scope.clone();
                 s.session.cells.stopped_at_ms.remove(&run_id);
+                crate::session::cells::live_terminal::mark_run_finished(s, &run_id);
                 refresh_scope(s, sc);
-                fetch_run_output(s, run_id);
+                fetch_run_output_force(s, run_id);
             }
             CellEvent::KernelChanged { kernel } => {
                 refresh_scope(s, kernel.scope.clone());
@@ -1377,9 +1378,28 @@ pub fn refresh_scope(s: &mut State, scope: CellsScope) {
             for st in cells {
                 let rk = ref_key(&st.cell);
                 if let Some(latest) = st.latest.clone() {
-                    let need_fetch = !s.session.cells.run_outputs.contains_key(&latest.id);
+                    let is_terminal = !matches!(
+                        latest.state,
+                        CellsRunState::Queued | CellsRunState::Running
+                    );
+                    if is_terminal {
+                        crate::session::cells::live_terminal::mark_run_finished(s, &latest.id);
+                    }
+                    let need_fetch = !s.session.cells.run_outputs.contains_key(&latest.id)
+                        || (is_terminal
+                            && s.session
+                                .cells
+                                .run_outputs
+                                .get(&latest.id)
+                                .and_then(|c| c.data.as_ref())
+                                .is_some_and(|d| {
+                                    matches!(
+                                        d.run.state,
+                                        CellsRunState::Queued | CellsRunState::Running
+                                    )
+                                }));
                     if need_fetch {
-                        to_fetch.push(latest.id.clone());
+                        to_fetch.push((latest.id.clone(), is_terminal));
                     }
                     {
                         let slice = s.session.cells.scopes.entry(sk.clone()).or_default();
@@ -1391,8 +1411,12 @@ pub fn refresh_scope(s: &mut State, scope: CellsScope) {
                 slice.states.insert(rk, st);
             }
             sync_kernels_into_frozen(s, &kernels);
-            for rid in to_fetch {
-                fetch_run_output(s, rid);
+            for (rid, force) in to_fetch {
+                if force {
+                    fetch_run_output_force(s, rid);
+                } else {
+                    fetch_run_output(s, rid);
+                }
             }
         }
     });
@@ -1418,7 +1442,7 @@ pub fn register_and_refresh(s: &mut State, scope: CellsScope, refs: Vec<CellRef>
     }
 }
 
-/// Execute a cell, line, or selection via `CellRun`.
+/// Execute a cell, line, or selection via `CellRun` with default PTY dimensions (`30×100`).
 pub fn run_cell(
     s: &mut State,
     cell_key: String,
@@ -1428,6 +1452,32 @@ pub fn run_cell(
     edited: Option<String>,
     confirmed: Option<bool>,
 ) {
+    run_cell_with_size(
+        s,
+        cell_key,
+        cell,
+        source_text,
+        mode,
+        edited,
+        confirmed,
+        Some(crate::session::cells::live_terminal::CELL_ROWS),
+        Some(crate::session::cells::live_terminal::CELL_COLS),
+    );
+}
+
+/// Execute a cell, line, or selection via `CellRun` with an explicit initial PTY grid size.
+#[allow(clippy::too_many_arguments)]
+pub fn run_cell_with_size(
+    s: &mut State,
+    cell_key: String,
+    cell: CellRef,
+    source_text: &str,
+    mode: CellsRunMode,
+    edited: Option<String>,
+    confirmed: Option<bool>,
+    rows: Option<u16>,
+    cols: Option<u16>,
+) {
     let seen = digest(source_text);
     let run_id = mint_id("r_");
     let scope = scope_of_cell(&cell);
@@ -1436,6 +1486,16 @@ pub fn run_cell(
         CellsRunMode::Line { line } => Some(*line as usize),
         _ => None,
     };
+    let (clamped_rows, clamped_cols) = crate::session::cells::live_terminal::clamp_pty_size(
+        rows.unwrap_or(crate::session::cells::live_terminal::CELL_ROWS),
+        cols.unwrap_or(crate::session::cells::live_terminal::CELL_COLS),
+    );
+
+    // Detach any prior live terminal for this cell and reveal output on re-run.
+    crate::session::cells::live_terminal::detach_cell(s, &cell_key);
+    s.session
+        .cells
+        .set_disclosure(format!("{cell_key}:hide-out"), false);
 
     // Optimistically reflect queued/running status on the frozen map for immediate responsiveness.
     s.session.cells.cell_errors.remove(&cell_key);
@@ -1444,6 +1504,9 @@ pub fn run_cell(
     if let Some(fr) = s.session.cells.runs.get_mut(&cell_key) {
         fr.run_id = run_id.clone();
         fr.status = "running".to_string();
+        fr.ansi_output.clear();
+        fr.outputs.clear();
+        fr.duration_ms = None;
     } else {
         s.session.cells.runs.insert(
             cell_key.clone(),
@@ -1478,8 +1541,8 @@ pub fn run_cell(
             edited,
             None,
             confirmed,
-            Some(24),
-            Some(100),
+            Some(clamped_rows),
+            Some(clamped_cols),
         ),
         move |s, res, _tx| match res {
             Ok(run) => {
@@ -1489,6 +1552,12 @@ pub fn run_cell(
                     run.state,
                     CellsRunState::Failed | CellsRunState::Timeout | CellsRunState::Killed
                 );
+                let is_terminal = !matches!(
+                    run.state,
+                    CellsRunState::Queued | CellsRunState::Running
+                );
+                let is_live_shell = run.state == CellsRunState::Running
+                    && matches!(run.kernel.spec, KernelSpec::Shell { .. });
                 let slice = s.session.cells.scopes.entry(sk).or_default();
                 slice.live_runs.insert(rk.clone(), run.clone());
                 sync_run_into_frozen(s, &run, Some(&cell_key));
@@ -1507,10 +1576,16 @@ pub fn run_cell(
                         },
                     );
                 }
-                fetch_run_output(s, rid);
+                if is_terminal {
+                    crate::session::cells::live_terminal::mark_run_finished(s, &rid);
+                    fetch_run_output_force(s, rid);
+                } else if !is_live_shell {
+                    fetch_run_output(s, rid);
+                }
                 refresh_scope(s, scope);
             }
             Err(err) => {
+                crate::session::cells::live_terminal::detach_cell(s, &cell_key);
                 s.session
                     .cells
                     .cell_errors
@@ -1549,7 +1624,7 @@ pub fn stop_cell(s: &mut State, run_id: String, kill: bool) {
         if let Err(err) = res {
             s.new_chat.status_notice = Some(format!("Stop cell failed: {}", err.message));
         } else {
-            fetch_run_output(s, rid);
+            fetch_run_output_force(s, rid);
         }
     });
 }
@@ -1575,6 +1650,17 @@ pub fn send_input(s: &mut State, run_id: String, text: String) {
         });
 }
 
+/// Write raw interactive PTY bytes (keystrokes, arrows, escape sequences, paste) via `CellInput`.
+///
+/// Never appends a newline; fired in strict FIFO order on the RPC writer channel.
+pub fn send_pty_bytes(s: &mut State, run_id: String, bytes: &[u8]) {
+    if run_id.is_empty() || bytes.is_empty() {
+        return;
+    }
+    let encoded = base64_encode(bytes);
+    s.rpc.fire::<CellInput>((run_id, encoded));
+}
+
 /// Share a cell run with the agent via `CellAsk`.
 pub fn ask_cell(s: &mut State, run_id: String) {
     let rid = run_id.clone();
@@ -1590,15 +1676,24 @@ pub fn ask_cell(s: &mut State, run_id: String) {
     });
 }
 
-/// Fetch structured outputs and run metadata via `CellRunGet`.
+/// Fetch structured outputs and run metadata via `CellRunGet` (coalesced while already in-flight).
 pub fn fetch_run_output(s: &mut State, run_id: String) {
+    fetch_run_output_inner(s, run_id, false);
+}
+
+/// Force a fresh `CellRunGet` after a run finishes so final outputs replace any mid-run snapshot.
+pub fn fetch_run_output_force(s: &mut State, run_id: String) {
+    fetch_run_output_inner(s, run_id, true);
+}
+
+fn fetch_run_output_inner(s: &mut State, run_id: String, force: bool) {
     let entry = s
         .session
         .cells
         .run_outputs
         .entry(run_id.clone())
         .or_default();
-    if entry.loading {
+    if entry.loading && !force {
         return;
     }
     entry.loading = true;
@@ -1623,6 +1718,10 @@ pub fn fetch_run_output(s: &mut State, run_id: String) {
                 }
                 let rk = ref_key(&got.run.cell);
                 let run_clone = got.run.clone();
+                let is_terminal = !matches!(
+                    run_clone.state,
+                    CellsRunState::Queued | CellsRunState::Running
+                );
                 cache.data = Some(got);
 
                 // Update frozen map entries matching either `rk` or `run_id`.
@@ -1644,7 +1743,7 @@ pub fn fetch_run_output(s: &mut State, run_id: String) {
                     s.session.cells.runs.insert(
                         rk,
                         CellRunState {
-                            run_id: rid,
+                            run_id: rid.clone(),
                             lang: lang_of_kernel_spec(&run_clone.kernel.spec).to_string(),
                             status: run_state_str(run_clone.state).to_string(),
                             ansi_output: ansi,
@@ -1652,6 +1751,12 @@ pub fn fetch_run_output(s: &mut State, run_id: String) {
                             duration_ms: run_clone.secs.map(|v| (v * 1000.0).round() as u64),
                         },
                     );
+                }
+
+                // Once final transcript data has arrived for a finished run, retire any lingering
+                // live terminal buffer so the transition to static output is seamless.
+                if is_terminal {
+                    crate::session::cells::live_terminal::cleanup_finished(s, &rid);
                 }
             }
             Err(err) => {
@@ -2001,8 +2106,8 @@ pub fn open_as_note(s: &mut State, session_id: String, entry_id: String, title: 
 
 /// Attach a live PTY stream for a running cell (`CellAttach`).
 pub fn attach_cell(s: &mut State, run_id: String, rows: u16, cols: u16) {
-    s.rpc
-        .fire::<CellAttach>((run_id, Some(rows), Some(cols)));
+    let (r, c) = crate::session::cells::live_terminal::clamp_pty_size(rows, cols);
+    s.rpc.fire::<CellAttach>((run_id, Some(r), Some(c)));
 }
 
 /// Detach an attached PTY subscription (`CellDetach`).
@@ -2010,9 +2115,10 @@ pub fn detach_cell(s: &mut State, subscription_id: IntOrString) {
     s.rpc.fire::<CellDetach>((subscription_id,));
 }
 
-/// Resize an attached PTY (`CellResize`).
+/// Resize an attached PTY (`CellResize`, clamped to `rows: 2..=200, cols: 10..=400`).
 pub fn resize_cell(s: &mut State, run_id: String, rows: u16, cols: u16) {
-    s.rpc.fire::<CellResize>((run_id, rows, cols));
+    let (r, c) = crate::session::cells::live_terminal::clamp_pty_size(rows, cols);
+    s.rpc.fire::<CellResize>((run_id, r, c));
 }
 
 /// Fetch replicated `cell_latest` rows for a note document (`CellLatest`).

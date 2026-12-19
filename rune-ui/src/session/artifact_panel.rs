@@ -572,8 +572,10 @@ pub fn view_panel(
             bytes: Arc::from(inline.as_bytes().to_vec()),
             mime: art.mime.clone(),
         }
-    } else if matches!(art.kind.as_str(), "typst" | "archive") {
-        // Typst opens via TypstDocOpen, Archive opens via GetArtifactListing.
+    } else if matches!(art.kind.as_str(), "typst" | "archive")
+        || art.ext().eq_ignore_ascii_case("typ")
+    {
+        // Typst opens via TypstDoc (typst_doc_open / disk file), Archive opens via GetArtifactListing.
         BytesState::Ready {
             bytes: Arc::from(Vec::new()),
             mime: art.mime.clone(),
@@ -792,7 +794,10 @@ fn build_panel_header(
     }
 
     // Preview | Source segmented toggle for text-backed kinds
-    if art.is_text_kind() && !matches!(art.kind.as_str(), "typst" | "mermaid") {
+    if art.is_text_kind()
+        && !matches!(art.kind.as_str(), "typst" | "mermaid")
+        && !art.ext().eq_ignore_ascii_case("typ")
+    {
         let sk_prev = src_key.to_owned();
         let sk_src = src_key.to_owned();
         let seg = row()
@@ -964,8 +969,26 @@ fn render_artifact_body(
     session_id: &str,
 ) -> El {
     // Dedicated RPC-driven viewers first
-    if art.kind == "typst" {
-        return typst_card::view_doc_pane(s, cx, &art.id, &art.title, session_id);
+    if art.kind == "typst" || art.ext().eq_ignore_ascii_case("typ") {
+        if !art.id.is_empty() {
+            return typst_card::view_doc_pane_with_version(
+                s,
+                cx,
+                &art.id,
+                &art.title,
+                Some(art.version),
+                session_id,
+            );
+        }
+        if let Some(p) = art.source_path.as_deref().or(art.path.as_deref()) {
+            return typst_card::view_file_doc_pane(
+                s,
+                cx,
+                std::path::Path::new(p),
+                &art.title,
+                (!session_id.is_empty()).then_some(session_id),
+            );
+        }
     }
     if art.kind == "archive" || art.kind == "webarchive" {
         return view_archive(s, cx, &art.id, None);

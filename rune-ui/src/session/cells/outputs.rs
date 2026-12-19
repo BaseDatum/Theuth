@@ -22,7 +22,8 @@ use crate::session::{CardCtx, Entry, EntryKind};
 use crate::theme::{font, radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::theme_kit::kit;
 use crate::ui::{ButtonProps, ButtonSize, ButtonVariant, InputProps, button_with, input_with};
-use crate::wire::types::{CellOutput, InputPrompt};
+use crate::web::{WebEvent, WebHeight, WebSandbox, WebSource, WebSpec, web_view};
+use crate::wire::types::{CellOutput, InputPrompt, KernelSpec};
 
 /// Default MIME type priority order (`mime-priority.ts`).
 pub const DEFAULT_PRIORITY: &[&str] = &[
@@ -546,12 +547,21 @@ pub fn view_cell_outputs(
         }
     }
 
+    let is_shell_run = run_cache
+        .and_then(|c| c.data.as_ref())
+        .is_some_and(|d| matches!(d.run.kernel.spec, KernelSpec::Shell { .. }));
+
     for (idx, out) in outputs.iter().enumerate() {
         let item_key = format!("{key}:out:{idx}");
         let child = match out {
             CellOutput::Stream { name, text: body } => {
                 let is_stderr = name == "stderr";
-                view_ansi_stream(s, cx, &item_key, body, is_stderr, Some(max_h))
+                if is_shell_run {
+                    let trimmed = trim_blank_tail(body);
+                    view_ansi_stream(s, cx, &item_key, &trimmed, is_stderr, Some(max_h))
+                } else {
+                    view_ansi_stream(s, cx, &item_key, body, is_stderr, Some(max_h))
+                }
             }
             CellOutput::DisplayData { data, .. } => {
                 view_mime_bundle(s, cx, &item_key, run_id, data, Some(max_h))
@@ -589,6 +599,75 @@ pub fn view_cell_outputs(
 // ============================================================================
 // ANSI Stream & Bounded AnsiLogView (`ansi-output.tsx`)
 // ============================================================================
+
+/// Trim trailing blank lines (spaces/tabs and empty SGR sequences) from a finished shell stream,
+/// preserving any trailing ANSI SGR sequences (`Cell.tsx::trimBlankTail`).
+pub fn trim_blank_tail(text: &str) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let mut popped_sgr: Vec<String> = Vec::new();
+    while lines.len() > 1 {
+        let last = lines[lines.len() - 1];
+        let last_no_cr = last.strip_suffix('\r').unwrap_or(last);
+        if is_blank_or_sgr_only(last_no_cr) {
+            let mut line_sgr = String::new();
+            extract_sgr_sequences(last_no_cr, &mut line_sgr);
+            if !line_sgr.is_empty() {
+                popped_sgr.push(line_sgr);
+            }
+            lines.pop();
+        } else {
+            break;
+        }
+    }
+    let mut out = lines.join("\n");
+    for sgr in popped_sgr.into_iter().rev() {
+        out.push_str(&sgr);
+    }
+    out
+}
+
+fn is_blank_or_sgr_only(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' => i += 1,
+            0x1b if i + 1 < bytes.len() && bytes[i + 1] == b'[' => {
+                i += 2;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b';') {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'm' {
+                    i += 1;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn extract_sgr_sequences(line: &str, dst: &mut String) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b';') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'm' {
+                i += 1;
+                dst.push_str(&line[start..i]);
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
 
 /// Strip backspace overwrite pairs (`X\x08`) and residual OSC sequences before passing to `AnsiLog`.
 fn sanitize_ansi(input: &str) -> String {
@@ -851,38 +930,8 @@ fn view_mime_bundle(
                 .child(Markdown::new(md).selectable(true).build(&k))
         }
         "text/html" => {
-            // Rune has no HTML iframe; render a safe main-DOM preview with an HTML badge and
-            // fallback to text/plain if available alongside text/html.
-            let fallback_plain = data
-                .get("text/plain")
-                .map(value_as_text)
-                .unwrap_or_else(|| strip_html_tags(&value_as_text(val)));
-            col()
-                .key(format!("{key}-html"))
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    row()
-                        .items_center()
-                        .gap(6.0)
-                        .px(8.0)
-                        .child(
-                            text("HTML")
-                                .font(text_px(10.0, 14.0, weight::SEMIBOLD).family(font::MONO))
-                                .color(t.fg_tertiary)
-                                .px(5.0)
-                                .py(1.0)
-                                .radius(radius::SM)
-                                .fill(t.bg_layer_2.alpha(0.6)),
-                        )
-                        .child(
-                            text("Rendered as safe text preview")
-                                .font(text_px(11.0, 14.0, weight::NORMAL))
-                                .color(t.fg_tertiary),
-                        ),
-                )
-                .child(view_ansi_block(cx, &format!("{key}-html-txt"), &fallback_plain, false, max_height))
+            let html = value_as_text(val);
+            view_html_output(s, cx, key, html)
         }
         _ => {
             let txt = value_as_text(val);
@@ -891,23 +940,147 @@ fn view_mime_bundle(
     }
 }
 
-fn strip_html_tags(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                if !out.ends_with(' ') && !out.ends_with('\n') {
-                    out.push(' ');
+const MAX_HTML_ERRORS: usize = 20;
+
+fn is_safe_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("mailto:")
+}
+
+/// Render an inline `text/html` MIME output via SEAM W (`crate::web::web_view`), matching
+/// React `HtmlPage.tsx` (sandboxed artifact view, app theme CSS variables, auto content height,
+/// external link opening, and collapsible console error drawer).
+fn view_html_output(s: &State, cx: &mut Cx<State>, key: &str, html: String) -> El {
+    let t = tok(cx);
+    let err_key = format!("cell-html:{key}");
+    let spec = WebSpec {
+        key: err_key.clone(),
+        source: WebSource::Html {
+            html,
+            base_url: None,
+        },
+        height: WebHeight::Content {
+            min: 80.0,
+            max: Some(2000.0),
+        },
+        themed: true,
+        sandbox: WebSandbox::Artifact,
+        transparent: true,
+    };
+
+    let ek_ev = err_key.clone();
+    let frame = web_view(&spec, cx, move |s: &mut State, ev: WebEvent, tx: &mut Tx| {
+        match ev {
+            WebEvent::Console { level, text } => {
+                if level.eq_ignore_ascii_case("error") {
+                    let msg = text.trim();
+                    if !msg.is_empty() {
+                        let list = s.session.cells.html_errors.entry(ek_ev.clone()).or_default();
+                        if list.len() < MAX_HTML_ERRORS {
+                            list.push(msg.to_string());
+                        }
+                    }
                 }
             }
-            _ if !in_tag => out.push(ch),
+            WebEvent::LinkClicked(url) => {
+                if is_safe_external_url(&url) {
+                    let _ = tx.open_url(&url);
+                }
+            }
             _ => {}
         }
+    });
+
+    let ek_unmount = err_key.clone();
+    let mut wrap = col()
+        .key(format!("{key}-html"))
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .on_unmount(move |s: &mut State, _tx: &mut Tx| {
+            s.session.cells.html_errors.remove(&ek_unmount);
+        })
+        .child(
+            col()
+                .key(format!("{key}-html-frame"))
+                .w_full()
+                .min_w(0.0)
+                .radius(radius::MD)
+                .clip_rounded(radius::MD)
+                .child(frame),
+        );
+
+    if let Some(errors) = s.session.cells.html_errors.get(&err_key) {
+        if !errors.is_empty() {
+            let err_disc_key = format!("{err_key}:errs-open");
+            let open = s.session.cells.disclosed(&err_disc_key, false);
+            let dk = err_disc_key.clone();
+            let count = errors.len();
+            let summary = if count == 1 {
+                "1 page error".to_string()
+            } else {
+                format!("{count} page errors")
+            };
+
+            wrap = wrap.child(
+                row()
+                    .key(format!("{key}-html-err-bar"))
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(6.0)
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(radius::SM)
+                    .fill(t.danger_bg.alpha(0.35))
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.danger_bg.alpha(0.5))
+                    .child(icons::alert_triangle(11.5, t.danger))
+                    .child(
+                        text(summary)
+                            .font(text_px(11.0, 14.0, weight::MEDIUM))
+                            .color(t.danger),
+                    )
+                    .child(spacer())
+                    .child(if open {
+                        icons::chevron_down(12.0, t.danger)
+                    } else {
+                        icons::chevron_right(12.0, t.danger)
+                    })
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        s.session.cells.toggle_disclosure(dk.clone(), false);
+                    }),
+            );
+
+            if open {
+                let mut err_list = col()
+                    .key(format!("{key}-html-err-list"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(radius::SM)
+                    .border(1.0, t.danger_border.alpha(0.35))
+                    .fill(t.danger_bg.alpha(0.25));
+                for (i, line) in errors.iter().enumerate() {
+                    err_list = err_list.child(
+                        text(line.clone())
+                            .key(format!("{key}-html-err-{i}"))
+                            .font(text_px(11.0, 15.0, weight::NORMAL).family(font::MONO))
+                            .color(t.danger)
+                            .wrap()
+                            .min_w(0.0),
+                    );
+                }
+                wrap = wrap.child(err_list);
+            }
+        }
     }
-    out.trim().to_string()
+
+    wrap
 }
 
 // ============================================================================

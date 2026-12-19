@@ -268,15 +268,19 @@ pub fn split_engine_prefix(raw: &str) -> (Option<&str>, &str) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. WebViewCard (`show_web`)
+// 1. WebViewCard (`show_web`) — Port of `WebViewCard.tsx`
 // ---------------------------------------------------------------------------
 
 struct WebReceipt {
     id: String,
     title: String,
     url: String,
+    has_tile_id: bool,
 }
 
+/// Parse the `show_web` receipt line matching `WebViewCard.tsx`:
+/// `^web view opened · <title> · <url> · tile web:<id>`
+/// with graceful fallback to the tool `input` (`url`, `title`, `id`) while running.
 fn parse_web_receipt(input: &Value, output: Option<&str>) -> WebReceipt {
     let mut title = input
         .get("title")
@@ -296,23 +300,62 @@ fn parse_web_receipt(input: &Value, output: Option<&str>) -> WebReceipt {
         .unwrap_or("")
         .trim()
         .to_owned();
+    let mut has_tile_id = !id.is_empty();
 
     if let Some(out) = output {
-        let first = out.lines().next().unwrap_or(out);
-        let parts: Vec<&str> = first.split('·').map(str::trim).collect();
-        for part in &parts {
-            if let Some(rest) = part.strip_prefix("tile web:") {
-                id = rest.trim().to_owned();
-            } else if part.starts_with("http://") || part.starts_with("https://") {
-                url = (*part).to_owned();
+        let first = out.lines().next().unwrap_or(out).trim();
+        let lower = first.to_ascii_lowercase();
+        if let Some(tile_idx) = lower.rfind(" · tile web:") {
+            let after_tile = first[tile_idx + " · tile web:".len()..].trim();
+            let parsed_id = after_tile.split_whitespace().next().unwrap_or("").trim();
+            if !parsed_id.is_empty() {
+                id = parsed_id.to_owned();
+                has_tile_id = true;
+            }
+            let before_tile = &first[..tile_idx];
+            if let Some(url_sep) = before_tile.rfind(" · ") {
+                let parsed_url = before_tile[url_sep + " · ".len()..].trim();
+                if !parsed_url.is_empty() {
+                    url = parsed_url.to_owned();
+                }
+                let head = &before_tile[..url_sep];
+                if let Some(title_sep) = head.find(" · ") {
+                    let prefix = head[..title_sep].trim().to_ascii_lowercase();
+                    if prefix == "web view opened" {
+                        let parsed_title = head[title_sep + " · ".len()..].trim();
+                        if !parsed_title.is_empty() {
+                            title = parsed_title.to_owned();
+                        }
+                    }
+                }
+            }
+        } else {
+            let parts: Vec<&str> = first.split('·').map(str::trim).collect();
+            for part in &parts {
+                if let Some(rest) = part.strip_prefix("tile web:") {
+                    let parsed = rest.split_whitespace().next().unwrap_or("").trim();
+                    if !parsed.is_empty() {
+                        id = parsed.to_owned();
+                        has_tile_id = true;
+                    }
+                } else if part.starts_with("http://") || part.starts_with("https://") {
+                    url = (*part).to_owned();
+                }
+            }
+            if parts.len() >= 2 && parts[0].to_ascii_lowercase().contains("web view opened") {
+                let cand = parts[1];
+                if !cand.is_empty()
+                    && !cand.starts_with("http://")
+                    && !cand.starts_with("https://")
+                {
+                    title = cand.to_owned();
+                }
             }
         }
-        if parts.len() >= 2 && parts[0].to_ascii_lowercase().contains("web view opened") {
-            let cand = parts[1];
-            if !cand.is_empty() && !cand.starts_with("http://") && !cand.starts_with("https://") {
-                title = cand.to_owned();
-            }
-        }
+    }
+
+    if let Some(norm) = crate::panes::web_frame::normalize_http_url(&url) {
+        url = norm;
     }
 
     if title.is_empty() {
@@ -330,7 +373,39 @@ fn parse_web_receipt(input: &Value, output: Option<&str>) -> WebReceipt {
         };
     }
 
-    WebReceipt { id, title, url }
+    WebReceipt {
+        id,
+        title,
+        url,
+        has_tile_id,
+    }
+}
+
+/// Ensure `s.panes.web_views` holds an entry for `web_id` without clobbering a live pane's
+/// navigated URL/title if it is already open.
+fn ensure_web_entry(s: &mut State, session_id: &str, web_id: &str, url: &str, title: &str) {
+    let entry = s
+        .panes
+        .web_views
+        .entry(web_id.to_owned())
+        .or_insert_with(|| crate::panes::WebViewEntry {
+            id: web_id.to_owned(),
+            session: session_id.to_owned(),
+            url: url.to_owned(),
+            title: title.to_owned(),
+            loading: true,
+            can_go_back: false,
+            can_go_forward: false,
+        });
+    if entry.session.is_empty() && !session_id.is_empty() {
+        entry.session = session_id.to_owned();
+    }
+    if entry.url.trim().is_empty() && !url.is_empty() {
+        entry.url = url.to_owned();
+    }
+    if entry.title.trim().is_empty() && !title.is_empty() {
+        entry.title = title.to_owned();
+    }
 }
 
 fn web_view_card(
@@ -346,12 +421,31 @@ fn web_view_card(
     let out_text = extract_output_text(output);
     let err = is_tool_error(status, output);
     let receipt = parse_web_receipt(input, out_text.as_deref());
-    let is_open = s.panes.web_views.contains_key(&receipt.id)
-        || tile_open_state(s, &format!("web:{}", receipt.id));
+    let leaf = format!("web:{}", receipt.id);
+    let in_panes = s.panes.leaves.iter().any(|l| l == &leaf);
+    let in_popout = s
+        .panes
+        .popouts
+        .values()
+        .any(|target| matches!(target, crate::panes::PopoutTarget::Web { id, .. } if id == &receipt.id));
+    let is_open = in_panes || in_popout;
     let running = status == ToolStatus::Running;
 
+    // Prefer the live navigated title/URL when the pane is open.
+    let live_entry = s.panes.web_views.get(&receipt.id);
+    let display_title = live_entry
+        .map(|w| w.title.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&receipt.title)
+        .to_owned();
+    let display_url = live_entry
+        .map(|w| w.url.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&receipt.url)
+        .to_owned();
+
     let mut chips = vec![live_badge(&t, running || is_open, "Closed")];
-    if let Some(host) = host_of(&receipt.url) {
+    if let Some(host) = host_of(&display_url) {
         chips.push(chip(
             host,
             t.fg_secondary,
@@ -361,58 +455,108 @@ fn web_view_card(
     }
 
     let mut actions = Vec::new();
-    if !receipt.url.is_empty() {
-        let ext_url = receipt.url.clone();
+    let can_open_external = crate::panes::web_frame::normalize_http_url(&display_url);
+    if let Some(ext_url) = can_open_external.clone() {
         actions.push(
             button_with(
                 cx,
                 vec![icons::external_link(12.0, t.foreground)],
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
                     .key(format!("view-card/web/ext/{call_id}"))
-                    .a11y_label("Open in external browser"),
+                    .a11y_label("Open in browser"),
             )
-            .help("Open in external browser")
+            .help("Open in browser")
+            .press_on_return()
             .on_press(move |_s: &mut State, tx: &mut Tx| {
                 let _ = tx.open_url(&ext_url);
             }),
         );
     }
 
-    let sid = ctx.session_id.to_owned();
-    let web_id = receipt.id.clone();
-    let web_url = receipt.url.clone();
-    let web_title = receipt.title.clone();
-    actions.push(
-        button_with(
-            cx,
-            vec![
-                icons::panel_right(12.0, t.foreground),
-                text(if is_open { "Focus" } else { "Open in pane" })
-                    .font(text_xs_medium())
-                    .color(t.foreground),
-            ],
-            ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
-                .key(format!("view-card/web/open/{call_id}"))
-                .has_svg(true),
-        )
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            let props = json!({
-                "id": web_id,
-                "url": web_url,
-                "title": web_title,
-            });
-            let _ = crate::panes::open_tile(
-                s,
-                TileKind::Browser,
-                sid.clone(),
-                Some(format!("web:{web_id}")),
-                web_title.clone(),
-                props,
-                Some(DropEdge::Right),
-                tx,
-            );
-        }),
-    );
+    // Pop-out in new window button (mirrors WebViewCard.tsx)
+    if crate::panes::lib_popout::can_popout() && !display_url.is_empty() && !err {
+        let sid_pop = ctx.session_id.to_owned();
+        let pop_id = receipt.id.clone();
+        let pop_url = display_url.clone();
+        let pop_title = display_title.clone();
+        actions.push(
+            button_with(
+                cx,
+                vec![icons::app_window(12.0, t.foreground)],
+                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
+                    .key(format!("view-card/web/popout/{call_id}"))
+                    .a11y_label("Open in new window"),
+            )
+            .help("Open in new window")
+            .press_on_return()
+            .on_press(move |st: &mut State, tx: &mut Tx| {
+                ensure_web_entry(st, &sid_pop, &pop_id, &pop_url, &pop_title);
+                let _ = crate::panes::lib_popout::open_popout(
+                    st,
+                    crate::panes::PopoutTarget::Web {
+                        id: pop_id.clone(),
+                        url: pop_url.clone(),
+                        title: pop_title.clone(),
+                    },
+                    tx,
+                );
+            }),
+        );
+    }
+
+    // Focus / Reopen button opening the real `web:<id>` WebFrame pane (never TileKind::Browser)
+    if !err && (receipt.has_tile_id || !display_url.is_empty()) {
+        let sid = ctx.session_id.to_owned();
+        let web_id = receipt.id.clone();
+        let web_url = display_url.clone();
+        let web_title = display_title.clone();
+        let open_label = if is_open { "Focus" } else { "Reopen" };
+        let open_icon = if is_open {
+            icons::eye(12.0, t.foreground)
+        } else {
+            icons::rotate_ccw(12.0, t.foreground)
+        };
+        actions.push(
+            button_with(
+                cx,
+                vec![
+                    open_icon,
+                    text(open_label)
+                        .font(text_xs_medium())
+                        .color(t.foreground),
+                ],
+                ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
+                    .key(format!("view-card/web/open/{call_id}"))
+                    .disabled(running && !receipt.has_tile_id)
+                    .has_svg(true),
+            )
+            .press_on_return()
+            .on_press(move |st: &mut State, tx: &mut Tx| {
+                ensure_web_entry(st, &sid, &web_id, &web_url, &web_title);
+                let popped_now = st.panes.popouts.values().any(|target| {
+                    matches!(target, crate::panes::PopoutTarget::Web { id, .. } if id == &web_id)
+                });
+                if popped_now {
+                    let _ = crate::panes::lib_popout::open_popout(
+                        st,
+                        crate::panes::PopoutTarget::Web {
+                            id: web_id.clone(),
+                            url: web_url.clone(),
+                            title: web_title.clone(),
+                        },
+                        tx,
+                    );
+                } else {
+                    if !crate::panes::lib_panes::place_web(st, &sid, &web_id) {
+                        if !sid.is_empty() {
+                            crate::panes::open_chat(st, sid.clone(), tx);
+                            let _ = crate::panes::lib_panes::place_web(st, &sid, &web_id);
+                        }
+                    }
+                }
+            }),
+        );
+    }
 
     show_card_shell(
         format!("view-card/web/{call_id}"),
@@ -422,12 +566,12 @@ fn web_view_card(
         } else {
             icons::globe(15.0, t.fg_secondary)
         },
-        receipt.title,
+        display_title,
         chips,
-        if receipt.url.is_empty() {
+        if display_url.is_empty() {
             None
         } else {
-            Some(receipt.url)
+            Some(display_url)
         },
         actions,
         if err { out_text } else { None },

@@ -7,8 +7,8 @@
 #![allow(dead_code, unused_variables)]
 
 use rune::{
-    Align, Color, Cursor, Cx, El, LoopSpec, Side, TextEdit, TextStyle, Tx, col, el, row, spacer,
-    text,
+    Align, Color, Cursor, Cx, El, Key, KeyEvent, LoopSpec, Side, TextEdit, TextStyle, Tx, col, el,
+    row, spacer, text,
 };
 use rune_kit::{CodeEditor, CodeView};
 
@@ -17,7 +17,7 @@ use crate::icons;
 use crate::session::cells::store::{
     self, ActiveAsk, CellSpec, CellViewState, GateWarningEntry, Lang, LineGuard, LineMarkKind,
 };
-use crate::session::cells::{CellRunState, kernel_strip, outputs};
+use crate::session::cells::{CellRunState, kernel_strip, live_terminal, outputs};
 use crate::theme::{font, radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::theme_kit::kit;
 use crate::ui::{
@@ -25,7 +25,8 @@ use crate::ui::{
     DropdownMenuProps, button_with, dropdown_menu_item, dropdown_menu_with,
 };
 use crate::wire::types::{
-    CellRef, CellRun, CellState, CellsRunMode, CellsRunState, ChipKind, ExitStatus, Severity,
+    CellRef, CellRun, CellState, CellsRunMode, CellsRunState, ChipKind, ExitStatus, KernelSpec,
+    Severity,
 };
 
 /// Frozen seam: render a markdown code fence inside a session transcript message.
@@ -415,6 +416,12 @@ fn view_cell(
         t.border_subtle
     };
 
+    let card_width = cx
+        .layout_size(&format!("{key}-cell-card"))
+        .map(|[w, _]| w)
+        .unwrap_or(0.0);
+    let run_cols = live_terminal::estimate_cell_cols(card_width);
+
     // ---- Folded compact card ----
     if folded {
         let fk = fold_key.clone();
@@ -438,6 +445,13 @@ fn view_cell(
                     .truncate()
                     .min_w(0.0),
             );
+        if !guest && !session_id.is_empty() {
+            let sc_m = scope.clone();
+            let cr_m = cell_ref.clone();
+            frow = frow.on_mount(move |s: &mut State, _tx: &mut Tx| {
+                store::register_and_refresh(s, sc_m.clone(), vec![cr_m.clone()]);
+            });
+        }
         if is_danger {
             frow = frow.child(danger_badge(cx));
         }
@@ -477,6 +491,7 @@ fn view_cell(
                 cell_ref,
                 raw_code,
                 is_edited.then(|| current_code.to_string()),
+                run_cols,
             ));
         }
         return frow;
@@ -625,6 +640,7 @@ fn view_cell(
             cell_ref,
             raw_code,
             is_edited.then(|| current_code.to_string()),
+            run_cols,
         ));
     }
 
@@ -637,6 +653,30 @@ fn view_cell(
         .fill(t.card)
         .clip_rounded(radius::LG)
         .child(hdr);
+
+    if !guest && !session_id.is_empty() {
+        let sc_m = scope.clone();
+        let cr_m = cell_ref.clone();
+        card = card.on_mount(move |s: &mut State, _tx: &mut Tx| {
+            store::register_and_refresh(s, sc_m.clone(), vec![cr_m.clone()]);
+        });
+    }
+
+    // Mod+. stops (or kills once armed) a running cell (`Cell.tsx` lines 761-767).
+    if !guest && is_running && !run_id_str.is_empty() {
+        let rid_stop = run_id_str.to_string();
+        card = card.on_key_preview(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+            let is_mod_dot = ev.is_command('.')
+                || (matches!(&ev.key, Key::Text(ch) if ch == ".")
+                    && (ev.mods.cmd || ev.mods.ctrl)
+                    && !ev.mods.alt);
+            if is_mod_dot {
+                store::stop_cell(s, rid_stop.clone(), kill_armed);
+                return true;
+            }
+            false
+        });
+    }
 
     // ---- Secondary metadata chips row (cwd, interpreter, host, name, after, expect, lint chips) ----
     let chips_el = view_meta_chips(cx, key, spec, engine_state, active_run);
@@ -998,7 +1038,7 @@ fn view_cell(
                     s.session.cells.advisory_confirm.insert(ck_submit.clone());
                 } else if view_state != CellViewState::Invalid {
                     let ed = s.session.cells.edited_code.get(&ck_submit).cloned();
-                    store::run_cell(
+                    store::run_cell_with_size(
                         s,
                         ck_submit.clone(),
                         cref_submit.clone(),
@@ -1006,6 +1046,8 @@ fn view_cell(
                         CellsRunMode::Cell,
                         ed,
                         None,
+                        Some(live_terminal::CELL_ROWS),
+                        Some(run_cols),
                     );
                 }
             })
@@ -1049,7 +1091,7 @@ fn view_cell(
         }
     }
 
-    // ---- Outputs Area (live or finished) ----
+    // ---- Outputs Area (live PTY terminal, running notice, or finished outputs) ----
     let run_cache = if !run_id_str.is_empty() {
         s.session.cells.run_outputs.get(run_id_str)
     } else {
@@ -1062,52 +1104,146 @@ fn view_cell(
         .is_some_and(|fr| !fr.outputs.is_empty() || !fr.ansi_output.is_empty());
     let has_any_output = has_typed_outputs || has_fixture_outputs;
 
-    if has_any_output && !output_hidden {
-        let mut out_wrap = col()
-            .key(format!("{key}-out-area"))
-            .w_full()
-            .min_w(0.0)
-            .py(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-            .fill(t.bg_layer_1.alpha(0.55));
+    let is_live_shell = !guest
+        && picked_run.is_none()
+        && !run_id_str.is_empty()
+        && active_run.is_some_and(|r| {
+            r.state == CellsRunState::Running
+                && matches!(r.kernel.spec, KernelSpec::Shell { .. })
+        });
+    let has_ending_live_term = !guest
+        && picked_run.is_none()
+        && !run_id_str.is_empty()
+        && !has_any_output
+        && s.session.cells.live_terms.contains_key(run_id_str);
+    let host_elsewhere = engine_state.and_then(|st| st.host.clone());
 
-        if let Some(got) = run_cache.and_then(|c| c.data.as_ref()) {
-            if !got.outputs.is_empty() {
-                out_wrap = out_wrap.child(outputs::view_cell_outputs(
+    if !output_hidden {
+        if is_live_shell || has_ending_live_term {
+            let live_wrap = col()
+                .key(format!("{key}-live-term-wrap"))
+                .w_full()
+                .min_w(0.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .fill(t.bg_layer_1.alpha(0.55))
+                .child(live_terminal::view_live_terminal(
                     s,
                     cx,
-                    &format!("{key}-out"),
+                    key,
+                    current_code,
+                    lang_badge,
                     run_id_str,
-                    &got.outputs,
-                    got.total_lines,
-                    got.truncated,
+                    scope.clone(),
+                    host_elsewhere,
                 ));
+            card = card.child(live_wrap);
+        } else if is_running && !has_any_output {
+            let status_msg = if view_state == CellViewState::Queued {
+                "waiting for the kernel…"
+            } else {
+                "running…"
+            };
+            card = card.child(
+                row()
+                    .key(format!("{key}-running-notice"))
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(6.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                    .fill(t.bg_layer_1.alpha(0.55))
+                    .child(
+                        text(status_msg)
+                            .font(text_xs(weight::NORMAL))
+                            .color(t.fg_tertiary),
+                    ),
+            );
+        } else if has_any_output {
+            let mut out_wrap = col()
+                .key(format!("{key}-out-area"))
+                .w_full()
+                .min_w(0.0)
+                .py(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .fill(t.bg_layer_1.alpha(0.55));
+
+            if let Some(got) = run_cache.and_then(|c| c.data.as_ref()) {
+                if !got.outputs.is_empty() {
+                    out_wrap = out_wrap.child(outputs::view_cell_outputs(
+                        s,
+                        cx,
+                        &format!("{key}-out"),
+                        run_id_str,
+                        &got.outputs,
+                        got.total_lines,
+                        got.truncated,
+                    ));
+                }
+            } else if let Some(fr) = fixture_run {
+                if !fr.ansi_output.is_empty() {
+                    out_wrap = out_wrap.child(outputs::view_ansi_block(
+                        cx,
+                        &format!("{key}-fx-ansi"),
+                        &fr.ansi_output,
+                        false,
+                        Some(280.0),
+                    ));
+                }
+                if !fr.outputs.is_empty() {
+                    out_wrap = out_wrap.child(outputs::view_outputs(
+                        s,
+                        cx,
+                        &format!("{key}-fx-out"),
+                        &fr.outputs,
+                    ));
+                }
             }
-        } else if let Some(fr) = fixture_run {
-            if !fr.ansi_output.is_empty() {
-                out_wrap = out_wrap.child(outputs::view_ansi_block(
-                    cx,
-                    &format!("{key}-fx-ansi"),
-                    &fr.ansi_output,
-                    false,
-                    Some(280.0),
-                ));
-            }
-            if !fr.outputs.is_empty() {
-                out_wrap = out_wrap.child(outputs::view_outputs(
-                    s,
-                    cx,
-                    &format!("{key}-fx-out"),
-                    &fr.outputs,
-                ));
+
+            card = card.child(out_wrap);
+        } else if active_run.is_some() && !is_running {
+            if let Some(err) = run_cache.and_then(|c| c.error.as_deref()) {
+                card = card.child(
+                    row()
+                        .key(format!("{key}-out-err"))
+                        .w_full()
+                        .min_w(0.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .fill(t.bg_layer_1.alpha(0.55))
+                        .child(
+                            text(err.to_string())
+                                .font(text_xs(weight::NORMAL))
+                                .color(t.danger)
+                                .wrap()
+                                .min_w(0.0),
+                        ),
+                );
+            } else if run_cache.is_some_and(|c| c.loading) {
+                card = card.child(
+                    row()
+                        .key(format!("{key}-out-loading"))
+                        .w_full()
+                        .min_w(0.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .fill(t.bg_layer_1.alpha(0.55))
+                        .child(
+                            text("loading output…")
+                                .font(text_xs(weight::NORMAL))
+                                .color(t.fg_tertiary),
+                        ),
+                );
             }
         }
-
-        card = card.child(out_wrap);
     }
 
     // ---- Footer Row (exit badge, duration, expect, Ask theuth, Hide/Show output, Copy output, HistoryMenu) ----
-    if active_run.is_some() || fixture_run.is_some() || has_any_output {
+    let show_output_toggle = has_any_output || is_live_shell || has_ending_live_term;
+    if active_run.is_some() || fixture_run.is_some() || show_output_toggle {
         card = card.child(view_footer(
             s,
             cx,
@@ -1117,7 +1253,7 @@ fn view_cell(
             active_run,
             fixture_run,
             run_id_str,
-            has_any_output,
+            show_output_toggle,
             output_hidden,
             &hide_out_key,
             guest,
@@ -1421,6 +1557,7 @@ fn primary_action_button(
     cell_ref: &CellRef,
     raw_code: &str,
     edited: Option<String>,
+    run_cols: u16,
 ) -> El {
     let t = tok(cx);
 
@@ -1512,7 +1649,7 @@ fn primary_action_button(
             .has_svg(true),
     )
     .on_press(move |s: &mut State, _tx: &mut Tx| {
-        store::run_cell(
+        store::run_cell_with_size(
             s,
             ck.clone(),
             cref.clone(),
@@ -1520,6 +1657,8 @@ fn primary_action_button(
             CellsRunMode::Cell,
             edited.clone(),
             None,
+            Some(live_terminal::CELL_ROWS),
+            Some(run_cols),
         );
     })
 }
@@ -2112,6 +2251,12 @@ fn collect_plain_output(s: &State, run_id: &str, fixture_run: Option<&CellRunSta
             if !parts.is_empty() {
                 return parts.join("\n");
             }
+        }
+    }
+    if let Some(live) = s.session.cells.live_terms.get(run_id) {
+        let plain = live.term.with_term(|term| term.plain_text());
+        if !plain.trim().is_empty() {
+            return plain;
         }
     }
     if let Some(fr) = fixture_run {

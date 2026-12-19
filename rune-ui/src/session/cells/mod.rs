@@ -14,6 +14,7 @@ use crate::wire::Event;
 
 pub mod cell_fence;
 pub mod kernel_strip;
+pub mod live_terminal;
 pub mod outputs;
 pub mod runbook;
 pub mod store;
@@ -94,6 +95,10 @@ pub struct CellsState {
     pub promoting: BTreeSet<String>,
     /// Selected interpreter override keyed by `"{session_id}:{lang}"`.
     pub interpreter_override: BTreeMap<String, String>,
+    /// Live interactive PTY sessions keyed by `run_id` (`live_terminal.rs`).
+    pub live_terms: BTreeMap<String, live_terminal::LiveCellTerm>,
+    /// Collected console error lines from inline `text/html` web views, keyed by output key (capped at 20).
+    pub html_errors: BTreeMap<String, Vec<String>>,
     /// Last polled whole-second clock tick for active running timers.
     pub live_tick_sec: u64,
     /// Last polled Kill-arming state count to avoid redundant repaints.
@@ -170,12 +175,12 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
     store::on_event(s, ev, tx);
 }
 
-/// Advance live execution timers, 5 s Kill arming, and transient feedback banners.
+/// Advance live execution timers, 5 s Kill arming, debounced PTY resizes, and transient feedback banners.
 /// Returns `true` ONLY when visible state actually changed.
-pub fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let now_ms = crate::composer_meta::money::now_ms();
+    let mut changed = live_terminal::poll_resizes(s, now_ms, tx);
     let cells = &mut s.session.cells;
-    let mut changed = false;
 
     // 1. Prune expired copy checkmarks (2s window).
     let before_copied = cells.copied_until_ms.len();

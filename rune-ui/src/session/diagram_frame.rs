@@ -6,13 +6,15 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels, SurfaceFit,
-    SvgRasterOptions, Tx, WheelEvent, col, el, row, spacer, text,
+    Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels,
+    SubtreeCaptureOptions, SurfaceFit, SvgRasterOptions, Tx, WheelEvent, col, el, row, spacer,
+    text,
 };
 use rune_kit::zoom_pan::{DEFAULT_MAX_SCALE, DEFAULT_MIN_SCALE, ZoomPan};
 
@@ -20,12 +22,11 @@ use crate::app::State;
 use crate::icons;
 use crate::panes::{DropEdge, TileKind};
 use crate::theme::{Tok, radius, sp, text_xs, text_xs_mono, tok, weight};
-use crate::theme_kit;
 use crate::ui::{
     ButtonContent, ButtonProps, ButtonSize, ButtonVariant, DialogProps, DropdownEntry,
     DropdownMenuItemProps, button_with, dialog_with, dropdown_menu, dropdown_menu_item, tooltip,
 };
-use crate::wire::{Event, methods, types};
+use crate::wire::Event;
 
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
@@ -159,48 +160,65 @@ pub fn view_frame_ext(
     body: El,
 ) -> El {
     let t = tok(cx);
+    let in_snapshot = crate::snapshot::is_snapshot_mode();
     let tf_key = format!("df:tf:{}", cfg.key);
     let fs_key = format!("df:fs:{}", cfg.key);
     let copied_key = format!("df:copied:{}", cfg.key);
     let export_menu_key = format!("df:export:{}", cfg.key);
-    let tf = get_transform(&tf_key);
-    let fs_open = s.ui.is_open(&fs_key);
+    let tf = if in_snapshot {
+        FrameTransform::default()
+    } else {
+        get_transform(&tf_key)
+    };
+    let fs_open = !in_snapshot && s.ui.is_open(&fs_key);
     let copied = s.ui.is_open(&copied_key);
 
+    let bg_color = if cfg.fill { t.bg_page } else { t.bg_layer_1 };
     let bg_hex = color_hex(t.bg_page);
     let svg_owned = cfg.svg.map(str::to_owned);
     let name_owned = cfg.name.to_owned();
     let label_owned = cfg.label.to_owned();
     let sid_owned = cfg.session_id.to_owned();
 
-    let toolbar = build_toolbar(
-        s,
-        cx,
+    let stage = build_stage(
         t,
         &tf_key,
-        &fs_key,
-        &copied_key,
-        &export_menu_key,
         tf,
-        copied,
-        svg_owned.as_deref(),
-        &name_owned,
-        &label_owned,
-        &sid_owned,
-        &bg_hex,
-        cfg.extra_actions,
-        false,
+        body,
+        cfg.fill,
+        cfg.min_height,
+        in_snapshot,
     );
-
-    let stage = build_stage(t, &tf_key, tf, body, cfg.fill, cfg.min_height);
 
     let mut frame = el()
         .key(format!("df:frame:{}", cfg.key))
         .w_full()
         .min_w(0.0)
         .clip_soft(0.0)
-        .child(stage)
-        .child(toolbar);
+        .child(stage);
+
+    if !in_snapshot {
+        let toolbar = build_toolbar(
+            s,
+            cx,
+            t,
+            &tf_key,
+            &fs_key,
+            &copied_key,
+            &export_menu_key,
+            tf,
+            copied,
+            svg_owned.as_deref(),
+            &name_owned,
+            &label_owned,
+            &sid_owned,
+            bg_color,
+            &bg_hex,
+            cfg.extra_actions,
+            false,
+        );
+        frame = frame.child(toolbar);
+    }
 
     if cfg.fill {
         frame = frame.h_full().grow(1.0).fill(t.bg_page);
@@ -241,11 +259,12 @@ pub fn view_frame_ext(
             &name_owned,
             &label_owned,
             &sid_owned,
+            t.bg_page,
             &bg_hex,
             Vec::new(),
             true,
         );
-        let fs_stage = build_stage(t, &fs_tf_key, fs_tf, fs_body, true, 480.0);
+        let fs_stage = build_stage(t, &fs_tf_key, fs_tf, fs_body, true, 480.0, false);
         let fs_key_close = fs_key.clone();
         let modal_content = col()
             .w_full()
@@ -311,7 +330,29 @@ fn build_stage(
     body: El,
     fill: bool,
     min_height: f32,
+    in_snapshot: bool,
 ) -> El {
+    let capture_bg = if fill { t.bg_page } else { t.bg_layer_1 };
+    let captured = el()
+        .key(format!("{tf_key}:capture"))
+        .padding(sp(2.0))
+        .fill(capture_bg)
+        .child(body);
+
+    if in_snapshot {
+        let mut stage = col()
+            .key(format!("{tf_key}:stage"))
+            .w_full()
+            .min_w(0.0)
+            .center()
+            .padding(sp(2.0))
+            .child(captured);
+        if fill {
+            stage = stage.h_full().grow(1.0).fill(t.bg_page);
+        }
+        return stage;
+    }
+
     let tf_drag_key = tf_key.to_owned();
     let tf_wheel_key = tf_key.to_owned();
     let tf_dbl_key = tf_key.to_owned();
@@ -327,7 +368,7 @@ fn build_stage(
         .px(sp(3.0))
         .pb(sp(3.0))
         .transform_matrix([tf.scale, 0.0, 0.0, tf.scale, tf.tx, tf.ty])
-        .child(body);
+        .child(captured);
 
     let mut stage = col()
         .key(format!("{tf_key}:stage"))
@@ -380,6 +421,71 @@ fn build_stage(
     stage
 }
 
+fn copy_svg_png_async(svg: String, bg: Color, copied_key: String) {
+    thread::spawn(move || {
+        let standalone = crate::snapshot::standalone_svg(&svg, bg);
+        let opts = SvgRasterOptions::new(2048);
+        if let Ok((w, h, mut rgba)) = rune::svg_rgba_with_options(standalone.as_bytes(), &opts) {
+            crate::snapshot::composite_rgba_over(&mut rgba, bg);
+            crate::snapshot::queue_copy_image_rgba(w, h, rgba, copied_key);
+        }
+    });
+}
+
+fn save_svg_png_dialog(tx: &mut Tx, stem: &str, svg: String, bg: Color) {
+    let default_name = format!("{stem}.png");
+    let mut opts = FileDialogOptions::default();
+    opts.title = format!("Save {default_name}");
+    opts.file_name = Some(default_name);
+    opts.filters = vec![("PNG Image".to_owned(), vec!["png".to_owned()])];
+    tx.save_file::<State>(opts, move |_s, res, _tx| {
+        if let Ok(Some(path)) = res {
+            thread::spawn(move || {
+                let standalone = crate::snapshot::standalone_svg(&svg, bg);
+                if let Ok((_, _, png)) = crate::snapshot::rasterize_svg_d4(&standalone, 1024, 2, bg)
+                {
+                    let _ = std::fs::write(path, &png);
+                }
+            });
+        }
+    });
+}
+
+fn copy_subtree_png(tx: &mut Tx, capture_key: String, bg: Color, copied_key: String) {
+    let opts = SubtreeCaptureOptions::new().scale(2.0);
+    tx.capture_subtree_with::<State>(capture_key, opts, move |_s, res, _tx| {
+        if let Ok(pixels) = res {
+            thread::spawn(move || {
+                if let Some((w, h, mut rgba)) = pixels.to_rgba() {
+                    crate::snapshot::composite_rgba_over(&mut rgba, bg);
+                    crate::snapshot::queue_copy_image_rgba(w, h, rgba, copied_key);
+                }
+            });
+        }
+    });
+}
+
+fn save_subtree_png(tx: &mut Tx, capture_key: String, stem: String, bg: Color) {
+    let opts = SubtreeCaptureOptions::new().scale(2.0);
+    tx.capture_subtree_with::<State>(capture_key, opts, move |_s, res, _tx| {
+        if let Ok(pixels) = res {
+            thread::spawn(move || {
+                if let Some((w, h, mut rgba)) = pixels.to_rgba() {
+                    crate::snapshot::composite_rgba_over(&mut rgba, bg);
+                    if let Ok(png) = rune::encode_png_rgba8(w, h, &rgba) {
+                        crate::snapshot::queue_save_bytes(
+                            format!("{stem}.png"),
+                            "PNG Image".into(),
+                            "png".into(),
+                            png,
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_toolbar(
     s: &State,
@@ -395,6 +501,7 @@ fn build_toolbar(
     name: &str,
     label: &str,
     session_id: &str,
+    bg_color: Color,
     bg_hex: &str,
     extra_actions: Vec<El>,
     in_fullscreen: bool,
@@ -485,14 +592,16 @@ fn build_toolbar(
 
     bar = bar.child(zoom_out).child(zoom_reset).child(zoom_in);
 
+    let capture_key = format!("{tf_key}:capture");
+    let copy_icon = if copied {
+        icons::check(12.0, t.status_success_fg)
+    } else {
+        icons::copy(12.0, t.fg_secondary)
+    };
+
     if let Some(svg_src) = svg {
-        let svg_copy = svg_src.to_owned();
+        let svg_copy = crate::snapshot::standalone_svg(svg_src, bg_color);
         let ck = copied_key.to_owned();
-        let copy_icon = if copied {
-            icons::check(12.0, t.status_success_fg)
-        } else {
-            icons::copy(12.0, t.fg_secondary)
-        };
         let copy_btn = tooltip(
             button_with(
                 cx,
@@ -505,12 +614,17 @@ fn build_toolbar(
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.copy(svg_copy.clone());
                 s.ui.open(&ck);
+                crate::session::schedule_copy_reset(s, ck.clone());
             }),
             if copied { "Copied SVG" } else { "Copy SVG" },
         );
         bar = bar.child(copy_btn);
 
-        let svg_for_svg = svg_src.to_owned();
+        let svg_for_copy_svg = crate::snapshot::standalone_svg(svg_src, bg_color);
+        let ck_menu_svg = copied_key.to_owned();
+        let svg_for_copy_png = svg_src.to_owned();
+        let ck_menu_png = copied_key.to_owned();
+        let svg_for_svg = crate::snapshot::standalone_svg(svg_src, bg_color);
         let stem_svg = name.to_owned();
         let svg_for_png = svg_src.to_owned();
         let stem_png = name.to_owned();
@@ -529,6 +643,28 @@ fn build_toolbar(
             DropdownEntry::Item(dropdown_menu_item(
                 cx,
                 export_menu_key,
+                "copy-svg",
+                "Copy SVG",
+                DropdownMenuItemProps::default().icon(icons::copy(13.0, t.fg_secondary)),
+                move |s, tx| {
+                    tx.copy(svg_for_copy_svg.clone());
+                    s.ui.open(&ck_menu_svg);
+                    crate::session::schedule_copy_reset(s, ck_menu_svg.clone());
+                },
+            )),
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                export_menu_key,
+                "copy-png",
+                "Copy PNG",
+                DropdownMenuItemProps::default().icon(icons::image(13.0, t.fg_secondary)),
+                move |_s, _tx| {
+                    copy_svg_png_async(svg_for_copy_png.clone(), bg_color, ck_menu_png.clone());
+                },
+            )),
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                export_menu_key,
                 "svg",
                 "Export as SVG…",
                 DropdownMenuItemProps::default().icon(icons::file_code(13.0, t.fg_secondary)),
@@ -544,9 +680,66 @@ fn build_toolbar(
                 "Export as PNG…",
                 DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
                 move |_s, tx| {
-                    if let Some(png) = rasterize_svg_to_png(&svg_for_png, 2048) {
-                        save_bytes_dialog(tx, &format!("{stem_png}.png"), "PNG Image", "png", png);
-                    }
+                    save_svg_png_dialog(tx, &stem_png, svg_for_png.clone(), bg_color);
+                },
+            )),
+        ];
+        bar = bar.child(dropdown_menu(s, cx, export_menu_key, export_trigger, export_items));
+    } else {
+        // Non-SVG diagrams (all native Rune `json-render` canvas diagrams): capture the diagram
+        // subtree at 2× for Copy PNG and Export as PNG… without blocking the UI thread.
+        let cap_copy = capture_key.clone();
+        let ck_copy = copied_key.to_owned();
+        let copy_btn = tooltip(
+            button_with(
+                cx,
+                ButtonContent::Icon(copy_icon),
+                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
+                    .key(format!("{tf_key}:copy"))
+                    .a11y_label("Copy PNG"),
+            )
+            .press_on_return()
+            .on_press(move |_s: &mut State, tx: &mut Tx| {
+                copy_subtree_png(tx, cap_copy.clone(), bg_color, ck_copy.clone());
+            }),
+            if copied { "Copied PNG" } else { "Copy PNG" },
+        );
+        bar = bar.child(copy_btn);
+
+        let cap_menu_copy = capture_key.clone();
+        let ck_menu_copy = copied_key.to_owned();
+        let cap_menu_save = capture_key;
+        let stem_png = name.to_owned();
+        let export_trigger = tooltip(
+            button_with(
+                cx,
+                ButtonContent::Icon(icons::download(12.0, t.fg_secondary)),
+                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
+                    .key(format!("{export_menu_key}:trig"))
+                    .a11y_label("Export diagram"),
+            )
+            .press_on_return(),
+            "Export PNG",
+        );
+        let export_items = vec![
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                export_menu_key,
+                "copy-png",
+                "Copy PNG",
+                DropdownMenuItemProps::default().icon(icons::image(13.0, t.fg_secondary)),
+                move |_s, tx| {
+                    copy_subtree_png(tx, cap_menu_copy.clone(), bg_color, ck_menu_copy.clone());
+                },
+            )),
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                export_menu_key,
+                "png",
+                "Export as PNG…",
+                DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
+                move |_s, tx| {
+                    save_subtree_png(tx, cap_menu_save.clone(), stem_png.clone(), bg_color);
                 },
             )),
         ];
@@ -649,121 +842,17 @@ pub fn open_diagram_tile(
 }
 
 // ---------------------------------------------------------------------------
-// FenceSnapshot & PagePreview responder (port of `FenceSnapshot.tsx`)
+// FenceSnapshot & PagePreview responder (delegates to `crate::snapshot`)
 // ---------------------------------------------------------------------------
-
-fn active_snapshots() -> &'static Mutex<HashSet<String>> {
-    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    SET.get_or_init(|| Mutex::new(HashSet::new()))
-}
 
 /// Lifecycle hook for `Event::ArtifactFenceSnapshotRequested`,
 /// `Event::ArtifactFenceSnapshotResolved`, `Event::ArtifactPagePreviewRequested`, and
 /// `Event::ArtifactPagePreviewResolved`.
 ///
-/// Must be called from `session::on_event` so engine snapshot & HTML preview probes
-/// are answered immediately and agent inspection never hangs.
-pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
-    match ev {
-        Event::ArtifactFenceSnapshotRequested(req) => {
-            if let Ok(mut set) = active_snapshots().lock() {
-                if !set.insert(req.id.clone()) {
-                    return;
-                }
-            }
-            let session = req.session.clone();
-            let id = req.id.clone();
-
-            s.rpc.fire::<methods::AnswerFenceSnapshot>((
-                id.clone(),
-                types::FenceSnapshotAnswer::Started {
-                    client: types::Client::Desktop,
-                },
-                session.clone(),
-            ));
-
-            let dark = matches!(req.appearance, types::ArtifactAppearance::Dark);
-            let answer = match req.lang {
-                types::FenceLang::Mermaid => {
-                    let palette = if dark {
-                        crate::theme::dark()
-                    } else {
-                        crate::theme::light()
-                    };
-                    let kit = theme_kit::kit_for(palette, dark);
-                    let md_style = rune_kit::MarkdownStyle::from_kit(&kit);
-                    match rune_kit::mermaid::try_svg_bare(&req.source, &md_style) {
-                        Ok(svg) => {
-                            let target_px = (req.width.max(320) * req.scale.clamp(1, 3)).min(2400);
-                            match rasterize_svg_to_png_dims(&svg, target_px) {
-                                Some((w, h, png_bytes)) => types::FenceSnapshotAnswer::Done {
-                                    client: types::Client::Desktop,
-                                    width: w,
-                                    height: h,
-                                    png: b64_encode(&png_bytes),
-                                    svg: Some(svg),
-                                },
-                                None => types::FenceSnapshotAnswer::Failed {
-                                    client: types::Client::Desktop,
-                                    reason: "SVG rasterization failed".into(),
-                                },
-                            }
-                        }
-                        Err(err) => types::FenceSnapshotAnswer::Failed {
-                            client: types::Client::Desktop,
-                            reason: format!("Mermaid render error: {err}"),
-                        },
-                    }
-                }
-                types::FenceLang::Html
-                | types::FenceLang::JsonRender
-                | types::FenceLang::Openui
-                | types::FenceLang::Model3d => types::FenceSnapshotAnswer::Failed {
-                    client: types::Client::Desktop,
-                    reason: format!(
-                        "Native Rune client does not rasterize {:?} fences offscreen",
-                        req.lang
-                    ),
-                },
-            };
-
-            s.rpc.fire::<methods::AnswerFenceSnapshot>((id.clone(), answer, session));
-            if let Ok(mut set) = active_snapshots().lock() {
-                set.remove(&id);
-            }
-        }
-        Event::ArtifactFenceSnapshotResolved(res) => {
-            if let Ok(mut set) = active_snapshots().lock() {
-                set.remove(&res.id);
-            }
-        }
-        Event::ArtifactPagePreviewRequested(req) => {
-            let id = req.id.clone();
-            let sid = Some(req.session.clone());
-            s.rpc.fire::<methods::AnswerPagePreview>((
-                id.clone(),
-                types::PagePreviewAnswer::Started {
-                    client: types::Client::Desktop,
-                },
-                sid.clone(),
-            ));
-
-            let lines = req.html.lines().count() as u32;
-            let est_height = (160 + lines.saturating_mul(14)).clamp(80, 2000);
-            s.rpc.fire::<methods::AnswerPagePreview>((
-                id,
-                types::PagePreviewAnswer::Done {
-                    client: types::Client::Desktop,
-                    console: Vec::new(),
-                    content_height: est_height,
-                    loaded: true,
-                },
-                sid,
-            ));
-        }
-        Event::ArtifactPagePreviewResolved(_) => {}
-        _ => {}
-    }
+/// Delegates to [`crate::snapshot::on_event`] (id-deduplicated, safe even if `app::on_event`
+/// also forwards events directly).
+pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
+    crate::snapshot::on_event(s, ev, tx);
 }
 
 // ---------------------------------------------------------------------------
@@ -857,7 +946,7 @@ pub fn svg_preview_el(t: &Tok, key: &str, svg: &str, max_side: u32) -> El {
     }
 }
 
-/// Trigger a native Save File dialog and write `bytes` to the chosen path.
+/// Trigger a native Save File dialog and write `bytes` to the chosen path on a background thread.
 pub fn save_bytes_dialog(
     tx: &mut Tx,
     default_name: &str,
@@ -873,7 +962,9 @@ pub fn save_bytes_dialog(
     }
     tx.save_file::<State>(opts, move |_s, res, _tx| {
         if let Ok(Some(path)) = res {
-            let _ = std::fs::write(path, &bytes);
+            thread::spawn(move || {
+                let _ = std::fs::write(path, &bytes);
+            });
         }
     });
 }
