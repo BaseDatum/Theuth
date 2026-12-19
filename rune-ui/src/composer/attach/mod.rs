@@ -1065,13 +1065,16 @@ pub fn load_browse_sources(s: &mut State) {
                 s.attach.picker.meetings = meetings
                     .into_iter()
                     .map(|m| {
-                        let title = if !m.title.is_empty() {
-                            m.title
-                        } else if !m.process_name.is_empty() {
-                            m.process_name
-                        } else {
-                            format!("Meeting · {}", m.started_at)
-                        };
+                        let title = m
+                            .title
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| {
+                                if !m.process_name.is_empty() {
+                                    m.process_name
+                                } else {
+                                    format!("Meeting · {}", m.started_at)
+                                }
+                            });
                         let mut parts = vec![m.started_at];
                         if let Some(dur) = m.duration_ms {
                             let mins = ((dur as f64 / 60_000.0).round() as u64).max(1);

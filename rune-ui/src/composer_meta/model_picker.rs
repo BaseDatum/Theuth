@@ -318,7 +318,7 @@ pub fn quiet_model_trigger(
     let height = if small { 32.0 } else { 36.0 };
 
     let mut trigger = row()
-        .key(key)
+        .key(key.into())
         .role("button")
         .focusable(!disabled)
         .disabled(disabled)
@@ -1255,7 +1255,7 @@ pub fn lead_row_button(
         0.0,
     ];
     let mut r = row()
-        .key(key)
+        .key(key.into())
         .role("button")
         .focusable(!disabled)
         .disabled(disabled)

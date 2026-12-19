@@ -36,8 +36,8 @@ use crate::wire::methods::{
     ProjectsList, SessionsSync, SetProjectStyle, TitleModel, WorkspaceFocus, WorkspacesList,
 };
 use crate::wire::types::{
-    EndlessConfig, EntryInfo, MemoryDefaults, MemoryMode, MeshStatus, ModelInfo, PathCompletion,
-    PeerSync, ProfileMeasureResult, ProfileSummary, Project, ProjectStyle,
+    AgentEndlessConfig, EntryInfo, MemoryDefaults, MemoryMode, MeshStatus, ModelInfo,
+    PathCompletion, PeerSync, ProfileMeasureResult, ProfileSummary, Project, ProjectStyle,
 };
 
 // Cross-lane entry points (exact names per CONTRACT.md) and public helpers.
@@ -186,7 +186,7 @@ pub struct PickersState {
     pub acp_entries: Vec<EntryInfo>,
     pub memory_defaults: Option<MemoryDefaults>,
     pub memory_defaults_legacy: bool,
-    pub endless_settings: Option<EndlessConfig>,
+    pub endless_settings: Option<AgentEndlessConfig>,
     pub title_model: Option<ModelInfo>,
     pub now_ms: u64,
     pub capabilities: PickerCapabilities,
@@ -334,18 +334,14 @@ impl PickersState {
         }
     }
 
-    /// Resolved server memory default for the current project/loose context.
+    /// Resolved server memory default for new chats (`NewChatPane.tsx` line 1206).
     pub fn default_mode(&self) -> MemoryMode {
         let defaults = self
             .memory_defaults
             .clone()
             .or_else(|| self.endless_settings.as_ref().map(defaults_from_endless))
             .unwrap_or_else(default_memory_defaults);
-        if self.effective_project().is_some() {
-            defaults.group
-        } else {
-            defaults.loose
-        }
+        defaults.chat
     }
 
     /// Effective memory mode shown in `ModePicker` and `ModeInfo`.
@@ -414,17 +410,15 @@ impl PickersState {
     /// Resolved project label following `NewChatPane.tsx`'s precedence:
     /// explicit override -> preset -> active space default -> remembered project (filtered by archived).
     pub fn effective_project(&self) -> Option<String> {
+        if let Some(explicit) = &self.project_override {
+            return explicit.clone();
+        }
         let archived = archived_project_names(&self.projects);
-        let space_default = active_space_default_project(&self.lenses, &self.active_lens_id);
-        let remembered = self
-            .last_project_by_lens
-            .get(&self.active_lens_id)
-            .and_then(|v| v.as_deref());
-        resolve_default_project(
-            self.project_override.as_ref().map(|o| o.as_deref()),
+        active_space_default_project(
+            &self.lenses,
+            &self.active_lens_id,
+            &self.last_project_by_lens,
             self.preset_project.as_deref(),
-            space_default,
-            remembered,
             &archived,
         )
     }
@@ -436,11 +430,7 @@ impl PickersState {
         }
         let by_peer = peer_sync_by_id(&self.peer_sync);
         let rows = machine_rows(self.mesh.as_ref(), self.now_ms, &by_peer);
-        let chosen = rows
-            .iter()
-            .find(|r| r.id == self.engine)
-            .or_else(|| rows.first());
-        syncing_target_note(chosen, &by_peer)
+        syncing_target_note(&rows, self.engine.as_deref(), false)
     }
 
     /// Build the cross-lane `NewChatSelection` consumed by `crate::composer` on send.
@@ -556,11 +546,26 @@ pub fn start(s: &mut State) {
 pub fn on_event(s: &mut State, ev: &crate::wire::Event, _tx: &mut Tx) {
     s.pickers.now_ms = now_epoch_ms();
 
+    let topic = ev.topic().unwrap_or("");
+    if topic == "agent.projects" {
+        refresh_projects(s);
+        refresh_project_styles(s);
+        return;
+    }
+    if topic == "agent.workspaces" {
+        refresh_workspaces(s);
+        return;
+    }
+    if topic == "mesh.events" || topic == "nodes.events" || topic == "sessionsync.follow-state" {
+        refresh_mesh(s);
+        refresh_peer_sync(s);
+        return;
+    }
+
     let Ok(val) = serde_json::to_value(ev) else {
         return;
     };
 
-    let topic = val.get("topic").and_then(|v| v.as_str()).unwrap_or("");
     let ev_type = val
         .get("type")
         .and_then(|v| v.as_str())
@@ -577,12 +582,6 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, _tx: &mut Tx) {
 
     if ev_type.eq_ignore_ascii_case("lagged") {
         start(s);
-        return;
-    }
-
-    if topic == "mesh.events" || topic == "sessions.sync" {
-        refresh_mesh(s);
-        refresh_peer_sync(s);
         return;
     }
 
@@ -836,7 +835,10 @@ pub fn set_profiles(s: &mut State, next: Option<Vec<String>>) {
         return;
     }
 
-    let stacked_profile = build_stacked_measure_profile(&selected_summaries);
+    let Some(stacked_profile) = build_stacked_measure_profile(&selected_summaries) else {
+        s.pickers.stacked_measure.clear();
+        return;
+    };
     s.pickers.profile_measure_seq = s.pickers.profile_measure_seq.wrapping_add(1);
     let seq = s.pickers.profile_measure_seq;
     s.pickers.stacked_measure.key = key.clone();
@@ -988,7 +990,7 @@ fn refresh_mesh(s: &mut State) {
                 let rows = machine_rows(Some(&status), s.pickers.now_ms, &by_peer);
                 // If the chosen remote machine vanished from the mesh, reset back to local
                 // (mirrors `NewChatPane.tsx` vanished-target effect).
-                if vanished_target(s.pickers.engine.as_deref(), &rows, true) {
+                if vanished_target(&rows, true, s.pickers.engine.as_deref()) {
                     s.pickers.engine = None;
                     s.pickers.cwd = None;
                     s.pickers.harness = None;

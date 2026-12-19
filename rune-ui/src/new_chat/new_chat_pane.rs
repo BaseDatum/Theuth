@@ -6,13 +6,12 @@ use rune::{Align, Color, Cursor, Cx, El, LoopSpec, TextStyle, Tx, col, el, row, 
 use crate::app::State;
 use crate::composer::{ComposerMode, composer};
 use crate::icons;
-use crate::new_chat::copy_memory_mode;
 use crate::new_chat::eclipse_mark::eclipse_mark;
 use crate::new_chat::header::{header, is_compact, show_nav};
 use crate::new_chat::header_menu::header_menu_popover;
 use crate::new_chat::link_banner::link_banner;
 use crate::new_chat::pickers::{
-    machine_picker, mode_info, mode_picker, new_chat_profile_menu, project_picker,
+    harness_picker, machine_picker, mode_info, mode_picker, new_chat_profile_menu, project_picker,
 };
 use crate::new_chat::session_menu::session_menu_popover;
 use crate::new_chat::unavailable::unavailable;
@@ -111,7 +110,17 @@ fn private_toggle(s: &State, cx: &Cx<State>, priv_on: bool) -> El {
             .hover_fill(hover_bg)
             .press_fill(t.accent)
             .on_press(|s: &mut State, _tx: &mut Tx| {
-                s.new_chat.private_session = !s.new_chat.private_session;
+                let next = !s.pickers.effective_private();
+                s.pickers.set_private(next);
+                s.new_chat.private_session = next;
+                if next {
+                    s.meta.draft_advisor = None;
+                }
+                s.meta.sync_draft_target(
+                    s.pickers.normalized_harness(),
+                    s.pickers.engine.clone(),
+                    s.pickers.effective_private(),
+                );
             });
     }
 
@@ -122,7 +131,7 @@ fn private_toggle(s: &State, cx: &Cx<State>, priv_on: bool) -> El {
 /// Mirrors lines 1453-1474 of `NewChatPane.tsx`.
 fn private_notice_card(s: &State, cx: &Cx<State>) -> El {
     let t = tok(cx);
-    let acked = s.new_chat.private_acknowledged;
+    let acked = s.pickers.private_acknowledged || s.new_chat.private_acknowledged;
 
     let mut list = col().w_full().mt(4.0).gap(2.0).pl(8.0);
     for (idx, item) in PRIVATE_NOTICE_BULLETS.iter().enumerate() {
@@ -192,6 +201,7 @@ fn private_notice_card(s: &State, cx: &Cx<State>) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut State, _tx: &mut Tx| {
+                s.pickers.private_acknowledged = true;
                 s.new_chat.private_acknowledged = true;
             });
     }
@@ -278,6 +288,7 @@ fn create_options(
 
     opts_row = opts_row
         .child(project_picker(s, cx))
+        .child(harness_picker(s, cx))
         .child(machine_picker(s, cx));
 
     if allow_profiles {
@@ -329,21 +340,8 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
         .filter(|h| !h.is_empty());
     let native = harness.is_none();
 
-    let priv_on = native && s.new_chat.private_session;
-    let default_mode = s.new_chat.default_memory_mode();
-    let raw_mode = if native {
-        sel.mode
-            .as_ref()
-            .map(copy_memory_mode)
-            .unwrap_or(default_mode)
-    } else {
-        MemoryMode::Epochs
-    };
-    let mode = if priv_on && matches!(raw_mode, MemoryMode::Log) {
-        MemoryMode::Epochs
-    } else {
-        raw_mode
-    };
+    let priv_on = sel.private;
+    let mode = sel.effective_mode;
 
     let is_unavailable = (priv_on && !s.new_chat.private_supported)
         || (matches!(mode, MemoryMode::Endless) && !s.new_chat.endless_supported)

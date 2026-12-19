@@ -887,7 +887,7 @@ pub fn attach_picker(s: &State, cx: &mut Cx<State>) -> El {
     let wide = win_w >= 960.0;
     let show_preview = wide && p.preview_open && !quiet;
 
-    let desired_w = if show_preview { 840.0 } else { 560.0 };
+    let desired_w: f32 = if show_preview { 840.0 } else { 560.0 };
     let pop_w = desired_w.min((win_w - 32.0).max(280.0));
     let pop_h = 440.0_f32.min((win_h - 96.0).max(240.0));
 

@@ -34,11 +34,11 @@ pub fn browse_dialog(s: &State, cx: &mut Cx<State>, machine: &MachineRow) -> El 
     );
 
     // `<Input value={path} className="font-mono" aria-label={`Folder on ${machine.name}`} autoFocus />`
-    let path_input = ui::input(
+    let path_input = ui::input_with(
         cx,
         "new-chat/browse-dialog/path",
         &s.pickers.browse_path,
-        "~/",
+        ui::InputProps::default().placeholder("~/"),
     )
     .label(title)
     .font(TextStyle::new(14.0, 400.0).mono().lh(20.0))

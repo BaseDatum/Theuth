@@ -19,7 +19,7 @@ use crate::new_chat::pickers::icon_picker_menu::{
     IconPickerMenuProps, icon_picker_menu, picker_separator, row_sep,
 };
 use crate::theme::{self, Tok};
-use crate::wire::types::{GroupState, Profile, ProfileSummary};
+use crate::wire::types::{AgentProfileInput, GroupState, ProfileSummary};
 
 pub const PROFILE_MENU_KEY: &str = "new-chat/profile-picker";
 
@@ -95,7 +95,7 @@ fn bare_mcp_server(entry: &str) -> &str {
 
 /// Build the merged `Profile` payload sent to `profile_measure` when 2+ profiles are stacked
 /// (`buildStackMeasurePlan(...).profilesOnly` in `components/profiles/stack.ts`).
-pub fn build_stacked_measure_profile(selected: &[&ProfileSummary]) -> Option<Profile> {
+pub fn build_stacked_measure_profile(selected: &[&ProfileSummary]) -> Option<AgentProfileInput> {
     if selected.len() < 2 {
         return None;
     }
@@ -171,13 +171,13 @@ pub fn build_stacked_measure_profile(selected: &[&ProfileSummary]) -> Option<Pro
         return None;
     }
 
-    Some(Profile {
-        name: "profiles".to_string(),
+    Some(AgentProfileInput {
+        name: Some("profiles".to_string()),
         description: None,
-        groups,
-        skills,
-        mcp,
-        tools,
+        groups: Some(groups),
+        skills: Some(skills),
+        mcp: Some(mcp),
+        tools: Some(tools),
     })
 }
 

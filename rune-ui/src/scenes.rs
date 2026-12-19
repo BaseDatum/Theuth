@@ -181,9 +181,9 @@ fn scene_new_chat_typing(s: &mut State) {
     let draft = "Compare the Tauri composer layout against the Rune port:\n\
                  - Check header traffic-light clearance and top drag strip\n\
                  - Verify multi-line textarea growth, pill spacing, and footer controls";
-    s.composer.input.replace_text(draft);
-    s.composer.input.set_caret(draft.len());
-    rune::scene_focus("composer/input", false);
+    s.composer.editor.replace_text(draft);
+    s.composer.editor.set_caret(draft.len());
+    rune::scene_focus("composer/editor", false);
 }
 
 /// Offline / disconnected new-chat scene (`conn = ConnState::Closed`).

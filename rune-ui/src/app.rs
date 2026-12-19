@@ -127,8 +127,10 @@ fn setup(_s: &mut State, _waker: Waker) {}
 
 /// `AppSpec::poll` callback. Returns `true` only when visible state changed so idle windows draw
 /// nothing; RPC responses and stream events wake the UI through `AppHandle::update`.
-fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
-    crate::composer_meta::poll(s, crate::composer_meta::money::now_ms())
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms());
+    let composer_changed = crate::composer::poll(s, now, tx);
+    meta_changed || composer_changed
 }
 
 /// Root view: window background + native vibrancy underlay, top drag strip with traffic-light

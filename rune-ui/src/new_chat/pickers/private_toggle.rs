@@ -87,7 +87,7 @@ pub fn private_toggle(s: &State, cx: &mut Cx<State>) -> El {
             });
     }
 
-    ui::tooltip(cx, "new-chat/private-toggle/tip", trigger, "Private")
+    ui::tooltip(trigger, "Private")
 }
 
 /// Inline waiting banner when the draft's target machine is bootstrapping mesh history

@@ -798,7 +798,7 @@ fn pasted_text_dialog(n: u64, edit: &TextEdit, t: &crate::theme::Tok) -> El {
                         .on_press(move |s: &mut State, _tx: &mut Tx| {
                             if let Some((k, ed)) = s.attach.text_editor.take() {
                                 if !ed.text.trim().is_empty() {
-                                    s.attach.update_held_text(k, ed.text);
+                                    s.attach.update_held_text(k, ed.text.clone());
                                 }
                             }
                         })

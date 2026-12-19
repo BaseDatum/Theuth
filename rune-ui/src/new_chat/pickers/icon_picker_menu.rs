@@ -190,14 +190,14 @@ pub fn icon_picker_menu(s: &State, cx: &mut Cx<State>, props: IconPickerMenuProp
 
     // Tooltip shown only when the menu is closed (`open={!menu && tip}`).
     let trigger_with_tip = if !open {
-        ui::tooltip(cx, format!("{menu_key}/tip"), btn, props.tooltip)
+        ui::tooltip(btn, props.tooltip)
     } else {
         btn
     };
 
     // Dropdown content: optional header, scrollable items (`max-h-[22rem]` = 352px), optional footer.
     let mut scroll_body = col()
-        .key(format!("{menu_key}/scroll"))
+        .key(format!("{menu_key}/inner-scroll"))
         .w_full()
         .max_h(352.0)
         .min_h(0.0)
@@ -206,11 +206,11 @@ pub fn icon_picker_menu(s: &State, cx: &mut Cx<State>, props: IconPickerMenuProp
         scroll_body = scroll_body.child(item);
     }
 
+    let extra_pad = (props.content_padding - 4.0).max(0.0);
     let mut content = col()
-        .key(format!("{menu_key}/content"))
-        .w(props.content_width)
-        .max_w(384.0)
-        .padding(props.content_padding);
+        .key(format!("{menu_key}/inner"))
+        .w_full()
+        .padding(extra_pad);
     if let Some(header) = props.header {
         content = content.child(header);
     }
@@ -219,5 +219,14 @@ pub fn icon_picker_menu(s: &State, cx: &mut Cx<State>, props: IconPickerMenuProp
         content = content.child(footer);
     }
 
-    ui::dropdown_menu(cx, menu_key, open, trigger_with_tip, content)
+    ui::dropdown_menu_with(
+        cx,
+        menu_key,
+        open,
+        trigger_with_tip,
+        vec![ui::DropdownEntry::Custom(content)],
+        ui::DropdownMenuProps::default()
+            .wire_trigger_toggle(false)
+            .width(props.content_width),
+    )
 }

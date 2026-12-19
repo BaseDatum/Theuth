@@ -39,11 +39,11 @@ pub fn project_create_dialog(s: &State, cx: &mut Cx<State>) -> El {
     );
 
     // `<Input autoFocus placeholder="Project name" maxLength={128} aria-label="Project name" ... />`
-    let name_input = ui::input(
+    let name_input = ui::input_with(
         cx,
         "new-chat/new-project/name",
         &s.pickers.create_project_name,
-        "Project name",
+        ui::InputProps::default().placeholder("Project name"),
     )
     .label("Project name")
     .max_len(128)

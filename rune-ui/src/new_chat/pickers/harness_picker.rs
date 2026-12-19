@@ -85,6 +85,12 @@ pub fn pick_harness(s: &mut State, harness: Option<String>) {
     } else {
         s.pickers.harness = None;
     }
+    s.meta.draft_pick = Default::default();
+    s.meta.sync_draft_target(
+        s.pickers.normalized_harness(),
+        s.pickers.engine.clone(),
+        s.pickers.effective_private(),
+    );
 }
 
 /// Compact borderless Harness picker for the new-chat control row (`HarnessBar`).

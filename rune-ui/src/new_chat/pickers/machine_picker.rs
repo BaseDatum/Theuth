@@ -179,13 +179,20 @@ pub fn vanished_target(rows: &[MachineRow], loaded: bool, engine: Option<&str>) 
 /// Changing machine clears harness, profiles, and folder (`cwd`), and refreshes ACP harnesses
 /// for the newly selected engine.
 pub fn pick_machine(s: &mut State, engine: Option<String>) {
-    if s.pickers.engine != engine {
+    let changed = s.pickers.engine != engine;
+    if changed {
         s.pickers.harness = None;
         s.pickers.profiles.clear();
         s.pickers.stacked_measure.clear();
+        s.meta.draft_pick = Default::default();
     }
     s.pickers.engine = engine.clone();
     s.pickers.cwd = None;
+    s.meta
+        .sync_draft_target(s.pickers.normalized_harness(), engine.clone(), s.pickers.effective_private());
+    if changed {
+        crate::composer_meta::fetch_for_engine(s, engine.clone());
+    }
     crate::new_chat::pickers::refresh_acp_for_engine(s, engine);
 }
 
@@ -319,8 +326,7 @@ pub fn machine_picker(s: &State, cx: &mut Cx<State>) -> El {
         );
 
         if r.syncing {
-            item = item.help(BOOTSTRAPPING_HINT);
-            item = ui::tooltip(cx, format!("{item_key}/tip"), item, BOOTSTRAPPING_HINT);
+            item = ui::tooltip(item, BOOTSTRAPPING_HINT);
         }
 
         node_items.push(item);

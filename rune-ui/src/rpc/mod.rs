@@ -1,6 +1,8 @@
 //! JSON-RPC 2.0 client, loopback WebSocket transport, OpenRPC capability discovery,
 //! and topic routing for the theuth Rune port.
 
+#![allow(dead_code, unused_imports)]
+
 pub mod capabilities;
 pub mod client;
 pub mod discovery;

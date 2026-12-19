@@ -178,7 +178,7 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
     };
     let active_suffix = s.composer.drafts.suffixes.get(&draft_key);
 
-    let ph = phase(running, steers_len, filled);
+    let ph = phase(running, steers_len);
     let stopping = matches!(ph, ComposerPhase::Running | ComposerPhase::Queued);
     let blocked = s.composer.busy || uploading || read_only;
 
@@ -191,12 +191,12 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
 
     // Compute hand-off animation flag (`handsOff` from `Composer.tsx`).
     let next_tail = Tail {
-        button: if stopping {
+        session: session.clone(),
+        button: Some(if stopping {
             TailButton::Stop
         } else {
             TailButton::Send
-        },
-        filled,
+        }),
     };
     let reduced = cx.system_reduced_motion();
     let arrive = s
@@ -605,7 +605,14 @@ fn handle_editor_key_preview(
                         StopVerb::Root => CancelScope::Root,
                         StopVerb::Tree => CancelScope::Tree,
                     };
-                    cancel_session(s, sid.to_string(), scope, false, tx);
+                    cancel_session(
+                        s,
+                        sid.to_string(),
+                        scope,
+                        crate::wire::types::CancelReason::Stop,
+                        false,
+                        tx,
+                    );
                 }
                 return true;
             }

@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::wire::types::{EndlessConfig, MemoryDefaults, MemoryMode, PeerSync, Project, Workspace};
+use crate::wire::types::{
+    AgentEndlessConfig, MemoryDefaults, MemoryMode, PeerSync, Project, Workspace,
+};
 
 /// Stable id of the built-in Main space (everything: all active projects + Unfiled).
 pub const MAIN_ID: &str = "main";
@@ -226,7 +228,7 @@ pub fn default_memory_defaults() -> MemoryDefaults {
 }
 
 /// Map legacy `agent.endless.default_*` booleans into 3-way `MemoryDefaults` (`defaultsFromEndless`).
-pub fn defaults_from_endless(cfg: &EndlessConfig) -> MemoryDefaults {
+pub fn defaults_from_endless(cfg: &AgentEndlessConfig) -> MemoryDefaults {
     MemoryDefaults {
         chat: if cfg.default_chat {
             MemoryMode::Endless

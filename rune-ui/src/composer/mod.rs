@@ -331,7 +331,14 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     StopVerb::Root => CancelScope::Root,
                     StopVerb::Tree => CancelScope::Tree,
                 };
-                send::cancel_session(s, sid, scope, false, tx);
+                send::cancel_session(
+                    s,
+                    sid,
+                    scope,
+                    crate::wire::types::CancelReason::Stop,
+                    false,
+                    tx,
+                );
             }
         } else if s.composer.stop_gesture.is_held() {
             tx.wake_after(Duration::from_millis(50));

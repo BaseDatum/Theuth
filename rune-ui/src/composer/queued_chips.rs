@@ -277,7 +277,7 @@ fn queued_chip_row(
 
 fn held_action_button(cx: &mut Cx<State>, key: impl Into<String>, label: &'static str, disabled: bool) -> El {
     let t = tok(cx);
-    el().key(key)
+    el().key(key.into())
         .role("button")
         .label(label)
         .focusable(!disabled)

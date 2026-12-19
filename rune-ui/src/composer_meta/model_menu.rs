@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Align, Color, Cursor, Cx, El, Side, TextStyle, Tx, col, row, text};
+use rune::{Align, Color, Cx, El, Side, TextStyle, Tx, col, row, text};
 
 use crate::app::{Route, State};
 use crate::icons;

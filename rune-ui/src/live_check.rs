@@ -1,25 +1,24 @@
-//! Headless end-to-end live RPC check (`--live-check`).
+//! Headless read-only live RPC check (`--live-check`).
 //!
 //! Connects to the local theuth daemon (`~/.theuth/engine.json` + `~/.theuth/token`,
-//! `ws://<listen>/?token=<token>&client=rune`) without opening a Rune window and verifies:
-//! 1. `list_sessions []` -> prints session count
-//! 2. `new_session []` -> creates a scratch session
-//! 3. `set_event_focus [[session]]` then `subscribe_events [session, true]`
-//! 4. `steer [session, "Reply with exactly: ok. Do not call any tool.", null, [], null]`
-//! 5. Reads notifications until `TurnFinished`, counting text/reasoning deltas and tool calls
-//! 6. `load_session [session, null, null, null]` -> requires stored history rows
+//! `ws://<listen>/?token=<token>&client=rune`) without opening a Rune window and verifies
+//! typed read-only RPC calls and event subscription without mutating engine state:
+//! 1. `info []` -> default model, effort, favorites
+//! 2. `list_models [null]` -> model catalog
+//! 3. `projects_list []` -> projects
+//! 4. `list_sessions []` -> existing sessions
+//! 5. `mesh_status []` -> self + paired mesh machines
+//! 6. `list_acp [false]` -> configured ACP harnesses
+//! 7. `profiles_list []` -> tool profiles
+//! 8. `memory_defaults_get []` -> default context memory modes
+//! 9. `subscribe_events [null, null]` -> event stream subscription
 
-use std::time::{Duration, Instant};
-
-use serde_json::Value;
+use std::time::Duration;
 
 use crate::rpc::BlockingRpc;
 use crate::wire::methods;
 
-const PROMPT: &str = "Reply with exactly: ok. Do not call any tool.";
-const TURN_TIMEOUT: Duration = Duration::from_secs(90);
-
-/// Run the headless live check against the local theuth daemon.
+/// Run the headless read-only live check against the local theuth daemon.
 /// Returns `0` on success, non-zero on any failure.
 pub fn run() -> i32 {
     match run_inner() {
@@ -32,139 +31,123 @@ pub fn run() -> i32 {
 }
 
 fn run_inner() -> Result<(), String> {
-    let mut rpc = BlockingRpc::connect_local(Some("rune".to_owned()))
+    let mut rpc = BlockingRpc::connect_local(Some("rune-live-check".to_owned()))
         .map_err(|e| format!("connect failed: {e}"))?;
 
-    // 1) list_sessions []
+    // 1) info []
+    let info = rpc
+        .call::<methods::Info>(())
+        .map_err(|e| format!("info failed: {e}"))?;
+    println!(
+        "[live-check] 1) info: default_model={}, default_effort={:?}, favorites={}",
+        info.default_model,
+        info.default_effort,
+        info.favorite_models.len()
+    );
+
+    // 2) list_models [null]
+    let models = rpc
+        .call::<methods::ListModels>((None,))
+        .map_err(|e| format!("list_models failed: {e}"))?;
+    let sample_models: Vec<&str> = models.iter().take(3).map(|m| m.id.as_str()).collect();
+    println!(
+        "[live-check] 2) list_models: {} models (sample={sample_models:?})",
+        models.len()
+    );
+    if models.is_empty() {
+        return Err("list_models returned 0 models".into());
+    }
+
+    // 3) projects_list []
+    let projects = rpc
+        .call::<methods::ProjectsList>(())
+        .map_err(|e| format!("projects_list failed: {e}"))?;
+    let sample_projects: Vec<&str> = projects.iter().take(5).map(|p| p.name.as_str()).collect();
+    println!(
+        "[live-check] 3) projects_list: {} projects (sample={sample_projects:?})",
+        projects.len()
+    );
+
+    // 4) list_sessions []
     let sessions = rpc
         .call::<methods::ListSessions>(())
         .map_err(|e| format!("list_sessions failed: {e}"))?;
-    let session_count = sessions.len();
-    println!("[live-check] 1) list_sessions: {session_count} sessions");
+    println!("[live-check] 4) list_sessions: {} sessions", sessions.len());
 
-    // 2) new_session []
-    let session = rpc
-        .call::<methods::NewSession>(())
-        .map_err(|e| format!("new_session failed: {e}"))?;
-    let session_str = serde_json::to_value(&session)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .ok_or_else(|| "new_session did not serialize as a session id string".to_owned())?;
-    println!("[live-check] 2) new_session: {session_str}");
+    // 5) mesh_status []
+    let mesh = rpc
+        .call::<methods::MeshStatus>(())
+        .map_err(|e| format!("mesh_status failed: {e}"))?;
+    let peer_names: Vec<&str> = mesh
+        .peers
+        .iter()
+        .filter(|p| p.id != mesh.self_id)
+        .map(|p| p.name.as_str())
+        .collect();
+    println!(
+        "[live-check] 5) mesh_status: self={:?}, peers={} ({peer_names:?})",
+        mesh.self_name,
+        peer_names.len()
+    );
 
-    // 3) set_event_focus [[session]] then subscribe_events [session, true]
-    rpc.call::<methods::SetEventFocus>((vec![session.clone()],))
-        .map_err(|e| format!("set_event_focus failed: {e}"))?;
+    // 6) list_acp [false]
+    let harnesses = rpc
+        .call::<methods::ListAcp>((false,))
+        .map_err(|e| format!("list_acp failed: {e}"))?;
+    let harness_names: Vec<&str> = harnesses.iter().map(|h| h.name.as_str()).collect();
+    println!(
+        "[live-check] 6) list_acp: {} harnesses ({harness_names:?})",
+        harnesses.len()
+    );
+
+    // 7) profiles_list []
+    let profiles = rpc
+        .call::<methods::ProfilesList>(())
+        .map_err(|e| format!("profiles_list failed: {e}"))?;
+    let profile_names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+    println!(
+        "[live-check] 7) profiles_list: {} profiles ({profile_names:?})",
+        profiles.len()
+    );
+
+    // 8) memory_defaults_get []
+    let mem_defaults = rpc
+        .call::<methods::MemoryDefaultsGet>(())
+        .map_err(|e| format!("memory_defaults_get failed: {e}"))?;
+    println!(
+        "[live-check] 8) memory_defaults_get: chat={:?}, desk={:?}, meeting={:?}",
+        mem_defaults.chat, mem_defaults.desk, mem_defaults.meeting
+    );
+
+    // 9) subscribe_events [null, null] (read-only subscription check)
     let sub_id = rpc
-        .subscribe::<methods::SubscribeEvents>((Some(session.clone()), Some(true)))
+        .subscribe::<methods::SubscribeEvents>((None, None))
         .map_err(|e| format!("subscribe_events failed: {e}"))?;
-    println!("[live-check] 3) set_event_focus + subscribe_events: sub_id={sub_id}");
-
-    // 4) steer [session, PROMPT, null, [], null]
-    let _input_id = rpc
-        .call::<methods::Steer>((session.clone(), PROMPT.to_owned(), None, Vec::new(), None))
-        .map_err(|e| format!("steer failed: {e}"))?;
-    println!("[live-check] 4) steer accepted");
-
-    // 5) read notifications until TurnFinished
-    let deadline = Instant::now() + TURN_TIMEOUT;
-    let mut text_deltas: usize = 0;
-    let mut reasoning_deltas: usize = 0;
-    let mut tool_calls: usize = 0;
-    let mut typed_events: usize = 0;
-    let mut reply_text = String::new();
-    let mut stop_reason = String::new();
-    let mut last_error: Option<String> = None;
-    let mut finished = false;
-
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let notif = rpc
-            .next_notification(remaining.min(Duration::from_secs(2)))
-            .map_err(|e| format!("reading notifications failed: {e}"))?;
-        let Some((method, notif_sub_id, payload)) = notif else {
-            continue;
-        };
-        if method != "subscribe_events" || notif_sub_id != sub_id {
-            continue;
-        }
-        if serde_json::from_value::<crate::wire::Event>(payload.clone()).is_ok() {
+    let mut initial_events = 0usize;
+    let mut typed_events = 0usize;
+    if let Ok(Some((method, notif_sub_id, payload))) =
+        rpc.next_notification(Duration::from_millis(250))
+        && method == "subscribe_events"
+        && notif_sub_id == sub_id
+    {
+        initial_events += 1;
+        if serde_json::from_value::<crate::wire::Event>(payload).is_ok() {
             typed_events += 1;
         }
-
-        let event_session = payload.get("session").and_then(Value::as_str);
-        if let Some(es) = event_session
-            && es != session_str
-        {
-            continue;
-        }
-
-        match payload.get("type").and_then(Value::as_str) {
-            Some("TextDelta") => {
-                text_deltas += 1;
-                if let Some(chunk) = payload.get("text").and_then(Value::as_str) {
-                    reply_text.push_str(chunk);
-                }
-            }
-            Some("ReasoningDelta") => {
-                reasoning_deltas += 1;
-            }
-            Some("ToolCallStarted") => {
-                tool_calls += 1;
-            }
-            Some("Error") => {
-                if let Some(msg) = payload.get("message").and_then(Value::as_str) {
-                    last_error = Some(msg.to_owned());
-                }
-            }
-            Some("TurnFinished") => {
-                stop_reason = payload
-                    .get("stop_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned();
-                finished = true;
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    if !finished {
-        rpc.close();
-        return Err(format!(
-            "timed out after {}s waiting for TurnFinished (text_deltas={text_deltas}, reasoning_deltas={reasoning_deltas}, tool_calls={tool_calls}, last_error={last_error:?})",
-            TURN_TIMEOUT.as_secs()
-        ));
     }
     println!(
-        "[live-check] 5) TurnFinished: stop_reason={stop_reason}, text_deltas={text_deltas}, reasoning_deltas={reasoning_deltas}, tool_calls={tool_calls}, typed_events={typed_events}, reply={:?}",
-        reply_text.trim()
+        "[live-check] 9) subscribe_events: sub_id={sub_id}, initial_events={initial_events}, typed_events={typed_events}"
     );
 
-    // 6) load_session [session, null, null, null]
-    let loaded = rpc
-        .call::<methods::LoadSession>((session.clone(), None, None, None))
-        .map_err(|e| format!("load_session failed: {e}"))?;
-    let stored_rows = loaded.history.len();
     rpc.close();
-
-    if stored_rows == 0 {
-        return Err("load_session returned 0 stored history rows".into());
-    }
-    if let Some(err_msg) = last_error
-        && stop_reason == "error"
-    {
-        return Err(format!("turn ended with error: {err_msg}"));
-    }
-
     println!(
-        "[live-check] 6) load_session: {stored_rows} stored rows (model={})",
-        loaded.model
-    );
-    println!(
-        "[live-check] OK: sessions={session_count}, session={session_str}, text_deltas={text_deltas}, reasoning_deltas={reasoning_deltas}, tool_calls={tool_calls}, stop_reason={stop_reason}, stored_rows={stored_rows}, reply={:?}",
-        reply_text.trim()
+        "[live-check] OK (read-only): models={}, projects={}, sessions={}, mesh_peers={}, harnesses={}, profiles={}",
+        models.len(),
+        projects.len(),
+        sessions.len(),
+        peer_names.len(),
+        harnesses.len(),
+        profiles.len()
     );
     Ok(())
 }

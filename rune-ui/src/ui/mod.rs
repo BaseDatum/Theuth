@@ -37,6 +37,8 @@
 //!   [`popover`], [`responsive_popover`], [`select`], [`separator`], [`sheet`], [`switch`],
 //!   [`textarea`], [`tooltip`].
 
+#![allow(dead_code, unused_imports)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{
