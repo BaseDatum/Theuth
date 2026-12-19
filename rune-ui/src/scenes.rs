@@ -129,6 +129,21 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         "status-bar-dark",
         crate::status::scenes::scene_status_bar_dark,
     ),
+    // GAPS pass verification scenes
+    ("gaps-web", crate::gaps_scenes::scene_gaps_web),
+    ("gaps-term", crate::gaps_scenes::scene_gaps_term),
+    ("gaps-3d-glb", crate::gaps_scenes::scene_gaps_3d_glb),
+    ("gaps-3d-stl", crate::gaps_scenes::scene_gaps_3d_stl),
+    ("gaps-3d-scene3d", crate::gaps_scenes::scene_gaps_3d_scene3d),
+    ("gaps-typst-edit", crate::gaps_scenes::scene_gaps_typst_edit),
+    (
+        "gaps-typst-error",
+        crate::gaps_scenes::scene_gaps_typst_error,
+    ),
+    (
+        "gaps-typst-present",
+        crate::gaps_scenes::scene_gaps_typst_present,
+    ),
 ];
 
 /// Default colour polarity for each scene when `--theme` is not passed on the command line.
@@ -143,7 +158,8 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "sidebar-spaces-dark"
         | "session-kitchen-sink-dark"
         | "panes-split-2x2-dark"
-        | "status-bar-dark" => Some("dark"),
+        | "status-bar-dark"
+        | "gaps-typst-present" => Some("dark"),
         "new-chat"
         | "new-chat-typing"
         | "new-chat-offline"
@@ -171,7 +187,14 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "status-bar-full"
         | "status-bar-menus"
         | "status-tray-expanded"
-        | "status-stream-drawer" => Some("light"),
+        | "status-stream-drawer"
+        | "gaps-web"
+        | "gaps-term"
+        | "gaps-3d-glb"
+        | "gaps-3d-stl"
+        | "gaps-3d-scene3d"
+        | "gaps-typst-edit"
+        | "gaps-typst-error" => Some("light"),
         _ => None,
     }
 }

@@ -502,10 +502,17 @@ pub fn build_app() -> App<State> {
         app = app.args(argv);
     }
 
+    let has_scene_arg = std::env::args()
+        .skip(1)
+        .any(|a| a == "--scene" || a.starts_with("--scene="));
+
     let handle = app.handle();
     let started = Arc::new(AtomicBool::new(false));
     app.on_ready(move |_| {
         if started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if has_scene_arg {
             return;
         }
         let rpc_handle = handle.clone();
@@ -513,6 +520,63 @@ pub fn build_app() -> App<State> {
             tx.instant();
             s.rpc.start(rpc_handle);
             start_lanes(s);
+            let open_sid = std::env::var("THEUTH_OPEN_SESSION")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            let open_file = std::env::var("THEUTH_OPEN_FILE")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            if open_sid.is_some() || open_file.is_some() {
+                // Keep read-only inspection runs strictly ephemeral: never overwrite the user's
+                // persisted workspace layout on disk, and give the target pane full width.
+                s.panes.ws.storage = None;
+                s.panes.leaves.clear();
+                s.panes.tiles.clear();
+                s.panes.first = None;
+                s.panes.focused = None;
+                s.panes.selected = None;
+                s.panes.ws.set_document(
+                    trellis::LayoutDocument {
+                        schema: 1,
+                        version: None,
+                        root: None,
+                        floating: Vec::new(),
+                        hidden: Vec::new(),
+                        views: std::collections::BTreeMap::new(),
+                        navigation: None,
+                    },
+                    false,
+                );
+            }
+            if let Some(sid) = open_sid {
+                navigate(s, Route::Session(sid), tx);
+            }
+            if let Some(path) = open_file {
+                let host = match &s.route {
+                    Route::Session(id) => id.clone(),
+                    Route::NewChat => "file-preview".to_owned(),
+                };
+                let title = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&path)
+                    .to_owned();
+                crate::panes::open_tile(
+                    s,
+                    crate::panes::TileKind::File,
+                    host.clone(),
+                    Some(path.clone()),
+                    title,
+                    serde_json::json!({ "path": path }),
+                    None,
+                    tx,
+                );
+                if matches!(s.route, Route::NewChat) {
+                    s.route = Route::Session(host);
+                }
+            }
         });
     })
 }

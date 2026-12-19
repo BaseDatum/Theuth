@@ -1308,6 +1308,30 @@ fn model_cache_key(session_id: &str, artifact_ref: &str) -> String {
     format!("{session_id}::{artifact_ref}")
 }
 
+/// Pre-populate the in-memory 3D model byte cache for headless/fixture scenes (zero network I/O).
+pub fn seed_fixture_bytes(
+    session_id: &str,
+    artifact_ref: &str,
+    format: ModelFormat,
+    resolved_name: &str,
+    bytes: Vec<u8>,
+) {
+    let key = model_cache_key(session_id, artifact_ref);
+    let cached = CachedModelBytes {
+        data: Arc::from(bytes.into_boxed_slice()),
+        format,
+        resolved_path: artifact_ref.to_owned(),
+        resolved_name: resolved_name.to_owned(),
+        preview_path: None,
+    };
+    if let Ok(mut lru) = model_lru().lock() {
+        lru.insert(key.clone(), cached.clone());
+    }
+    if let Ok(mut map) = model_loads().lock() {
+        map.insert(key, ModelLoadState::Ready(cached));
+    }
+}
+
 fn looks_like_direct_path(r: &str) -> bool {
     let t = r.trim();
     t.contains('/') || t.contains('\\') || model_format_from_path(t, None).is_some()
@@ -2687,14 +2711,12 @@ fn build_stage_with_overlays(
                     .key(format!("m3d:leg:{}:{i}", spec.key))
                     .items_center()
                     .gap(sp(1.5))
-                    .min_w(0.0)
                     .child(el().w(8.0).h(8.0).radius(radius::FULL).fill(swatch))
                     .child(
                         text(&item.label)
                             .font(text_px(11.0, 14.0, weight::NORMAL))
                             .color(t.fg_secondary)
-                            .grow(1.0)
-                            .min_w(0.0)
+                            .max_w(164.0)
                             .truncate(),
                     ),
             );

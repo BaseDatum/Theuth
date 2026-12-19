@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use rune::{
     Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, Pixels, ScrollPos,
-    ScrollSpec, SurfaceFit, SvgRasterOptions, Tx, Waker, col, el, row, spacer, text,
+    ScrollSpec, SurfaceFit, Tx, Waker, col, el, row, spacer, text,
 };
 
 use crate::app::State;
@@ -226,7 +226,7 @@ pub fn warm_raster_worker() {
             };
 
             let Some(job) = job else { continue };
-            let opts = SvgRasterOptions::new(job.key.max_side);
+            let opts = crate::snapshot::svg_raster_options(job.key.max_side);
             let outcome = match rune::svg_rgba_with_options(job.svg.as_bytes(), &opts) {
                 Ok((w, h, rgba)) => RasterEntry::Ready(Pixels::from_rgba(w, h, rgba)),
                 Err(err) => RasterEntry::Failed(format!("{err}")),
@@ -296,6 +296,26 @@ pub fn request_svg_arc_pixels(
         };
     }
 
+    if rune::is_headless() {
+        let opts = crate::snapshot::svg_raster_options(bucket);
+        let outcome = match rune::svg_rgba_with_options(svg.as_bytes(), &opts) {
+            Ok((w, h, rgba)) => RasterEntry::Ready(Pixels::from_rgba(w, h, rgba)),
+            Err(err) => RasterEntry::Failed(format!("{err}")),
+        };
+        let lookup = match &outcome {
+            RasterEntry::Ready(px) => {
+                if let Some(slot_id) = slot {
+                    st.slot_latest.insert(slot_id.to_owned(), px.clone());
+                }
+                RasterLookup::Ready(px.clone())
+            }
+            RasterEntry::Failed(err) => RasterLookup::Failed(err.clone()),
+        };
+        st.cache.insert(key, outcome);
+        st.touch_lru(key);
+        return lookup;
+    }
+
     if st.in_flight.insert(key) {
         let job = RasterJob {
             key,
@@ -351,6 +371,26 @@ pub fn request_svg_pixels(slot: Option<&str>, svg: &str, max_side: u32) -> Raste
         };
     }
 
+    if rune::is_headless() {
+        let opts = crate::snapshot::svg_raster_options(bucket);
+        let outcome = match rune::svg_rgba_with_options(svg.as_bytes(), &opts) {
+            Ok((w, h, rgba)) => RasterEntry::Ready(Pixels::from_rgba(w, h, rgba)),
+            Err(err) => RasterEntry::Failed(format!("{err}")),
+        };
+        let lookup = match &outcome {
+            RasterEntry::Ready(px) => {
+                if let Some(slot_id) = slot {
+                    st.slot_latest.insert(slot_id.to_owned(), px.clone());
+                }
+                RasterLookup::Ready(px.clone())
+            }
+            RasterEntry::Failed(err) => RasterLookup::Failed(err.clone()),
+        };
+        st.cache.insert(key, outcome);
+        st.touch_lru(key);
+        return lookup;
+    }
+
     if st.in_flight.insert(key) {
         let job = RasterJob {
             key,
@@ -382,7 +422,7 @@ pub fn export_svg_to_png_async(
         .name("typst-png-export".into())
         .spawn(move || {
             let res = (|| -> Result<PathBuf, String> {
-                let opts = SvgRasterOptions::new(max_side.clamp(256, 4096));
+                let opts = crate::snapshot::svg_raster_options(max_side.clamp(256, 4096));
                 let (w, h, rgba) = rune::svg_rgba_with_options(svg.as_bytes(), &opts)
                     .map_err(|e| format!("SVG raster failed: {e}"))?;
                 let png = rune::encode_png_rgba8(w, h, &rgba)
@@ -2778,6 +2818,27 @@ pub fn offer_external_version(key: &str, call_id: String, version: u64, agent: b
                 agent,
             });
         }
+    }
+}
+
+/// Seed a pre-built fixture [`TypstDoc`] and [`DocPaneState`] into the live doc registry
+/// (for deterministic headless scenes without engine RPC).
+pub fn seed_fixture_doc(key: &str, target: DocTarget, doc: TypstDoc, pane: DocPaneState) {
+    remove_local_editor_state(&editor_instance_key(key));
+    if let Ok(mut map) = live_docs().lock() {
+        if let Some(mut old) = map.remove(key) {
+            old.doc.dispose();
+        }
+        map.insert(
+            key.to_owned(),
+            LiveDocEntry {
+                target,
+                doc,
+                pane,
+                jump_seq: 0,
+                jump_target: None,
+            },
+        );
     }
 }
 

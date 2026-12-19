@@ -267,6 +267,30 @@ impl LiveCellTerm {
     }
 }
 
+/// Pre-populate a live cell terminal with recorded PTY bytes for headless fixture scenes
+/// (zero engine RPC).
+#[allow(clippy::too_many_arguments)]
+pub fn seed_fixture_live(
+    s: &mut State,
+    cell_key: String,
+    run_id: String,
+    scope: CellsScope,
+    rows: u16,
+    cols: u16,
+    pty_bytes: &[u8],
+    full_height: bool,
+    show_keys: bool,
+) {
+    let mut live = LiveCellTerm::new(cell_key, run_id.clone(), scope, rows, cols, None);
+    live.term.reset(rows, cols, pty_bytes);
+    live.received_reset = true;
+    live.focused = true;
+    live.full_height = full_height;
+    live.show_keys = show_keys;
+    update_live_geometry(&mut live);
+    s.session.cells.live_terms.insert(run_id, live);
+}
+
 // ============================================================================
 // Attach / Stream / Input / Resize / Detach lifecycle
 // ============================================================================

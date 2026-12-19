@@ -20,10 +20,20 @@
 use super::WebSpec;
 
 #[cfg(target_os = "macos")]
-pub use macos::{pump_main_thread, web_snapshot};
+pub use macos::{pump_main_thread, snapshot_blocking_on_main, web_snapshot};
 
 #[cfg(not(target_os = "macos"))]
 pub fn pump_main_thread() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn snapshot_blocking_on_main(
+    _spec: &WebSpec,
+    _width: f32,
+    _scale: f32,
+    _timeout_secs: f64,
+) -> Result<Vec<u8>, String> {
+    Err("web_snapshot offscreen capture is currently only implemented on macOS".to_owned())
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn web_snapshot(
@@ -752,6 +762,57 @@ mod macos {
             // SAFETY: `ns_view` points to the live `NSWindow`'s contentView for the duration of
             // `WebViewBuilder::build_as_child`.
             Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source_handled: u8) -> i32;
+    }
+
+    /// Blocking single-shot `web_snapshot` runner for CLI verification (`--snap-diagrams`).
+    /// Must be called on the macOS main thread. Initializes `NSApplication` and pumps
+    /// `CFRunLoopDefaultMode` until the real offscreen `WKWebView` snapshot completes.
+    pub fn snapshot_blocking_on_main(
+        spec: &WebSpec,
+        width: f32,
+        scale: f32,
+        timeout_secs: f64,
+    ) -> Result<Vec<u8>, String> {
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return Err("snapshot_blocking_on_main must run on the main thread".to_owned());
+        };
+        // Ensure AppKit's shared NSApplication exists so NSWindow + WKWebView can load & paint.
+        if let Some(cls) = objc2::runtime::AnyClass::get(c"NSApplication") {
+            let app: *mut objc2::runtime::AnyObject = unsafe { msg_send![cls, sharedApplication] };
+            if !app.is_null() {
+                // ActivationPolicy::Accessory (1) keeps no Dock icon / no focus steal.
+                let _: bool = unsafe { msg_send![app, setActivationPolicy: 1_isize] };
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        web_snapshot(spec, width, scale, move |res| {
+            let _ = tx.send(res);
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs_f64(timeout_secs.max(1.0));
+        loop {
+            pump_main_thread();
+            match rx.try_recv() {
+                Ok(res) => return res,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("web_snapshot channel disconnected".to_owned());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("web_snapshot timed out waiting for WKWebView".to_owned());
+            }
+            unsafe {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 0);
+            }
         }
     }
 }

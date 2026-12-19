@@ -437,6 +437,34 @@ pub fn standalone_svg(raw_svg: &str, bg: Color) -> String {
     out
 }
 
+/// Shared decoded SFNT (`.ttf`/`.otf`) bytes from `theme::font::FONTS` for isolated SVG `<text>`
+/// rasterization (no host system font scans, works identically across platforms).
+fn decoded_svg_fonts() -> &'static [Arc<[u8]>] {
+    static FONTS: OnceLock<Vec<Arc<[u8]>>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        crate::theme::font::FONTS
+            .iter()
+            .filter_map(|raw| {
+                if rune::text::is_woff2(raw) {
+                    rune::text::decode_woff2(raw).ok().map(Arc::<[u8]>::from)
+                } else {
+                    Some(Arc::<[u8]>::from(*raw))
+                }
+            })
+            .collect()
+    })
+}
+
+/// Build [`SvgRasterOptions`] preloaded with the app's bundled fonts so `<text>` elements in
+/// Mermaid and Typst SVGs rasterize cleanly.
+pub fn svg_raster_options(max_side: u32) -> SvgRasterOptions {
+    let mut opts = SvgRasterOptions::new(max_side);
+    for font in decoded_svg_fonts() {
+        opts = opts.font_bytes(Arc::clone(font));
+    }
+    opts.fallback_family("Inter")
+}
+
 /// Rasterize an SVG document to PNG on the current (worker) thread using the D4 scale ladder and
 /// opaque background compositing.
 pub fn rasterize_svg_d4(
@@ -462,7 +490,7 @@ pub fn rasterize_svg_d4(
     let mut last_err = String::from("PNG exceeded size limits at all scales");
     for scale in scale_ladder(requested_scale) {
         let target_side = ((base_max_side * scale).ceil() as u32).clamp(64, MAX_SIDE);
-        let opts = SvgRasterOptions::new(target_side);
+        let opts = svg_raster_options(target_side);
         match rune::svg_rgba_with_options(svg.as_bytes(), &opts) {
             Ok((w, h, mut rgba)) => {
                 if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {

@@ -126,6 +126,17 @@ fn build_cached_view(view: types::McpAppView) -> CachedView {
     }
 }
 
+/// Pre-populate the MCP App view cache for fixture scenes (zero engine RPC).
+pub fn seed_fixture_view(call_id: &str, view: types::McpAppView) {
+    let cached = build_cached_view(view);
+    if let Ok(mut g) = cache().lock() {
+        g.inflight.remove(call_id);
+        g.fetch_errors.remove(call_id);
+        g.fetched_once.insert(call_id.to_owned());
+        g.views.insert(call_id.to_owned(), cached);
+    }
+}
+
 fn build_bridge_config(
     session_id: String,
     call_id: String,

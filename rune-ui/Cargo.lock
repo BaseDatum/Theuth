@@ -2623,6 +2623,7 @@ version = "0.0.1"
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-font",
 ]
 
 [[package]]

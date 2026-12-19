@@ -844,3 +844,109 @@ fn render_rune_job(
         reason: last_err,
     }
 }
+
+/// Synchronous single-shot fence snapshot renderer for CLI verification (`--snap-diagrams`)
+/// covering `JsonRender`, `Openui`, `Mermaid`, and `Model3d` using the exact same production
+/// rendering pipeline as `ArtifactFenceSnapshotRequested`.
+pub fn render_fence_sync(
+    lang: types::FenceLang,
+    source: &str,
+    width: u32,
+    scale: u32,
+    dark: bool,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let width = width.clamp(320, MAX_FRAME);
+    let scale = scale.clamp(1, 3);
+    match lang {
+        types::FenceLang::Mermaid => {
+            let trimmed = source.trim();
+            if trimmed.is_empty() {
+                return Err("empty mermaid source".into());
+            }
+            let palette = if dark { theme::dark() } else { theme::light() };
+            let kit = theme_kit::kit_for(palette, dark);
+            let md_style = rune_kit::MarkdownStyle::from_kit(&kit);
+            let raw_svg = rune_kit::mermaid::try_svg_bare(trimmed, &md_style)
+                .map_err(|e| format!("Mermaid render error: {e}"))?;
+            let standalone = standalone_svg(&raw_svg, palette.bg_page);
+            rasterize_svg_d4(&standalone, width, scale, palette.bg_page)
+        }
+        types::FenceLang::JsonRender | types::FenceLang::Openui => {
+            let text_sys = TextSystem::new(theme::font::FONTS, theme::font::FAMILIES);
+            let mut rt = Runtime::with_text(
+                State::default(),
+                snapshot_rune_view,
+                (width as f32, 600.0),
+                Env::new(dark, 1.0),
+                text_sys,
+            );
+            let job = RuneWorkerJob {
+                id: "sync".into(),
+                lang,
+                source: source.to_owned(),
+                width,
+                scale,
+                dark,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            };
+            let ans = render_rune_job(&mut rt, &job, 1);
+            ACTIVE_RUNE_JOB.with(|cell| *cell.borrow_mut() = None);
+            match ans {
+                types::FenceSnapshotAnswer::Done {
+                    width: w,
+                    height: h,
+                    png,
+                    ..
+                } => {
+                    let bytes = crate::session::diagram_frame::b64_decode(&png)
+                        .ok_or_else(|| "base64 decode failed".to_owned())?;
+                    Ok((w, h, bytes))
+                }
+                types::FenceSnapshotAnswer::Failed { reason, .. } => Err(reason),
+                types::FenceSnapshotAnswer::Started { .. } => {
+                    Err("unexpected Started answer".into())
+                }
+            }
+        }
+        types::FenceLang::Model3d => {
+            let trimmed = source.trim();
+            if trimmed.is_empty() {
+                return Err("empty model3d source".into());
+            }
+            let logical_h = ((width as f32) * 0.625).clamp(240.0, 900.0);
+            let px_w = (((width as f32) * (scale as f32)).ceil() as u32).clamp(64, MAX_SIDE);
+            let px_h = ((logical_h * (scale as f32)).ceil() as u32).clamp(64, MAX_SIDE);
+            let (model, scene) = match serde_json::from_str::<serde_json::Value>(trimmed) {
+                Ok(val) if val.is_object() => (None, Some(val)),
+                _ => (
+                    Some(ModelSource::Bytes {
+                        data: Arc::from(trimmed.as_bytes()),
+                        format: ModelFormat::Forma,
+                    }),
+                    None,
+                ),
+            };
+            let spec = ViewerSpec {
+                key: "snap:3d:sync".into(),
+                model,
+                scene,
+                view: None,
+                wireframe: false,
+                measure: false,
+                height: logical_h,
+                dark,
+            };
+            let (tx, rx) = mpsc::channel();
+            render_png(&spec, px_w, px_h, move |res| {
+                let _ = tx.send(res);
+            });
+            let png = rx
+                .recv_timeout(Duration::from_secs(15))
+                .map_err(|_| "3D render_png timed out".to_owned())??;
+            let (w, h) =
+                png_dimensions(&png).ok_or_else(|| "invalid PNG from 3D render_png".to_owned())?;
+            Ok((w, h, png))
+        }
+        types::FenceLang::Html => Err("Html snapshot requires AppKit main-thread pump".into()),
+    }
+}

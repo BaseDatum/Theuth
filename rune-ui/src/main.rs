@@ -11,6 +11,7 @@
 mod app;
 mod composer;
 mod composer_meta;
+mod gaps_scenes;
 mod icons;
 mod live_check;
 mod new_chat;
@@ -31,8 +32,17 @@ mod web;
 mod wire;
 
 fn main() {
-    if std::env::args_os().skip(1).any(|arg| arg == "--live-check") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--live-check") {
         let code = live_check::run();
+        std::process::exit(code);
+    }
+    if let Some(pos) = args.iter().position(|arg| arg == "--snap-diagrams") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(String::as_str)
+            .unwrap_or("notes");
+        let code = gaps_scenes::run_snap_diagrams(out_dir);
         std::process::exit(code);
     }
 

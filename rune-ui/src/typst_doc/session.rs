@@ -387,6 +387,70 @@ impl TypstDoc {
         doc
     }
 
+    /// Construct a ready in-memory [`TypstDoc`] for headless scenes without starting an RPC open.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_fixture(
+        target: DocTarget,
+        name: String,
+        version: u64,
+        source: String,
+        base: String,
+        pages: Vec<TypstPage>,
+        diagnostics: Vec<TypstDiag>,
+        ok: bool,
+        millis: u32,
+        slides: bool,
+        notes: Vec<TypstNote>,
+    ) -> Self {
+        let worker = TypstWorker::spawn(EngineRpcBackend::new(), None, get_global_waker);
+        let page_hashes = pages.iter().map(|p| format!("fix-{}", p.index)).collect();
+        Self {
+            target,
+            worker,
+            phase: DocPhase::Ready,
+            open_error: None,
+            update_error: None,
+            save_error: None,
+            name,
+            version,
+            artifact_id: Some("art-typst-fixture".to_owned()),
+            owner_session: None,
+            session: Some("typ-fixture".to_owned()),
+            sent: Some(source.clone()),
+            source,
+            base,
+            source_rev: 1,
+            pages,
+            page_hashes,
+            diagnostics,
+            ok,
+            millis,
+            slides,
+            notes,
+            generation: 1,
+            opening_version: None,
+            debounce_due: None,
+            in_flight_update: false,
+            in_flight_open: false,
+            saving: false,
+            pending_save: false,
+            in_flight_save: false,
+            autosave_delay: None,
+            autosave_due: None,
+            pending_export: None,
+            in_flight_export: false,
+            export_state: ExportState::Idle,
+            pending_version: None,
+            file_stamp: None,
+            next_file_watch: None,
+            in_flight_path_poll: false,
+            pending_disk_source: None,
+            jump_anchors: Vec::new(),
+            pending_jump: None,
+            disposed: false,
+        }
+    }
+
     /// Attach initial metadata known from an `Artifact` record (chat session, file name, version)
     /// before `typst_doc_open` settles, mirroring `new TypstDoc(rpc, { name, version })`.
     pub fn set_doc_context(

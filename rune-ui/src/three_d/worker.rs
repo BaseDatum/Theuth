@@ -271,6 +271,99 @@ impl ViewerHandle {
             }
         }
 
+        if rune::is_headless() {
+            if let Some((load_gen, model, scene_json, dark, view_preset)) = trigger_load {
+                let theme = resolve_model_theme(dark);
+                let rev = next_revision();
+                let result = load_spec_content(model.as_ref(), scene_json.as_ref(), &theme, rev);
+                let mut render_job = None;
+                if let Ok(mut st) = self.inner.lock() {
+                    if st.load_gen == load_gen {
+                        match result {
+                            Ok(scene) => {
+                                let aspect = (st.width_pt / st.height_pt.max(1.0)) as f64;
+                                if let Some(ref vname) = view_preset {
+                                    if let Some(preset) = ViewPreset::from_name(vname) {
+                                        st.camera.fit_to(&scene.bounds, preset, aspect, true);
+                                    } else if let Some(init) = scene.initial_camera {
+                                        st.camera.set_explicit(&scene.bounds, init, true);
+                                    } else {
+                                        st.camera.fit_to(&scene.bounds, ViewPreset::Iso, aspect, true);
+                                    }
+                                } else if let Some(init) = scene.initial_camera {
+                                    st.camera.set_explicit(&scene.bounds, init, true);
+                                } else {
+                                    st.camera.fit_to(&scene.bounds, ViewPreset::Iso, aspect, true);
+                                }
+                                let triangles = scene.triangles;
+                                let bounds_arr = scene.bounds.to_array_f32();
+                                let dpr = st.dpr.clamp(1.0, 2.0);
+                                let px_w = ((st.width_pt * dpr).round() as u32).clamp(32, 2560);
+                                let px_h = ((st.height_pt * dpr).round() as u32).clamp(32, 2560);
+                                let overlay = build_overlay_lines(
+                                    st.hover.as_ref(),
+                                    &st.measure.points,
+                                    &scene.bounds,
+                                    theme.accent,
+                                );
+                                st.frame_id = st.frame_id.wrapping_add(1);
+                                let frame_id = st.frame_id;
+                                render_job = Some((
+                                    scene.clone(),
+                                    st.camera.current,
+                                    theme,
+                                    px_w,
+                                    px_h,
+                                    dpr,
+                                    st.wireframe,
+                                    overlay,
+                                    frame_id,
+                                ));
+                                st.load_state = LoadState::Ready(scene);
+                                st.dirty_render = false;
+                                ViewerHandle::push_event_locked(
+                                    &mut st,
+                                    ViewerEvent::Loaded {
+                                        triangles,
+                                        bounds: bounds_arr,
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                st.load_state = LoadState::Error(err.clone());
+                                ViewerHandle::push_event_locked(&mut st, ViewerEvent::Error(err));
+                            }
+                        }
+                    }
+                }
+                if let Some((scene, cam, theme, px_w, px_h, dpr, wireframe, overlay, frame_id)) =
+                    render_job
+                {
+                    let params = RenderParams {
+                        scene: &scene,
+                        camera: &cam,
+                        theme: &theme,
+                        width: px_w,
+                        height: px_h,
+                        dpr,
+                        wireframe,
+                        overlay_lines: &overlay,
+                    };
+                    if let Ok(rgba) = render_frame_rgba(&params) {
+                        let frame = ByteFrame {
+                            width: px_w,
+                            height: px_h,
+                            format: Format::Rgbx,
+                            color: ColorInfo::default(),
+                            planes: [rgba, Vec::new()],
+                        };
+                        let _ = self.surface.push_bytes(frame, frame_id);
+                    }
+                }
+            }
+            return;
+        }
+
         if let Some((load_gen, model, scene, dark, view)) = trigger_load {
             spawn_load(self.clone(), load_gen, model, scene, dark, view);
         }

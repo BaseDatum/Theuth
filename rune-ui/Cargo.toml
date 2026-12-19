@@ -9,7 +9,7 @@ publish = false
 members = [".", "crates/trellis", "crates/ghostty-term"]
 
 [dependencies]
-rune = { path = "../../../misc/rune/crates/rune", features = ["woff2", "native-file-dialog", "tooling"] }
+rune = { path = "../../../misc/rune/crates/rune", features = ["woff2", "svg-text", "native-file-dialog", "tooling"] }
 rune-kit = { path = "../../../misc/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax", "mermaid", "math", "chart", "media-viewer", "table", "timeline", "zoom-pan", "shell-layout", "ansi-log", "code-editor", "serde"] }
 trellis = { path = "crates/trellis" }
 ghostty-term = { path = "crates/ghostty-term" }

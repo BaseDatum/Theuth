@@ -169,3 +169,13 @@ pub fn web_snapshot(
 ) {
     snapshot::web_snapshot(spec, width, scale, done);
 }
+
+/// Blocking single-shot offscreen `web_snapshot` runner for CLI verification on the main thread.
+pub fn web_snapshot_blocking(
+    spec: &WebSpec,
+    width: f32,
+    scale: f32,
+    timeout_secs: f64,
+) -> Result<Vec<u8>, String> {
+    snapshot::snapshot_blocking_on_main(spec, width, scale, timeout_secs)
+}
