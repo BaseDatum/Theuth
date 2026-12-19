@@ -176,10 +176,10 @@ fn on_key_preview(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     configure_cx(cx);
 
-    if let Some(win_key) = cx.window_key()
+    if let Some(win_key) = cx.window_key().map(str::to_owned)
         && win_key != "main"
     {
-        return overlay_hosts(crate::panes::popout::view_window(s, cx, win_key));
+        return overlay_hosts(crate::panes::popout::view_window(s, cx, &win_key));
     }
 
     let t = tok(cx);

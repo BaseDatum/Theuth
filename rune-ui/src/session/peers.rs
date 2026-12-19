@@ -744,7 +744,7 @@ pub(crate) fn view_attach_files(
             .child(if !disabled {
                 row()
                     .key(format!("{form_key}/att-rm/{idx}"))
-                    .p(2.0)
+                    .padding(2.0)
                     .radius(radius::FULL)
                     .hover_fill(t.bg_layer_3)
                     .cursor(Cursor::Pointer)
@@ -1163,7 +1163,7 @@ pub fn view_roster_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry:
                 .w_full()
                 .min_w(0.0)
                 .max_h(200.0)
-                .p(8.0)
+                .padding(8.0)
                 .radius(radius::SM)
                 .fill(t.bg_layer_1)
                 .border(1.0, t.border_subtle)
@@ -1499,7 +1499,7 @@ pub fn view_peers_panel(
         .h_full()
         .min_w(0.0)
         .gap(10.0)
-        .p(12.0);
+        .padding(12.0);
 
     // Tab bar + Refresh
     let sid_dir = session_id.to_string();

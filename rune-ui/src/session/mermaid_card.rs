@@ -255,7 +255,7 @@ fn render_source_card(
         .key(format!("mmd:srccard:{key}"))
         .w_full()
         .min_w(0.0)
-        .clip()
+        .clip_soft(0.0)
         .child(header)
         .child(code_body);
 

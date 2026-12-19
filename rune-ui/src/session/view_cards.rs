@@ -2001,7 +2001,7 @@ pub fn view_job_log(
         .w_full()
         .min_w(0.0)
         .radius(10.0)
-        .clip()
+        .clip_soft(0.0)
         .fill(t.bg_layer_1)
         .border(1.0, t.border_subtle)
         .child(toolbar)

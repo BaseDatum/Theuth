@@ -269,7 +269,7 @@ pub fn typst_thumb(s: &State, cx: &mut Cx<State>, artifact_id: &str) -> Option<E
                     el().key(format!("typ:thumbimg:{artifact_id}"))
                         .w_full()
                         .h_full()
-                        .pixels_fit(&px, SurfaceFit::Cover),
+                        .pixels_fit(&px, SurfaceFit::Fill),
                 );
             }
         }
@@ -453,7 +453,7 @@ fn render_typst_view(
                 .key(format!("typ:card:{key}"))
                 .w_full()
                 .min_w(0.0)
-                .clip()
+                .clip_soft(0.0)
                 .child(toolbar);
 
             if let Some(wb) = warn_banner {
@@ -910,7 +910,7 @@ fn render_page_stage(
             .clip_rounded(radius::SM)
             .border(1.0, t.border_subtle)
             .fill(t.bg_page)
-            .pixels_fit(&px, SurfaceFit::Contain)
+            .pixels_fit(&px, SurfaceFit::Fit)
     } else {
         col()
             .key(format!("typ:pgfb:{key}:{}", page.index))
@@ -977,7 +977,7 @@ fn render_page_strip(
             el().key(format!("typ:th:{key}:{idx}"))
                 .w(thumb_w)
                 .h(thumb_h)
-                .pixels_fit(&px, SurfaceFit::Contain)
+                .pixels_fit(&px, SurfaceFit::Fit)
         } else {
             col()
                 .key(format!("typ:thfb:{key}:{idx}"))
@@ -1083,7 +1083,7 @@ fn render_present_modal(
             .radius(radius::SM)
             .clip_rounded(radius::SM)
             .fill(t.bg_page)
-            .pixels_fit(&px, SurfaceFit::Contain)
+            .pixels_fit(&px, SurfaceFit::Fit)
     } else {
         col()
             .key(format!("typ:presslidefb:{key}:{idx}"))

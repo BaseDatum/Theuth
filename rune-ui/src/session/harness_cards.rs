@@ -30,7 +30,7 @@ use crate::theme::{Tok, radius, text_px, text_xs_mono, tok, weight};
 
 fn harness_shell(t: &Tok, key: impl Into<String>, accent: Color) -> El {
     col()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_w(0.0)
         .gap(7.0)
@@ -58,7 +58,7 @@ fn session_link_chip(
     accent: Color,
 ) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .items_center()
         .gap(4.0)
         .px(7.0)

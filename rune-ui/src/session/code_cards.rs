@@ -129,7 +129,7 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
     }
 
     // Header actions
-    let mut actions = row().items_center().gap(4.0).shrink(0.0);
+    let mut actions = row().items_center().gap(4.0).shrink_by(0.0);
 
     if running {
         actions = actions.child(
@@ -221,7 +221,7 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .min_w(0.0)
         .px(12.0)
         .py(8.0)
-        .child(icons::file_diff(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::file_diff(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(
             col()
                 .grow(1.0)
@@ -398,7 +398,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
 
     let path_label = format_path_range(&path, line, end_line);
 
-    let mut actions = row().items_center().gap(4.0).shrink(0.0);
+    let mut actions = row().items_center().gap(4.0).shrink_by(0.0);
 
     if running {
         actions = actions.child(
@@ -511,7 +511,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .min_w(0.0)
         .px(12.0)
         .py(8.0)
-        .child(icons::file_code(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::file_code(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(title_col)
         .child(actions);
 
@@ -673,7 +673,7 @@ pub fn view_file_body(
                 .py(1.0)
                 .radius(4.0)
                 .fill(t.bg_layer_2)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(l)
                         .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -691,9 +691,9 @@ pub fn view_file_body(
             ))
             .font(text_px(11.0, 14.0, weight::NORMAL))
             .color(t.fg_tertiary)
-            .shrink(0.0),
+            .shrink_by(0.0),
         )
-        .child(copy_btn.shrink(0.0));
+        .child(copy_btn.shrink_by(0.0));
 
     let mono = text_px(12.0, 18.0, weight::NORMAL).family(t.font_mono);
     let gutter_style = text_px(11.0, 18.0, weight::NORMAL).family(t.font_mono);
@@ -717,7 +717,7 @@ pub fn view_file_body(
 
         let mut gutter = row()
             .w(gutter_w)
-            .shrink(0.0)
+            .shrink_by(0.0)
             .pr(8.0)
             .pl(if highlighted { 6.0 } else { 8.0 })
             .justify_end()
@@ -886,7 +886,7 @@ pub(crate) fn tool_diff(name: &str, input: &Value) -> Option<ToolDiff> {
 pub(crate) fn diff_stats_view(cx: &Cx<State>, added: usize, removed: usize) -> El {
     let t = theme::tok(cx);
     let style = text_px(11.0, 14.0, weight::MEDIUM).family(t.font_mono);
-    let mut r = row().items_center().gap(4.0).shrink(0.0);
+    let mut r = row().items_center().gap(4.0).shrink_by(0.0);
     if added > 0 {
         r = r.child(text(format!("+{added}")).font(style).color(t.success));
     }
@@ -1005,10 +1005,10 @@ pub(crate) fn diff_layout_toggle(
     row()
         .items_center()
         .gap(2.0)
-        .p(2.0)
+        .padding(2.0)
         .radius(7.0)
         .fill(t.bg_layer_2)
-        .shrink(0.0)
+        .shrink_by(0.0)
         .child(unified_btn)
         .child(split_btn)
 }
@@ -1136,7 +1136,7 @@ fn render_diff_files(
                 } else {
                     std::f32::consts::FRAC_PI_2
                 })
-                .shrink(0.0);
+                .shrink_by(0.0);
 
             let file_hdr = row()
                 .key(format!("{fkey}:hdr"))
@@ -1344,7 +1344,7 @@ fn render_unified_line(
         .child(
             row()
                 .w(36.0)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .pr(6.0)
                 .justify_end()
                 .child(text(old_no).font(num_style).color(t.fg_tertiary)),
@@ -1352,7 +1352,7 @@ fn render_unified_line(
         .child(
             row()
                 .w(36.0)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .pr(6.0)
                 .justify_end()
                 .border_sides([0.0, 1.0, 0.0, 0.0], t.border_subtle)
@@ -1360,7 +1360,7 @@ fn render_unified_line(
         )
         .child(
             el().w(16.0)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .pl(5.0)
                 .child(text(sign).font(code_style).color(sign_color)),
         )
@@ -1408,7 +1408,7 @@ fn render_split_row(
         .child(
             el().w(1.0)
                 .h_full()
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .fill(t.border_subtle),
         )
         .child(render_split_cell(
@@ -1440,7 +1440,7 @@ fn render_split_cell(
             .grow(1.0)
             .min_w(0.0)
             .fill(t.bg_layer_1.alpha(0.45))
-            .child(el().w(34.0).shrink(0.0))
+            .child(el().w(34.0).shrink_by(0.0))
             .child(text(" ").font(code_style));
     };
 
@@ -1487,7 +1487,7 @@ fn render_split_cell(
         .child(
             row()
                 .w(34.0)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .pr(5.0)
                 .justify_end()
                 .border_sides([0.0, 1.0, 0.0, 0.0], t.border_subtle)
@@ -1499,7 +1499,7 @@ fn render_split_cell(
         )
         .child(
             el().w(14.0)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .pl(4.0)
                 .child(text(sign).font(code_style).color(sign_color)),
         )

@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rune::{Cx, El, Env, Runtime, Tx, col};
 use serde_json::{Value, json};
 use trellis::{
-    Axis, BuiltInMenuId, Edge, LayoutDocument, LayoutNode, MenuAction, MenuEntry, MenuItem,
-    PanelMenuContext, PanelNode, Placement, Rect, Region, StorageBackend,
+    Axis, BuiltInMenuId, Edge, LayoutDocument, LayoutNode, MenuEntry, MenuItem, PanelMenuContext,
+    PanelNode, Placement, Rect, Region, StorageBackend, menu::MenuAction,
 };
 
 use crate::app::{Route, State};
@@ -698,6 +698,7 @@ fn tile_groups_same_kind_joins_most_recent_panel_and_different_kinds_split() {
         Placement::Beside {
             beside: p1,
             edge: Edge::Bottom,
+            share: None,
         },
     );
     mirror_from_workspace(&mut s4);
@@ -1289,30 +1290,32 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     // 4. serialize_layout + open_view create, reuse, title override, focus invariant, invalid reject.
     let mut s = tiling(&["a"]);
     let bad = with_tx(&mut s, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: "https://evil.example".to_owned(),
                 title: None,
                 placement: None,
                 target: None,
                 focus: None,
             },
+            "a",
             tx,
         )
     });
     assert!(matches!(bad, wire::types::LayoutCommandAnswer::Failed { .. }));
 
     let r1 = with_tx(&mut s, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: "/tasks".to_owned(),
                 title: None,
                 placement: None,
                 target: None,
                 focus: Some(true),
             },
+            "a",
             tx,
         )
     });
@@ -1339,15 +1342,16 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     assert!(snap["available_views"].as_array().is_some_and(|a| a.len() >= 18));
 
     let r2 = with_tx(&mut s, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: "/tasks".to_owned(),
                 title: Some("Sprint Tasks".to_owned()),
                 placement: None,
                 target: None,
                 focus: None,
             },
+            "a",
             tx,
         )
     });
@@ -1365,11 +1369,12 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
 
     // 5. close closes panes and refuses closing last remaining pane.
     let closed_tasks = with_tx(&mut s, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Close {
+            &wire::types::LayoutOp::Close {
                 pane: tasks_leaf.clone(),
             },
+            "a",
             tx,
         )
     });
@@ -1382,11 +1387,12 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     assert_eq!(s.panes.leaves, vec!["a".to_owned()]);
 
     let close_last = with_tx(&mut s, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Close {
+            &wire::types::LayoutOp::Close {
                 pane: "a".to_owned(),
             },
+            "a",
             tx,
         )
     });
@@ -1400,25 +1406,27 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     // 6. focus navigates chats and selects frames without moving chat focus.
     let mut s2 = tiling(&["a", "b"]);
     with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: "/notes".to_owned(),
                 title: None,
                 placement: None,
                 target: None,
                 focus: None,
             },
+            "a",
             tx,
         )
     });
     let notes_leaf = t_leaf("view", "", Some("/notes"));
     let foc_frame = with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Focus {
+            &wire::types::LayoutOp::Focus {
                 pane: notes_leaf.clone(),
             },
+            "a",
             tx,
         )
     });
@@ -1427,11 +1435,12 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     assert_eq!(s2.panes.selected.as_deref(), Some(notes_leaf.as_str()));
 
     let foc_chat = with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Focus {
+            &wire::types::LayoutOp::Focus {
                 pane: "b".to_owned(),
             },
+            "a",
             tx,
         )
     });
@@ -1441,13 +1450,14 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
 
     // 7. move refuses chat-on-chat tabbing, allows splitting chats and tabbing views onto chats.
     let bad_move = with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Move {
+            &wire::types::LayoutOp::Move {
                 pane: "b".to_owned(),
                 target: "a".to_owned(),
                 edge: wire::types::PaneEdge::Tab,
             },
+            "a",
             tx,
         )
     });
@@ -1459,26 +1469,28 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     );
 
     let split_ok = with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Move {
+            &wire::types::LayoutOp::Move {
                 pane: "b".to_owned(),
                 target: "a".to_owned(),
                 edge: wire::types::PaneEdge::Bottom,
             },
+            "a",
             tx,
         )
     });
     assert!(matches!(split_ok, wire::types::LayoutCommandAnswer::Done { .. }));
 
     let tab_view = with_tx(&mut s2, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Move {
+            &wire::types::LayoutOp::Move {
                 pane: notes_leaf.clone(),
                 target: "a".to_owned(),
                 edge: wire::types::PaneEdge::Tab,
             },
+            "a",
             tx,
         )
     });
@@ -1488,38 +1500,41 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     // 8. resize updates split weights and rejects invalid shares or unsplit layouts.
     let mut s3 = tiling(&["a"]);
     let unsplit_err = with_tx(&mut s3, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Resize {
+            &wire::types::LayoutOp::Resize {
                 pane: "a".to_owned(),
                 share: 0.4,
             },
+            "a",
             tx,
         )
     });
     assert!(matches!(unsplit_err, wire::types::LayoutCommandAnswer::Failed { .. }));
 
     with_tx(&mut s3, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: "/tasks".to_owned(),
                 title: None,
                 placement: None,
                 target: None,
                 focus: None,
             },
+            "a",
             tx,
         )
     });
     for bad_share in [0.0, 1.0, -0.2, 1.5] {
         let r = with_tx(&mut s3, |st, tx| {
-            apply_layout_op(
+            apply_wire_layout_op(
                 st,
-                wire::types::LayoutOp::Resize {
+                &wire::types::LayoutOp::Resize {
                     pane: tasks_leaf.clone(),
                     share: bad_share,
                 },
+                "a",
                 tx,
             )
         });
@@ -1527,12 +1542,13 @@ fn layout_agent_serialize_open_view_close_focus_move_resize_and_validation() {
     }
 
     let resized = with_tx(&mut s3, |st, tx| {
-        apply_layout_op(
+        apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::Resize {
+            &wire::types::LayoutOp::Resize {
                 pane: tasks_leaf.clone(),
                 share: 0.35,
             },
+            "a",
             tx,
         )
     });
@@ -1562,7 +1578,7 @@ fn layout_agent_open_chat_session_and_event_deduplication() {
     let r1 = with_tx(&mut s, |st, tx| {
         apply_wire_layout_op(
             st,
-            wire::types::LayoutOp::OpenView {
+            &wire::types::LayoutOp::OpenView {
                 path: format!("/sessions/{sid}"),
                 title: Some("Past chat".to_owned()),
                 placement: None,
@@ -1669,7 +1685,7 @@ fn panes_press_selects_tile_without_stealing_chat_focus_and_corrupt_storage_safe
     let menu_ctx = PanelMenuContext {
         panel_id: p_a.clone(),
         view: info_a,
-        region: Region::Docked,
+        region: Region::Stage,
     };
     let built_in = vec![
         MenuEntry::Item(MenuItem {
@@ -1772,7 +1788,9 @@ fn panes_press_selects_tile_without_stealing_chat_focus_and_corrupt_storage_safe
     let s_recovered = tiling_with_storage(&[], storage.clone(), true);
     assert_eq!(s_recovered.panes.leaves, vec!["a".to_owned(), "b".to_owned()]);
 
-    let types = register_theuth_view_types();
+    let mut opts = trellis::WorkspaceOptions::default();
+    register_theuth_view_types(&mut opts);
+    let types = opts.types;
     assert!(types.contains_key("chat"));
     assert!(types.contains_key("draft"));
     assert!(types.contains_key("web"));

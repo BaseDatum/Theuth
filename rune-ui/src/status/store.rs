@@ -342,9 +342,9 @@ pub fn start(s: &mut State) {
     if s.status.last_roll_ms == 0 {
         s.status.last_roll_ms = now;
     }
-    let gen = s.rpc.generation();
+    let conn_gen = s.rpc.generation();
     with_extra_mut(|ex| {
-        ex.last_conn_gen = gen;
+        ex.last_conn_gen = conn_gen;
         ex.rate_initialized = true;
     });
 
@@ -825,10 +825,10 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
     }
 
     // 2. Re-hydrate stores when the RPC socket reconnects (generation changes).
-    let gen = s.rpc.generation();
+    let conn_gen = s.rpc.generation();
     let gen_changed = with_extra_mut(|ex| {
-        if ex.last_conn_gen != gen {
-            ex.last_conn_gen = gen;
+        if ex.last_conn_gen != conn_gen {
+            ex.last_conn_gen = conn_gen;
             true
         } else {
             false

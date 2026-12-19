@@ -745,7 +745,7 @@ fn render_single_card(
         .min_w(0.0)
         .my(8.0)
         .radius(12.0)
-        .clip()
+        .clip_soft(0.0)
         .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .child(header);
@@ -1362,7 +1362,7 @@ fn render_batch_card(
         .min_w(0.0)
         .my(8.0)
         .radius(12.0)
-        .clip()
+        .clip_soft(0.0)
         .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .child(header);

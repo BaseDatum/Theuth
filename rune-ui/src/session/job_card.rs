@@ -191,7 +191,7 @@ fn view_job_card_inner(
     let state_pill = render_job_state_pill(&t, &info.state, info.exit_code);
 
     // Header row: terminal icon + job id/title + state pill + action buttons
-    let mut actions = row().items_center().gap(4.0).shrink(0.0);
+    let mut actions = row().items_center().gap(4.0).shrink_by(0.0);
 
     if running && !ctx.read_only {
         let sid = ctx.session_id.to_owned();
@@ -281,7 +281,7 @@ fn view_job_card_inner(
         .min_w(0.0)
         .px(10.0)
         .py(7.0)
-        .child(icons::terminal(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::terminal(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(
             text(format!("Job {}", short_id(&info.job_id)))
                 .font(text_xs(weight::MEDIUM))
@@ -349,7 +349,7 @@ fn view_job_card_inner(
                         text_xs_mono(weight::NORMAL),
                     )),
             )
-            .child(copy_cmd.shrink(0.0));
+            .child(copy_cmd.shrink_by(0.0));
 
         card = card.child(cmd_box);
     }
@@ -458,7 +458,7 @@ fn view_job_card_inner(
             } else {
                 0.0
             })
-            .shrink(0.0);
+            .shrink_by(0.0);
 
         let mut out_bar = row()
             .items_center()
@@ -624,7 +624,7 @@ fn render_job_state_pill(t: &Tok, state: &str, exit_code: Option<i64>) -> El {
         .radius(999.0)
         .fill(bg)
         .border(1.0, border)
-        .shrink(0.0);
+        .shrink_by(0.0);
     if show_dot {
         pill = pill.child(pulse_dot(6.0, fg));
     }
@@ -698,13 +698,13 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
             } else {
                 0.0
             })
-            .shrink(0.0)
+            .shrink_by(0.0)
     } else {
-        el().w(12.0).shrink(0.0)
+        el().w(12.0).shrink_by(0.0)
     };
 
     let avatar_el = if domains.is_empty() {
-        icons::globe(14.0, t.fg_tertiary).shrink(0.0)
+        icons::globe(14.0, t.fg_tertiary).shrink_by(0.0)
     } else {
         render_source_stack(&t, &domains)
     };
@@ -730,7 +730,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                 .py(1.0)
                 .radius(999.0)
                 .fill(t.bg_layer_2)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(format!(
                         "{} {}",
@@ -749,7 +749,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                 text(format_duration_ms(end - started_ms))
                     .font(text_px(11.0, 14.0, weight::NORMAL).family(t.font_mono))
                     .color(t.fg_tertiary)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             );
         }
     }
@@ -761,7 +761,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -795,7 +795,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                     text(glyph)
                         .font(text_px(11.0, 14.0, weight::MEDIUM))
                         .color(glyph_color)
-                        .shrink(0.0),
+                        .shrink_by(0.0),
                 )
                 .child(
                     text(line)
@@ -873,7 +873,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                             text(src.domain.clone())
                                 .font(text_px(10.5, 13.0, weight::NORMAL))
                                 .color(t.fg_tertiary)
-                                .shrink(0.0),
+                                .shrink_by(0.0),
                         ),
                 );
                 if let Some(snip) = &src.snippet {
@@ -892,7 +892,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                             .py(1.0)
                             .radius(4.0)
                             .fill(t.success_bg)
-                            .shrink(0.0)
+                            .shrink_by(0.0)
                             .child(
                                 text("read")
                                     .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -900,7 +900,7 @@ pub fn view_scrape(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
                             ),
                     );
                 }
-                src_row = src_row.child(icons::external_link(11.0, t.fg_tertiary).shrink(0.0));
+                src_row = src_row.child(icons::external_link(11.0, t.fg_tertiary).shrink_by(0.0));
                 list = list.child(src_row);
             }
             body = body.child(list);
@@ -1199,7 +1199,7 @@ fn scrape_result_line(
 }
 
 fn render_source_stack(t: &Tok, domains: &[String]) -> El {
-    let mut stack = row().items_center().gap(2.0).shrink(0.0);
+    let mut stack = row().items_center().gap(2.0).shrink_by(0.0);
     for d in domains.iter().take(4) {
         stack = stack.child(render_favicon(t, d, 16.0));
     }
@@ -1241,7 +1241,7 @@ fn render_favicon(t: &Tok, domain: &str, size: f32) -> El {
         .radius(size * 0.5)
         .fill(accent.alpha(0.18))
         .border(1.0, accent.alpha(0.35))
-        .shrink(0.0)
+        .shrink_by(0.0)
         .child(
             text(letter)
                 .font(text_px(9.5, 11.0, weight::SEMIBOLD))
@@ -1289,7 +1289,7 @@ pub fn view_screen_context(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, en
         .w_full()
         .min_w(0.0)
         .flex_wrap()
-        .child(icons::scan_eye(14.0, t.fg_accent).shrink(0.0))
+        .child(icons::scan_eye(14.0, t.fg_accent).shrink_by(0.0))
         .child(
             text("Pointed at the screen")
                 .font(text_xs(weight::MEDIUM))
@@ -1303,7 +1303,7 @@ pub fn view_screen_context(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, en
                 .radius(999.0)
                 .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(app)
                         .font(text_px(10.5, 13.0, weight::MEDIUM))
@@ -1320,7 +1320,7 @@ pub fn view_screen_context(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, en
                 .py(1.0)
                 .radius(999.0)
                 .fill(t.bg_layer_2)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(format!("{i}/{c}"))
                         .font(text_px(10.5, 13.0, weight::MEDIUM).family(t.font_mono))
@@ -1335,7 +1335,7 @@ pub fn view_screen_context(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, en
                 .py(1.0)
                 .radius(999.0)
                 .fill(if ax { t.success_bg } else { t.bg_layer_2 })
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(if ax {
                         "Accessibility on"
@@ -1400,7 +1400,7 @@ pub fn view_screen_context(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, en
                 .w_full()
                 .min_w(0.0)
                 .flex_wrap()
-                .child(icon.shrink(0.0))
+                .child(icon.shrink_by(0.0))
                 .child(
                     text(verb)
                         .font(text_px(11.5, 15.0, weight::MEDIUM))
@@ -1525,7 +1525,7 @@ pub fn view_show_time(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
         .gap(7.0)
         .w_full()
         .min_w(0.0)
-        .child(icons::clock(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::clock(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(
             text("Time")
                 .font(text_xs(weight::MEDIUM))
@@ -1540,7 +1540,7 @@ pub fn view_show_time(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -1638,7 +1638,7 @@ pub fn view_show_time(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
                             .h(12.0)
                             .radius(1.0)
                             .fill(t.border_default)
-                            .shrink(0.0),
+                            .shrink_by(0.0),
                     )
                     .child(
                         text(format_delta_ms(delta))
@@ -1754,7 +1754,7 @@ fn render_time_row(t: &Tok, key: &str, item: &TimeItem, now_ms: Option<i64>) -> 
             text(format_relative_ms(ms - now))
                 .font(text_px(11.0, 14.0, weight::NORMAL))
                 .color(t.fg_tertiary)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -1904,7 +1904,7 @@ pub fn view_opened(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
 
     let card_key = format!("view-opened:{}:{}", ctx.session_id, entry.id);
 
-    let mut actions = row().items_center().gap(4.0).shrink(0.0);
+    let mut actions = row().items_center().gap(4.0).shrink_by(0.0);
 
     if running {
         actions = actions.child(
@@ -1989,7 +1989,7 @@ pub fn view_opened(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Ent
         .min_w(0.0)
         .px(12.0)
         .py(8.0)
-        .child(icons::layout_panel_left(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::layout_panel_left(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(title_col)
         .child(actions);
 

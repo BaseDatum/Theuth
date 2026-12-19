@@ -78,7 +78,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             .cursor(Cursor::Pointer)
             .child(
                 text("s0")
-                    .font(text_px(9.5, weight::SEMIBOLD).family(font::MONO))
+                    .font(text_px(9.5, 13.5, weight::SEMIBOLD).family(font::MONO))
                     .color(if open_id.is_none() {
                         t.fg_accent
                     } else {
@@ -121,7 +121,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text(lane.label.clone())
-                        .font(text_px(9.5, weight::SEMIBOLD).family(font::MONO))
+                        .font(text_px(9.5, 13.5, weight::SEMIBOLD).family(font::MONO))
                         .color(if selected { color } else { color.alpha(0.85) }),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {

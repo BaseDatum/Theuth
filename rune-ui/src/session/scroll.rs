@@ -136,7 +136,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let expired: Vec<String> = aux
                     .entering_until
                     .iter()
-                    .filter(|(_, &until)| now_ms >= until)
+                    .filter(|(_, until)| now_ms >= **until)
                     .map(|(k, _)| k.clone())
                     .collect();
                 if !expired.is_empty() {

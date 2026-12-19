@@ -178,7 +178,7 @@ fn set_field_focused(key: &str, focused: bool) {
 /// `toolCardFill` (`bg-background` = `--bg-page`) card shell used across peer/harness/misc cards.
 pub(crate) fn card_shell(t: &Tok, key: impl Into<String>) -> El {
     col()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_w(0.0)
         .radius(radius::MD)
@@ -190,7 +190,7 @@ pub(crate) fn card_shell(t: &Tok, key: impl Into<String>) -> El {
 /// and the 2.5px `accent` left stripe (since `El::border_sides` replaces `El::border`).
 pub(crate) fn accent_card(t: &Tok, key: impl Into<String>, accent: Color, inner: El) -> El {
     col()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_w(0.0)
         .radius(radius::MD)
@@ -209,7 +209,7 @@ pub(crate) fn accent_card(t: &Tok, key: impl Into<String>, accent: Color, inner:
 pub(crate) fn markdown_el(cx: &Cx<State>, key: impl Into<String>, src: &str) -> El {
     let k = kit(cx);
     col()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_w(0.0)
         .child(Markdown::new(src).build(&k))
@@ -331,7 +331,7 @@ pub(crate) fn editable_field(
         .cursor(if disabled {
             Cursor::Default
         } else {
-            Cursor::IBeam
+            Cursor::Text
         })
         .opacity(if disabled { 0.5 } else { 1.0 })
         .child(
@@ -1372,7 +1372,7 @@ pub fn answer_form_view(
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .p(10.0)
+        .padding(10.0)
         .radius(radius::SM)
         .fill(t.bg_layer_1)
         .border(1.0, t.border_subtle);
@@ -1390,6 +1390,7 @@ pub fn answer_form_view(
 
     if allow_files {
         let fk_files = form_key.to_string();
+        let fk_files_cb = fk_files.clone();
         form = form.child(crate::session::peers::view_attach_files(
             cx,
             &fk_files,
@@ -1397,7 +1398,7 @@ pub fn answer_form_view(
             sending,
             move |new_files| {
                 if let Ok(mut g) = peer_store().lock() {
-                    g.draft_files.insert(fk_files.clone(), new_files);
+                    g.draft_files.insert(fk_files_cb.clone(), new_files);
                 }
             },
         ));
@@ -2053,7 +2054,7 @@ pub fn view_peer_group(
         }
 
         if expanded {
-            let mut inner = col().w_full().min_w(0.0).p(6.0);
+            let mut inner = col().w_full().min_w(0.0).padding(6.0);
             if !awaited && !all_open {
                 let sid_c = ctx.session_id.to_string();
                 let rk = row_exp_key.clone();

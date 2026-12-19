@@ -51,6 +51,10 @@ pub enum ButtonContent {
     Text(String),
     /// A single child element (such as an icon from `crate::icons` or a custom row).
     El(El),
+    /// Alias for a single icon element.
+    Icon(El),
+    /// An icon followed by a styled text label.
+    IconText { icon: El, text: String },
     /// Multiple children laid out inside the button's flex row (`gap-2` / `gap-1.5` / `gap-1`).
     Children(Vec<El>),
 }
@@ -366,8 +370,17 @@ pub fn button_with(
                 btn = btn.child(label_el);
             }
         }
-        ButtonContent::El(child) => {
+        ButtonContent::El(child) | ButtonContent::Icon(child) => {
             btn = btn.child(child);
+        }
+        ButtonContent::IconText { icon, text: label } => {
+            let mut label_el = text(label).font(font).color(ink);
+            if !props.disabled
+                && let Some(hi) = hover_ink
+            {
+                label_el = label_el.group_color(hi);
+            }
+            btn = btn.child(icon).child(label_el);
         }
         ButtonContent::Children(children) => {
             btn = btn.children(children);

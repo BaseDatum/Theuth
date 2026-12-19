@@ -119,7 +119,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .align(Align::Start)
             .side_offset(6.0)
             .width(Some(260.0))
-            .max_height(Some(320.0))
+            .max_height(320.0)
             .padding(6.0),
     )
 }

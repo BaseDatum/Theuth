@@ -103,7 +103,7 @@ fn view_stream_pill(
         .child(stream_status_dot(color, running))
         .child(
             text(label)
-                .font(text_px(11.0, weight::SEMIBOLD).family(font::MONO))
+                .font(text_px(11.0, 15.0, weight::SEMIBOLD).family(font::MONO))
                 .color(if selected { color } else { t.fg_primary })
                 ,
         );
@@ -111,7 +111,7 @@ fn view_stream_pill(
     if show_subtitle {
         pill = pill.child(
             text(task_label)
-                .font(text_px(11.0, weight::NORMAL))
+                .font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_secondary)
                 .truncate(),
         );
@@ -126,7 +126,7 @@ fn view_stream_pill(
                 
                 .child(
                     text(st.unread.to_string())
-                        .font(text_px(9.5, weight::SEMIBOLD).family(font::MONO))
+                        .font(text_px(9.5, 13.5, weight::SEMIBOLD).family(font::MONO))
                         .color(t.bg_page),
                 ),
         );
@@ -191,7 +191,7 @@ pub fn view_mode(
         .child(stream_status_dot(t.fg_accent, desk_running))
         .child(
             text("s0")
-                .font(text_px(11.0, weight::SEMIBOLD).family(font::MONO))
+                .font(text_px(11.0, 15.0, weight::SEMIBOLD).family(font::MONO))
                 .color(if trunk_selected {
                     t.fg_accent
                 } else {

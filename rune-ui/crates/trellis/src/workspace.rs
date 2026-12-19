@@ -555,8 +555,13 @@ impl Workspace {
         let target = match rect {
             Some(r) => r,
             None => {
-                let base = current
-                    .unwrap_or_else(|| self.float_screen(self.cascade_rect(layer), layer));
+                let base = match current {
+                    Some(r) => r,
+                    None => {
+                        let cascade = self.cascade_rect(layer);
+                        self.float_screen(cascade, layer)
+                    }
+                };
                 let w = base.w.min(DEFAULT_FLOAT_SIZE.width);
                 let h = base.h.min(DEFAULT_FLOAT_SIZE.height);
                 self.screen_to_float(
@@ -587,17 +592,17 @@ impl Workspace {
         let Some(mut panel) = self.resolve_panel(id) else {
             return;
         };
-        let mut d = self.doc.clone();
-        if locate_panel(&self.doc, id).is_none() && panel.views.len() > 1 {
-            d = detach_view(&self.doc, id);
+        let d = if locate_panel(&self.doc, id).is_none() && panel.views.len() > 1 {
+            let next_doc = detach_view(&self.doc, id);
             panel = PanelNode {
                 id: uid("panel"),
                 views: vec![id.to_string()],
                 selected: id.to_string(),
             };
+            next_doc
         } else {
-            d = remove_panel(&self.doc, &panel.id);
-        }
+            remove_panel(&self.doc, &panel.id)
+        };
 
         let mut from = HashMap::new();
         if let Some(cur) = self.last_rects.get(&panel.id).copied() {

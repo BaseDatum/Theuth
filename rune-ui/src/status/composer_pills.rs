@@ -192,7 +192,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         })
         .child(
             text(pill_text)
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(fg),
         )
         .on_press(|s: &mut State, _tx: &mut Tx| {
@@ -243,7 +243,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     })
                     .child(
                         text(state_text)
-                            .font(text_px(10.0, weight::MEDIUM))
+                            .font(text_px(10.0, 14.0, weight::MEDIUM))
                             .color(fg),
                     ),
             ),
@@ -304,7 +304,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .border(1.0, t.warning_border)
                     .child(
                         text(detail.to_string())
-                            .font(text_px(11.0, weight::NORMAL))
+                            .font(text_px(11.0, 15.0, weight::NORMAL))
                             .color(t.status_warning_fg)
                             .w_full()
                             .wrap(),
@@ -322,7 +322,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .border(1.0, t.warning_border)
                     .child(
                         text(warn.to_string())
-                            .font(text_px(11.0, weight::NORMAL))
+                            .font(text_px(11.0, 15.0, weight::NORMAL))
                             .color(t.status_warning_fg)
                             .w_full()
                             .wrap(),
@@ -339,12 +339,12 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .fill(t.bg_layer_2)
                     .child(
                         text(format!("Last note ({})", severity_label(note.severity)))
-                            .font(text_px(10.0, weight::SEMIBOLD))
+                            .font(text_px(10.0, 14.0, weight::SEMIBOLD))
                             .color(t.fg_tertiary),
                     )
                     .child(
                         text(note.note.clone())
-                            .font(text_px(11.0, weight::NORMAL))
+                            .font(text_px(11.0, 15.0, weight::NORMAL))
                             .color(t.fg_secondary)
                             .w_full()
                             .wrap(),
@@ -378,7 +378,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text("Change model…")
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.fg_primary),
                 )
                 .on_press(|s: &mut State, _tx: &mut Tx| {
@@ -434,7 +434,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text("Turn off")
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.status_danger_fg),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -568,7 +568,7 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         ))
         .child(
             text(pill_label)
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(if enabled {
                     t.status_info_fg
                 } else {
@@ -652,7 +652,7 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text(prov)
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(if is_selected {
                             t.status_info_fg
                         } else {
@@ -673,7 +673,7 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             .gap(5.0)
             .child(
                 text("Provider")
-                    .font(text_px(10.5, weight::MEDIUM))
+                    .font(text_px(10.5, 14.5, weight::MEDIUM))
                     .color(t.fg_tertiary),
             )
             .child(providers_row),
@@ -682,7 +682,7 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     if !session_webs.is_empty() {
         let mut views_col = col().w_full().gap(3.0).child(
             text("Open web views")
-                .font(text_px(10.5, weight::MEDIUM))
+                .font(text_px(10.5, 14.5, weight::MEDIUM))
                 .color(t.fg_tertiary),
         );
         for (wid, wtitle, wurl) in session_webs {
@@ -802,7 +802,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         .child(icons::sparkles(11.0, t.status_success_fg))
         .child(
             text("Double")
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.status_success_fg),
         )
         .on_press(|s: &mut State, _tx: &mut Tx| {
@@ -834,13 +834,13 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .child(spacer())
                 .child(
                     text(format!("{} active", rung_glyph(3)))
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.status_success_fg),
                 ),
         )
         .child(
             text("Double-check mode monitors routine approval decisions and surfaces learned predictions before execution.")
-                .font(text_px(11.0, weight::NORMAL))
+                .font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_secondary)
                 .w_full()
                 .wrap(),
@@ -868,7 +868,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                         .cursor(Cursor::Pointer)
                         .child(
                             text("Take over")
-                                .font(text_px(11.0, weight::MEDIUM))
+                                .font(text_px(11.0, 15.0, weight::MEDIUM))
                                 .color(t.fg_primary),
                         )
                         .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -892,7 +892,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                         .cursor(Cursor::Pointer)
                         .child(
                             text("Pause")
-                                .font(text_px(11.0, weight::MEDIUM))
+                                .font(text_px(11.0, 15.0, weight::MEDIUM))
                                 .color(t.status_danger_fg),
                         )
                         .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -998,7 +998,7 @@ pub fn tool_env_chips(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             )
             .child(
                 text(name.clone())
-                    .font(text_px(11.0, weight::MEDIUM))
+                    .font(text_px(11.0, 15.0, weight::MEDIUM))
                     .color(t.fg_primary)
                     .truncate(),
             );
@@ -1006,7 +1006,7 @@ pub fn tool_env_chips(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         if !mode.is_empty() {
             chip = chip.child(
                 text(mode.clone())
-                    .font(text_px(10.0, weight::NORMAL).family(crate::theme::font::MONO))
+                    .font(text_px(10.0, 14.0, weight::NORMAL).family(crate::theme::font::MONO))
                     .color(if is_ask {
                         t.status_warning_fg
                     } else {
@@ -1187,7 +1187,7 @@ pub fn contact_allow_strip(s: &State, cx: &mut Cx<State>, session_id: &str) -> E
                 .child(icons::check(11.0, t.status_success_fg))
                 .child(
                     text("Allow")
-                        .font(text_px(11.0, weight::SEMIBOLD))
+                        .font(text_px(11.0, 15.0, weight::SEMIBOLD))
                         .color(t.status_success_fg),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -1218,7 +1218,7 @@ pub fn contact_allow_strip(s: &State, cx: &mut Cx<State>, session_id: &str) -> E
                 .child(icons::x(11.0, t.status_danger_fg))
                 .child(
                     text("Deny")
-                        .font(text_px(11.0, weight::SEMIBOLD))
+                        .font(text_px(11.0, 15.0, weight::SEMIBOLD))
                         .color(t.status_danger_fg),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -1262,7 +1262,7 @@ pub fn stop_hold_menu(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         .child(icons::square(10.0, t.status_danger_fg))
         .child(
             text("Stop")
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.status_danger_fg),
         )
         .child(icons::chevron_down(11.0, t.fg_tertiary))
@@ -1286,7 +1286,7 @@ pub fn stop_hold_menu(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 s.rpc.fire::<methods::Cancel>((
                     sid_stop.clone(),
                     Some(CancelScope::Root),
-                    Some(CancelReason::User),
+                    Some(CancelReason::Stop),
                     Some(false),
                 ));
             },
@@ -1302,7 +1302,7 @@ pub fn stop_hold_menu(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 s.rpc.fire::<methods::Cancel>((
                     sid_hold.clone(),
                     Some(CancelScope::Root),
-                    Some(CancelReason::User),
+                    Some(CancelReason::Stop),
                     Some(true),
                 ));
             },
@@ -1323,7 +1323,7 @@ pub fn stop_hold_menu(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 s.rpc.fire::<methods::Cancel>((
                     sid_tree.clone(),
                     Some(CancelScope::Tree),
-                    Some(CancelReason::User),
+                    Some(CancelReason::Stop),
                     Some(false),
                 ));
             },
@@ -1414,7 +1414,7 @@ fn kv_row(cx: &Cx<State>, label: &str, value: &str) -> El {
         .gap(8.0)
         .child(
             text(label.to_string())
-                .font(text_px(11.0, weight::NORMAL))
+                .font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_tertiary)
                 ,
         )

@@ -606,7 +606,7 @@ fn render_stage_card(
                 el().key(format!("m3d:px:{key}"))
                     .w(if fill { 640.0 } else { 480.0 })
                     .h(if fill { 420.0 } else { 280.0 })
-                    .pixels_fit(&px, SurfaceFit::Contain),
+                    .pixels_fit(&px, SurfaceFit::Fit),
             )
     } else {
         build_geometric_canvas(t, key, &orbit_key, orbit, summary, fill)
@@ -648,7 +648,7 @@ fn render_stage_card(
         .key(format!("m3d:card:{key}"))
         .w_full()
         .min_w(0.0)
-        .clip()
+        .clip_soft(0.0)
         .child(header)
         .child(preset_bar)
         .child(stage_body)
@@ -1176,7 +1176,7 @@ fn build_geometric_canvas(
         .min_w(0.0)
         .fill(t.bg_page)
         .cursor(cursor)
-        .clip()
+        .clip_soft(0.0)
         .child(cv.w_full().h_full())
         .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
             update_orbit(&ok_drag, |o| match d.phase {

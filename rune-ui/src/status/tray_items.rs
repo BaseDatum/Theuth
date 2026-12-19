@@ -597,7 +597,7 @@ fn view_tray_pill(cx: &Cx<State>, session_id: &str, item: &TrayPillItem) -> El {
         .child(dot)
         .child(
             text(item.label.clone())
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .truncate(),
         );
@@ -607,7 +607,7 @@ fn view_tray_pill(cx: &Cx<State>, session_id: &str, item: &TrayPillItem) -> El {
     {
         pill = pill.child(
             text(badge.to_string())
-                .font(text_px(10.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                .font(text_px(10.0, 14.0, weight::MEDIUM).family(crate::theme::font::MONO))
                 .color(t.fg_tertiary)
                 ,
         );
@@ -661,7 +661,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text(format!("+{overflow}"))
-                        .font(text_px(11.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM).family(crate::theme::font::MONO))
                         .color(t.fg_secondary),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -743,7 +743,7 @@ pub fn view_tray_item_row(cx: &Cx<State>, session_id: &str, item: &TrayPillItem)
                 
                 .child(
                     text(badge.to_string())
-                        .font(text_px(10.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                        .font(text_px(10.0, 14.0, weight::MEDIUM).family(crate::theme::font::MONO))
                         .color(t.fg_secondary),
                 ),
         );
@@ -860,7 +860,7 @@ pub fn view_links_card_body(s: &State, cx: &mut Cx<State>, session_id: &str) -> 
                     )
                     .child(
                         text(url_c.clone())
-                            .font(text_px(10.5, weight::NORMAL))
+                            .font(text_px(10.5, 14.5, weight::NORMAL))
                             .color(t.fg_tertiary)
                             .truncate(),
                     ),

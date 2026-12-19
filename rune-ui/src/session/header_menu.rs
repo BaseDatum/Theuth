@@ -332,7 +332,10 @@ pub fn move_targets(mesh: Option<&MeshStatus>, running_jobs: usize, now_ms: u64)
             let detail = if p.reachable {
                 jobs_note.clone()
             } else if p.last_seen_ms > 0 {
-                format!("offline {}", banners::format_ago_ms(p.last_seen_ms, now_ms))
+                format!(
+                    "offline {}",
+                    banners::format_ago_ms(now_ms, p.last_seen_ms as i64)
+                )
             } else {
                 "offline".to_owned()
             };
@@ -900,24 +903,25 @@ fn view_rename_dialog(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         vec![
             button_with(
                 cx,
-                format!("{key}/cancel"),
                 "Cancel",
-                ButtonProps::new().variant(ButtonVariant::Outline),
-                move |s: &mut State, _tx: &mut Tx| {
-                    cancel_header_rename(s, &sid_cancel);
-                },
-            ),
+                ButtonProps::default()
+                    .key(format!("{key}/cancel"))
+                    .variant(ButtonVariant::Outline),
+            )
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                cancel_header_rename(s, &sid_cancel);
+            }),
             button_with(
                 cx,
-                format!("{key}/save"),
                 "Save",
-                ButtonProps::new()
+                ButtonProps::default()
+                    .key(format!("{key}/save"))
                     .variant(ButtonVariant::Default)
                     .disabled(trimmed_empty),
-                move |s: &mut State, _tx: &mut Tx| {
-                    commit_header_rename(s, &sid_save);
-                },
-            ),
+            )
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                commit_header_rename(s, &sid_save);
+            }),
         ],
         DialogFooterProps::default(),
     );
@@ -973,23 +977,25 @@ fn view_delete_dialog(s: &State, cx: &mut Cx<State>, session_id: &str, title: &s
         vec![
             button_with(
                 cx,
-                format!("{key}/cancel"),
                 "Cancel",
-                ButtonProps::new().variant(ButtonVariant::Outline),
-                move |s: &mut State, _tx: &mut Tx| {
-                    close_delete_dialog(s, &sid_cancel);
-                },
-            ),
+                ButtonProps::default()
+                    .key(format!("{key}/cancel"))
+                    .variant(ButtonVariant::Outline),
+            )
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                close_delete_dialog(s, &sid_cancel);
+            }),
             button_with(
                 cx,
-                format!("{key}/confirm"),
                 "Delete",
-                ButtonProps::new().variant(ButtonVariant::Destructive),
-                move |s: &mut State, tx: &mut Tx| {
-                    close_delete_dialog(s, &sid_delete);
-                    delete_session_now(s, sid_delete.clone(), tx);
-                },
-            ),
+                ButtonProps::default()
+                    .key(format!("{key}/confirm"))
+                    .variant(ButtonVariant::Destructive),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                close_delete_dialog(s, &sid_delete);
+                delete_session_now(s, sid_delete.clone(), tx);
+            }),
         ],
         DialogFooterProps::default(),
     );
@@ -1846,7 +1852,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         DropdownMenuProps::default()
             .align(Align::End)
             .min_width(272.0)
-            .max_width(304.0)
             .max_height(560.0)
             .a11y_label("Session menu")
             .on_close(move |s: &mut State, _tx: &mut Tx| {

@@ -126,20 +126,24 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     let parent_for_rows = parent_label.clone();
 
     let v_version = (
-        slice.rows_version,
-        slice.expanded_keys.len(),
-        slice.search_open,
-        slice.search_query.as_str(),
-        slice.search_match_idx,
-        slice.scroll.flash_key.as_deref(),
-        wide,
-        compact,
-        read_only,
-        pane_width.round() as i32,
-        s.session.approvals.len(),
-        s.session.asks.len(),
-        s.session.secrets.len(),
-        s.session.forms.len(),
+        (
+            slice.rows_version,
+            slice.expanded_keys.len(),
+            slice.search_open,
+            slice.search_query.as_str(),
+            slice.search_match_idx,
+            slice.scroll.flash_key.as_deref(),
+            wide,
+        ),
+        (
+            compact,
+            read_only,
+            pane_width.round() as i32,
+            s.session.approvals.len(),
+            s.session.asks.len(),
+            s.session.secrets.len(),
+            s.session.forms.len(),
+        ),
     );
 
     let virtual_list = col()
@@ -192,7 +196,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
 
                 if is_flashing {
                     row_box = row_box
-                        .p(4.0)
+                        .padding(4.0)
                         .radius(radius::MD)
                         .fill(t_row.fg_accent.alpha(0.12))
                         .border(1.0, t_row.fg_accent.alpha(0.45));

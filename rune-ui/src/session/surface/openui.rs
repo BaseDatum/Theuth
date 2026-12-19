@@ -648,7 +648,7 @@ pub fn view_openui_fence(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .press_on_return()
-                .a11y_label("Open as app")
+                .label("Open as app")
                 .on_press(move |s: &mut State| {
                     let pk_done = pk.clone();
                     let app_label = name.clone();
@@ -688,7 +688,7 @@ pub fn view_openui_fence(
             .cursor(Cursor::Pointer)
             .hover_fill(t.bg_layer_2)
             .press_on_return()
-            .a11y_label(if show_src { "Hide source" } else { "Show source" })
+            .label(if show_src { "Hide source" } else { "Show source" })
             .on_press(move |s: &mut State| {
                 s.ui.toggle(toggle_src_key.clone());
             })
@@ -1130,7 +1130,7 @@ fn render_call(
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.bg_layer_2.alpha(0.5))
                     .press_on_return()
-                    .a11y_label(label.clone())
+                    .label(label.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.set_highlighted_index(sk.clone(), idx);
                     })
@@ -1187,7 +1187,7 @@ fn render_call(
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.bg_layer_2.alpha(0.5))
                     .press_on_return()
-                    .a11y_label(title.clone())
+                    .label(title.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.toggle(tk.clone());
                     })
@@ -1314,7 +1314,7 @@ fn render_call(
                 .fill(if is_primary { t.fg_accent } else { t.bg_layer_1 })
                 .border(1.0, if is_primary { t.fg_accent } else { t.border_default })
                 .opacity(0.75)
-                .a11y_label(format!("{label} — {INERT}"))
+                .label(format!("{label} — {INERT}"))
                 .child(
                     text(label)
                         .font(sans(12.0, 16.0, 500.0))
@@ -1392,7 +1392,7 @@ fn render_call(
                         .cursor(Cursor::Pointer)
                         .hover_fill(t.bg_layer_2.alpha(0.6))
                         .press_on_return()
-                        .a11y_label(lbl.clone())
+                        .label(lbl.clone())
                         .on_press(move |s: &mut State| {
                             s.ui.toggle(tk.clone());
                         })
@@ -1465,7 +1465,7 @@ fn render_call(
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.bg_layer_2)
                     .press_on_return()
-                    .a11y_label(title.clone())
+                    .label(title.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.toggle(tk.clone());
                     })

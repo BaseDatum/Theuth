@@ -814,7 +814,7 @@ pub fn view_invoke_group(
                         .w_full()
                         .min_w(0.0)
                         .max_h(160.0)
-                        .p(6.0)
+                        .padding(6.0)
                         .radius(radius::SM)
                         .fill(t.background)
                         .border(1.0, t.border_subtle)

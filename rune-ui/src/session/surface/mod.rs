@@ -71,7 +71,7 @@ pub fn view_fence_fallback(
         .cursor(Cursor::Pointer)
         .hover_fill(t.bg_layer_2.alpha(0.55))
         .press_on_return()
-        .a11y_label(format!("{label} — {toggle_label}"))
+        .label(format!("{label} — {toggle_label}"))
         .on_press(move |s: &mut State| {
             s.ui.toggle(toggle_key.clone());
         })

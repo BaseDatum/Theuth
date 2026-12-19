@@ -277,7 +277,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
         } else {
             0.0
         })
-        .shrink(0.0);
+        .shrink_by(0.0);
 
     let mut header = row()
         .key(format!("{cell_key}:hdr"))
@@ -300,7 +300,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
             text(">")
                 .font(text_xs_mono(weight::SEMIBOLD))
                 .color(t.fg_accent)
-                .shrink(0.0),
+                .shrink_by(0.0),
         )
         .child(
             text(first_line.to_owned())
@@ -315,7 +315,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
             text("failed")
                 .font(text_px(10.5, 13.0, weight::MEDIUM))
                 .color(t.danger)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -325,7 +325,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
                 text(format_duration_ms(end - started_ms))
                     .font(text_px(11.0, 14.0, weight::NORMAL).family(t.font_mono))
                     .color(t.fg_tertiary)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             );
         }
     }
@@ -337,7 +337,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -357,7 +357,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
             .w_full()
             .min_w(0.0)
             .gap(6.0)
-            .p(8.0)
+            .padding(8.0)
             .fill(t.bg_layer_1)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle);
 
@@ -378,7 +378,7 @@ fn view_cell_code(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
                     .min_w(0.0)
                     .max_h(220.0)
                     .scroll(ScrollSpec::default())
-                    .p(8.0)
+                    .padding(8.0)
                     .fill(t.background)
                     .border(1.0, if is_error { t.danger_border } else { t.border_subtle })
                     .radius(t.radius_sm)
@@ -423,7 +423,7 @@ pub(crate) fn view_run_toggle(
         } else {
             0.0
         })
-        .shrink(0.0);
+        .shrink_by(0.0);
 
     let sid = session_id.to_owned();
     let ek = expand_key.to_owned();
@@ -448,7 +448,7 @@ pub(crate) fn view_run_toggle(
         .child(chevron);
 
     if open {
-        r = r.child(icons::wrench(12.0, t.fg_tertiary).shrink(0.0));
+        r = r.child(icons::wrench(12.0, t.fg_tertiary).shrink_by(0.0));
     }
 
     r = r.child(
@@ -475,7 +475,7 @@ pub(crate) fn view_run_toggle(
                 .radius(999.0)
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(if summary.failed == 1 {
                         "1 failed".to_owned()
@@ -494,7 +494,7 @@ pub(crate) fn view_run_toggle(
                 text(format_duration_ms(dur))
                     .font(text_px(11.0, 14.0, weight::NORMAL).family(t.font_mono))
                     .color(t.fg_tertiary)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             );
         }
     }
@@ -506,7 +506,7 @@ pub(crate) fn view_run_toggle(
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -533,7 +533,7 @@ pub(crate) fn view_run_hint(t: &Tok, hint: &RunHintData, key: &str) -> El {
             text(glyph)
                 .font(text_px(11.0, 14.0, weight::MEDIUM))
                 .color(gcol)
-                .shrink(0.0),
+                .shrink_by(0.0),
         )
         .child(
             text(hint.text.clone())

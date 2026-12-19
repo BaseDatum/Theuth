@@ -12,7 +12,7 @@ use crate::theme::{Tok, tok};
 /// `Timeline`, `AnsiLogView`, `CodeEditor`, `ZoomPan`, `Dock`, `TabStrip`) renders with exact
 /// theuth colours and typography.
 pub fn kit(cx: &Cx<State>) -> Kit {
-    kit_for(tok(cx), cx.is_dark())
+    kit_for(tok(cx), cx.system_dark())
 }
 
 /// Build a [`rune_kit::Kit`] from an explicit [`Tok`] and polarity (useful inside builders that

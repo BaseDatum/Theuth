@@ -198,7 +198,7 @@ pub fn view_frame_ext(
         .key(format!("df:frame:{}", cfg.key))
         .w_full()
         .min_w(0.0)
-        .clip()
+        .clip_soft(0.0)
         .child(stage)
         .child(toolbar);
 
@@ -333,7 +333,7 @@ fn build_stage(
         .min_w(0.0)
         .center()
         .cursor(cursor)
-        .clip()
+        .clip_soft(0.0)
         .child(inner)
         .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
             let k = tf_drag_key.clone();
@@ -839,7 +839,7 @@ pub fn svg_preview_el(t: &Tok, key: &str, svg: &str, max_side: u32) -> El {
         el().key(key)
             .w(w.max(64.0))
             .h(h.max(48.0))
-            .pixels_fit(&px, SurfaceFit::Contain)
+            .pixels_fit(&px, SurfaceFit::Fit)
     } else {
         col()
             .key(key)

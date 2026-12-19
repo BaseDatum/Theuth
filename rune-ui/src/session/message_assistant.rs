@@ -376,7 +376,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
                                 .key(format!("{fence_key}/loading"))
                                 .w_full()
                                 .min_w(0.0)
-                                .p(10.0)
+                                .padding(10.0)
                                 .radius(radius::MD)
                                 .fill(t.bg_layer_1)
                                 .border(1.0, t.border_subtle)

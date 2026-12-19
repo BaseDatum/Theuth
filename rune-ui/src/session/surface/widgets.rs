@@ -701,7 +701,7 @@ fn render_widget_node(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_3)
                 .press_on_return()
-                .a11y_label(lbl.clone());
+                .label(lbl.clone());
 
             if let Some(sym) = symbol.as_deref().filter(|s| !s.is_empty()) {
                 btn = btn.child(render_sf_symbol(sym, 12.0, t.fg_accent));

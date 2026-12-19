@@ -116,7 +116,7 @@ fn view_held_row(cx: &Cx<State>, session_id: &str, item: &HeldMessage, now: u64)
                 
                 .child(
                     text("Held")
-                        .font(text_px(10.0, weight::SEMIBOLD))
+                        .font(text_px(10.0, 14.0, weight::SEMIBOLD))
                         .color(t.status_warning_fg),
                 ),
         )
@@ -157,7 +157,7 @@ fn view_held_row(cx: &Cx<State>, session_id: &str, item: &HeldMessage, now: u64)
         .cursor(Cursor::Pointer)
         .child(
             text("Release now")
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.fg_primary),
         )
         .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -181,7 +181,7 @@ fn view_held_row(cx: &Cx<State>, session_id: &str, item: &HeldMessage, now: u64)
         .cursor(Cursor::Pointer)
         .child(
             text("Discard")
-                .font(text_px(11.0, weight::MEDIUM))
+                .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.status_danger_fg),
         )
         .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -224,7 +224,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             .px(4.0)
             .child(
                 text(format!("{} held messages", held.len()))
-                    .font(text_px(11.0, weight::MEDIUM))
+                    .font(text_px(11.0, 15.0, weight::MEDIUM))
                     .color(t.fg_secondary),
             )
             .child(spacer())
@@ -243,7 +243,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .cursor(Cursor::Pointer)
                     .child(
                         text("Release all")
-                            .font(text_px(11.0, weight::MEDIUM))
+                            .font(text_px(11.0, 15.0, weight::MEDIUM))
                             .color(t.fg_primary),
                     )
                     .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -265,7 +265,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .cursor(Cursor::Pointer)
                     .child(
                         text("Discard all")
-                            .font(text_px(11.0, weight::MEDIUM))
+                            .font(text_px(11.0, 15.0, weight::MEDIUM))
                             .color(t.status_danger_fg),
                     )
                     .on_press(move |s: &mut State, _tx: &mut Tx| {

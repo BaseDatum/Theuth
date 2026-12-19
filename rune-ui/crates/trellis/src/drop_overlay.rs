@@ -44,15 +44,15 @@ const MARQUEE_FILL_ALPHA_SCALE: f32 = 0.12;
 
 /// Focus-target (`marquee-target` / `snap-preview`) frame styling (`style.css:767-797`).
 const FOCUS_FRAME_BORDER_PX: f32 = 2.0;
-const FOCUS_FRAME_BORDER_COLOR: Color = Color::srgba_u8(255, 255, 255, 153); // rgba(255,255,255,0.6)
-const FOCUS_FRAME_SHADOW_COLOR: Color = Color::srgba_u8(0, 0, 0, 33); // rgba(0,0,0,0.13)
+fn focus_frame_border_color() -> Color { Color::srgba_u8(255, 255, 255, 153) } // rgba(255,255,255,0.6)
+fn focus_frame_shadow_color() -> Color { Color::srgba_u8(0, 0, 0, 33) } // rgba(0,0,0,0.13)
 const FOCUS_FRAME_RADIUS_EXTRA: f32 = 3.0; // calc(var(--trellis-radius) + 3px)
 
 const FOCUS_PILL_TOP_PX: f32 = 12.0;
 const FOCUS_PILL_PAD_X: f32 = 11.0;
 const FOCUS_PILL_PAD_Y: f32 = 7.0;
 const FOCUS_PILL_RADIUS: f32 = 20.0;
-const FOCUS_PILL_BG: Color = Color::srgba_u8(40, 44, 40, 191); // rgba(40,44,40,0.75)
+fn focus_pill_bg() -> Color { Color::srgba_u8(40, 44, 40, 191) } // rgba(40,44,40,0.75)
 const FOCUS_PILL_BLUR_SIGMA: f32 = 8.0; // CSS backdrop-filter: blur(16px) ≈ 2σ
 const FOCUS_PILL_FONT_SIZE: f32 = 10.0;
 const FOCUS_PILL_TRACKING: f32 = 0.2;
@@ -236,7 +236,7 @@ fn view_focus_target_frame(
         .px(FOCUS_PILL_PAD_X)
         .py(FOCUS_PILL_PAD_Y)
         .radius(FOCUS_PILL_RADIUS)
-        .fill(FOCUS_PILL_BG)
+        .fill(focus_pill_bg())
         .backdrop_blur(FOCUS_PILL_BLUR_SIGMA)
         .child(
             text(label)
@@ -255,13 +255,13 @@ fn view_focus_target_frame(
         .items_center()
         .pt(FOCUS_PILL_TOP_PX)
         .radius(tokens.radius + FOCUS_FRAME_RADIUS_EXTRA)
-        .border(FOCUS_FRAME_BORDER_PX, FOCUS_FRAME_BORDER_COLOR)
+        .border(FOCUS_FRAME_BORDER_PX, focus_frame_border_color())
         .box_shadow(Shadow {
             x: 0.0,
             y: 0.0,
             blur: 0.0,
             spread: 1.0,
-            color: FOCUS_FRAME_SHADOW_COLOR,
+            color: focus_frame_shadow_color(),
             inset: false,
         })
         .inert()

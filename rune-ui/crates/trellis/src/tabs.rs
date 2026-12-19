@@ -912,7 +912,7 @@ pub fn tab_keydown(ws: &mut Workspace, panel_id: &str, event: &KeyEvent) -> bool
         .unwrap_or(0);
     let len = panel.views.len();
 
-    let mut select_index = |ws: &mut Workspace, target: usize| {
+    let select_index = |ws: &mut Workspace, target: usize| {
         let vid = panel.views[target % len].clone();
         ws.select(&vid);
         ws.focus(&vid);

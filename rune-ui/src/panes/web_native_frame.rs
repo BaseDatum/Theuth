@@ -31,8 +31,8 @@ fn synced_frames() -> &'static Mutex<HashMap<String, SyncedNativeFrame>> {
 pub fn same_rect(a: Rect, b: Rect) -> bool {
     (a.x - b.x).abs() < 0.5
         && (a.y - b.y).abs() < 0.5
-        && (a.width - b.width).abs() < 0.5
-        && (a.height - b.height).abs() < 0.5
+        && (a.w - b.w).abs() < 0.5
+        && (a.h - b.h).abs() < 0.5
 }
 
 /// True when any modal overlay, popover, dialog, or sidebar drag is currently occluding
@@ -65,7 +65,7 @@ pub fn sync_native_frame(s: &mut State, web_id: &str, bounds: Rect, visible: boo
         .values()
         .any(|t| matches!(t, crate::panes::PopoutTarget::Web { id, .. } if id == web_id));
 
-    let non_empty = bounds.width >= 2.0 && bounds.height >= 2.0;
+    let non_empty = bounds.w >= 2.0 && bounds.h >= 2.0;
     let effective_visible =
         exists && (mounted_in_panes || popped) && visible && non_empty && !is_occluded(s);
 

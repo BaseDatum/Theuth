@@ -624,6 +624,7 @@ fn render_frame_card(
         types::CallStatus::NeedsApproval => "needs_approval",
         types::CallStatus::Unavailable => "unavailable",
         types::CallStatus::Busy => "running",
+        types::CallStatus::Cancelled => "cancelled",
     });
 
     // Header bar (slim: bg-layer-1, border-b border-border-subtle, px-3 py-1.5)
@@ -830,7 +831,7 @@ fn render_frame_card(
         .w_full()
         .min_w(0.0)
         .radius(if in_fullscreen { 12.0 } else { 12.0 })
-        .clip()
+        .clip_soft(0.0)
         .fill(t.background)
         .border(
             1.0,
@@ -1446,6 +1447,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
             if ev.key == Key::Escape {
                 s.ui.set_open(fk_esc.clone(), false);
                 tx.instant();
+                true
+            } else {
+                false
             }
         })
         .on_press(move |s: &mut State, tx: &mut Tx| {

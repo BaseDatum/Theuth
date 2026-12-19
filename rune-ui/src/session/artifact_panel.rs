@@ -1271,7 +1271,7 @@ fn render_image_viewer(t: &Tok, key: &str, bytes: &[u8], name: &str) -> El {
                     .h((ph as f32).min(720.0))
                     .radius(radius::SM)
                     .clip_rounded(radius::SM)
-                    .pixels_fit(&px, SurfaceFit::Contain),
+                    .pixels_fit(&px, SurfaceFit::Fit),
             )
             .child(
                 text(format!("{name} · {pw} × {ph} px"))
@@ -1371,7 +1371,7 @@ fn render_pdf_viewer(
                     .clip_rounded(radius::SM)
                     .border(1.0, t.border_subtle)
                     .fill(t.bg_page)
-                    .pixels_fit(&px, SurfaceFit::Contain)
+                    .pixels_fit(&px, SurfaceFit::Fit)
             } else {
                 col()
                     .center()

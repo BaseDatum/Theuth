@@ -172,14 +172,14 @@ fn build_drawer_inner(
                 .child(icons::square(9.0, t.status_danger_fg))
                 .child(
                     text("Stop")
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.status_danger_fg),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     s.rpc.fire::<methods::Cancel>((
                         stream_stop.clone(),
                         Some(CancelScope::Root),
-                        Some(CancelReason::User),
+                        Some(CancelReason::Stop),
                         Some(false),
                     ));
                 }),
@@ -251,7 +251,7 @@ fn build_drawer_inner(
                         .fill(color.alpha(0.16))
                         .child(
                             text(label.to_string())
-                                .font(text_px(10.5, weight::SEMIBOLD).family(font::MONO))
+                                .font(text_px(10.5, 14.5, weight::SEMIBOLD).family(font::MONO))
                                 .color(color),
                         ),
                 )
@@ -266,7 +266,7 @@ fn build_drawer_inner(
                         })
                         .child(
                             text(status_word.to_string())
-                                .font(text_px(10.0, weight::MEDIUM))
+                                .font(text_px(10.0, 14.0, weight::MEDIUM))
                                 .color(if running {
                                     t.status_success_fg
                                 } else {
@@ -321,7 +321,7 @@ fn build_drawer_inner(
         .fill(t.bg_layer_1)
         .child(
             text("Read-only stream preview")
-                .font(text_px(11.0, weight::NORMAL))
+                .font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_tertiary)
                 .truncate(),
         )
@@ -345,7 +345,7 @@ fn build_drawer_inner(
                 .child(icons::external_link(11.0, t.fg_primary))
                 .child(
                     text("Open in split pane")
-                        .font(text_px(11.0, weight::MEDIUM))
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.fg_primary),
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {

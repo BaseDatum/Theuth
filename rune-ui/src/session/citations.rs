@@ -348,7 +348,7 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
     };
 
     let trigger_key = format!("{safe_key}/trigger");
-    let open = s.ui.is_popover_open(&popover_key);
+    let open = s.ui.is_open(&popover_key);
     let uri_click = uri_owned.clone();
     let pop_key_toggle = popover_key.clone();
 
@@ -372,7 +372,7 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
             if parse_theuth_href(&uri_click).is_some() {
                 open_theuth_href(st, &uri_click, tx);
             } else {
-                st.ui.toggle_popover(&pop_key_toggle);
+                st.ui.toggle(&pop_key_toggle);
             }
         });
 
@@ -453,7 +453,7 @@ pub fn view_citation_chip(s: &State, cx: &mut Cx<State>, uri: &str, label: &str)
         open,
         pill,
         popover_body,
-        PopoverProps::new()
+        PopoverProps::default()
             .side(Side::Top)
             .width(Some(280.0))
             .padding(10.0)

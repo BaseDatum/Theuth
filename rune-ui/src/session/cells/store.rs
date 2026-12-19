@@ -767,7 +767,7 @@ pub enum LineGuard {
     GateBlocked,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ActiveAsk {
     pub cell_key: String,
     pub line: usize,

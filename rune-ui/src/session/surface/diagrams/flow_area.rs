@@ -393,7 +393,7 @@ fn draw_treemap_cell(
         let mut inner = col()
             .w_full()
             .h_full()
-            .p(5.0)
+            .padding(5.0)
             .gap(1.0)
             .clip_soft(0.0)
             .inert()

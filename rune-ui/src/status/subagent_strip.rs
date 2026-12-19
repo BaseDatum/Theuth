@@ -157,7 +157,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .child(
                     text(format!("+{extra}"))
-                        .font(text_px(10.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                        .font(text_px(10.0, 14.0, weight::MEDIUM).family(crate::theme::font::MONO))
                         .color(t.fg_secondary),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
@@ -246,7 +246,7 @@ pub fn view_card_body(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     
                     .child(
                         text("new")
-                            .font(text_px(10.0, weight::MEDIUM))
+                            .font(text_px(10.0, 14.0, weight::MEDIUM))
                             .color(t.status_info_fg),
                     ),
             );
@@ -304,7 +304,7 @@ pub fn view_card_body(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     .child(icons::archive(11.0, t.fg_secondary))
                     .child(
                         text(format!("Archive finished ({finished_count})"))
-                            .font(text_px(11.0, weight::MEDIUM))
+                            .font(text_px(11.0, 15.0, weight::MEDIUM))
                             .color(t.fg_secondary),
                     )
                     .on_press(move |s: &mut State, _tx: &mut Tx| {

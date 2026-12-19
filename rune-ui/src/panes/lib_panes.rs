@@ -24,7 +24,7 @@ use crate::panes::{
     CHAT_TYPE, CLOSED_MAX, ClosedTile, DRAFT_TYPE, DragPayload, DropEdge, DropPlacement,
     INSET_TARGET, LeafId, PopoutTarget, STORAGE_KEY, SidebarDragState, SidebarDragTarget,
     TileKind, TileRecord, WEB_TYPE, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY,
-    lib_layout_agent, lib_tile_arrival, lib_tile_shell, lib_tiles, pane_leaf,
+    WorkspaceSpaceRecord, lib_layout_agent, lib_tile_arrival, lib_tile_shell, lib_tiles, pane_leaf,
 };
 
 /// Edge band share for sidebar drag-to-split vs center tabbing (`BAND = 0.25` in `lib/panes.ts`).
@@ -874,7 +874,7 @@ fn session_title_for(s: &State, session_id: &str) -> Option<String> {
         .sessions
         .iter()
         .find(|row| row.id == session_id)
-        .and_then(|row| row.title.clone())
+        .map(|row| row.title.clone())
         .filter(|t| !t.trim().is_empty())
 }
 
@@ -2222,14 +2222,14 @@ pub fn switch_space(s: &mut State, space_id: &str, tx: &mut Tx) {
     persist_all_spaces(s);
 
     // Follow space switch route when a real chat session is focused in the incoming space.
-    if let Some(ref foc) = s.panes.focused
-        && !is_draft(foc)
-        && !is_frame(foc)
+    if let Some(foc) = s.panes.focused.clone()
+        && !is_draft(&foc)
+        && !is_frame(&foc)
         && s.route != Route::Session(foc.clone())
     {
         s.route = Route::Session(foc.clone());
         s.rpc.focus_session(Some(foc.clone()));
-        crate::session::ensure_loaded(s, foc);
+        crate::session::ensure_loaded(s, &foc);
         tx.set_title(format!("{} — {foc}", crate::app::WINDOW_TITLE));
     }
 }

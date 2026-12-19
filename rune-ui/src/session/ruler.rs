@@ -249,6 +249,6 @@ fn jump_to_turn(
         slice.scroll.pinned_bottom = false;
         slice.scroll.active_row = row_index;
     }
-    scroll::request_jump(s, session_id, entry_id, tx);
+    scroll::request_jump(s, session_id, entry_id.to_owned(), tx);
     tx.scroll_key_to(row_key, 24.0);
 }

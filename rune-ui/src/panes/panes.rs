@@ -8,8 +8,8 @@
 
 use rune::{Align, Cx, El, TextStyle, Tx, col, el, row, spacer, text};
 use trellis::{
-    BuiltInMenuId, MenuAction, MenuEntry, MenuItem, PanelMenuContext, ViewRenderCtx, ViewRenderer,
-    WorkspaceAccess,
+    BuiltInMenuId, MenuEntry, MenuItem, PanelMenuContext, ViewRenderCtx, ViewRenderer,
+    WorkspaceAccess, menu::MenuAction,
 };
 
 use crate::app::{Route, State};
@@ -213,10 +213,13 @@ pub fn view_empty_workspace(s: &State, cx: &mut Cx<State>) -> El {
             .projects
             .as_ref()
             .is_some_and(|ps| ps.is_empty());
+    let archived = crate::new_chat::pickers::archived_project_names(&s.pickers.projects);
     let default_project = active_space_default_project(
         &s.pickers.lenses,
         &s.pickers.active_lens_id,
-        &s.pickers.projects,
+        &s.pickers.last_project_by_lens,
+        None,
+        &archived,
     );
     let has_multiple_spaces = s.pickers.lenses.iter().filter(|l| !l.archived).count() > 1;
     let space_dot_color = bg_color_for(active_lens.color.as_deref(), t);

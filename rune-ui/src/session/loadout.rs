@@ -334,7 +334,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .w_full()
                 .items_center()
                 .gap(8.0)
-                .p(10.0)
+                .padding(10.0)
                 .radius(t.radius_md)
                 .fill(t.status_danger_bg)
                 .border(1.0, t.status_danger_border)
@@ -580,7 +580,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .w_full()
                 .items_center()
                 .gap(8.0)
-                .p(10.0)
+                .padding(10.0)
                 .radius(t.radius_md)
                 .fill(t.muted.alpha(0.5))
                 .child(icons::info(14.0, t.muted_foreground))
@@ -601,7 +601,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .p(14.0)
+        .padding(14.0)
         .gap(10.0)
         .child(top)
         .child(body)
@@ -661,7 +661,7 @@ pub fn view_restart_dialog(s: &State, cx: &Cx<State>, session_id: &str) -> El {
             text("Loading profiles…")
                 .font(text_xs(weight::NORMAL))
                 .color(t.muted_foreground)
-                .p(8.0),
+                .padding(8.0),
         );
     } else {
         for p in &profiles {
@@ -697,7 +697,7 @@ pub fn view_restart_dialog(s: &State, cx: &Cx<State>, session_id: &str) -> El {
 
     let warning_box = col()
         .w_full()
-        .p(10.0)
+        .padding(10.0)
         .gap(4.0)
         .radius(t.radius_md)
         .fill(t.status_warning_bg)
@@ -843,7 +843,7 @@ fn section_card(t: &Tok, title: &str, count: Option<String>, child: El) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .p(12.0)
+        .padding(12.0)
         .gap(8.0)
         .radius(t.radius_md)
         .fill(t.card)

@@ -224,7 +224,7 @@ pub fn render_tab_icon(s: &State, cx: &mut Cx<State>, ctx: &ViewRenderCtx) -> Op
 
     Some(
         el().key(format!("panes/tab-icon/{}", ctx.view_id))
-            .shrink(0.0)
+            .shrink_by(0.0)
             .center()
             .child(icons::render(glyph, 14.0, color)),
     )

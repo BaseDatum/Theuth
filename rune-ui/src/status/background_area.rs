@@ -334,39 +334,42 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             } else {
                 format!("{}", tr.subagents.len())
             };
+            let body = subagent_strip::view_card_body(s, cx, session_id);
             cards.push(background_card(
                 cx,
                 format!("status/card/subagents/{session_id}"),
                 "subagents",
                 "Subagents",
                 &summary,
-                subagent_strip::view_card_body(s, cx, session_id),
+                body,
             ));
         }
 
         // Docs card
         if !tr.docs.is_empty() {
             let summary = format!("{}", tr.docs.len());
+            let body = tray_items::view_docs_card_body(s, cx, session_id);
             cards.push(background_card(
                 cx,
                 format!("status/card/docs/{session_id}"),
                 "docs",
                 "Documents",
                 &summary,
-                tray_items::view_docs_card_body(s, cx, session_id),
+                body,
             ));
         }
 
         // Links card
         if !tr.links.is_empty() {
             let summary = format!("{}", tr.links.len());
+            let body = tray_items::view_links_card_body(s, cx, session_id);
             cards.push(background_card(
                 cx,
                 format!("status/card/links/{session_id}"),
                 "links",
                 "Links",
                 &summary,
-                tray_items::view_links_card_body(s, cx, session_id),
+                body,
             ));
         }
     }
@@ -569,7 +572,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                         )
                         .child(
                             text(format!("{count} todos"))
-                                .font(text_px(11.0, weight::MEDIUM))
+                                .font(text_px(11.0, 15.0, weight::MEDIUM))
                                 .color(t.fg_secondary),
                         )
                         .on_press(move |s: &mut State, _tx: &mut Tx| {

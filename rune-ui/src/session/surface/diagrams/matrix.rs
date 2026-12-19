@@ -279,7 +279,7 @@ fn render_heatmap(
         .key(format!("{key}/hm-root"))
         .w_full()
         .gap(6.0)
-        .p(12.0)
+        .padding(12.0)
         .fill(pal.card)
         .border(1.0, pal.border_subtle)
         .radius(pal.radius.min(10.0))

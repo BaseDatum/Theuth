@@ -531,7 +531,7 @@ fn from_wire_edge(e: WirePaneEdge) -> lib_panes::PanePlacement {
         WirePaneEdge::Right => lib_panes::PanePlacement::Right,
         WirePaneEdge::Top => lib_panes::PanePlacement::Top,
         WirePaneEdge::Bottom => lib_panes::PanePlacement::Bottom,
-        WirePaneEdge::Tab => lib_panes::PanePlacement::Tab,
+        WirePaneEdge::Tab | WirePaneEdge::Center => lib_panes::PanePlacement::Tab,
     }
 }
 

@@ -526,7 +526,7 @@ fn render_tabs(
             .cursor(Cursor::Pointer)
             .hover_fill(t.bg_layer_2.alpha(0.55))
             .press_on_return()
-            .a11y_label(label.clone())
+            .label(label.clone())
             .on_press(move |s: &mut State| {
                 s.ui.open(tab_state_key.clone());
                 s.ui.set_highlighted_index(tab_state_key.clone(), idx);
@@ -604,7 +604,7 @@ fn render_accordion(
             .cursor(Cursor::Pointer)
             .hover_fill(t.bg_layer_2.alpha(0.5))
             .press_on_return()
-            .a11y_label(title.clone())
+            .label(title.clone())
             .on_press(move |s: &mut State| {
                 s.ui.toggle(toggle_key.clone());
             })
@@ -1962,7 +1962,7 @@ fn render_code(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
         .cursor(Cursor::Pointer)
         .hover_fill(t.bg_layer_2)
         .press_on_return()
-        .a11y_label("Copy code")
+        .label("Copy code")
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.copy(copy_text.clone());
             s.ui.open(copy_state_key.clone());
@@ -2217,7 +2217,7 @@ pub fn render_excerpt(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .press_on_return()
-                .a11y_label("Copy excerpt")
+                .label("Copy excerpt")
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.copy(copy_text.clone());
                     s.ui.open(copy_state_key.clone());
@@ -2307,7 +2307,7 @@ pub fn render_excerpt(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2.alpha(0.5))
                 .press_on_return()
-                .a11y_label(btn_label.clone())
+                .label(btn_label.clone())
                 .on_press(move |s: &mut State| {
                     s.ui.toggle(toggle_key.clone());
                 })
@@ -2405,7 +2405,7 @@ fn render_tree_rows(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2.alpha(0.5))
                 .press_on_return()
-                .a11y_label(label.to_owned())
+                .label(label.to_owned())
                 .on_press(move |s: &mut State| {
                     s.ui.toggle(toggle_key.clone());
                 })
@@ -2525,7 +2525,7 @@ fn render_image(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .press_on_return()
-                .a11y_label(format!("Load image {alt}"))
+                .label(format!("Load image {alt}"))
                 .on_press(move |s: &mut State| {
                     s.ui.open(lk.clone());
                 })
@@ -2582,7 +2582,7 @@ fn render_image(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2.alpha(0.6))
                 .press_on_return()
-                .a11y_label(format!("Open image {alt}"))
+                .label(format!("Open image {alt}"))
                 .on_press(move |_s: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&open_url);
                 })
@@ -2662,7 +2662,7 @@ fn render_link_list(cx: &Cx<State>, props: &Value, key: &str) -> El {
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2.alpha(0.55))
                 .press_on_return()
-                .a11y_label(format!("Open link {label}"))
+                .label(format!("Open link {label}"))
                 .on_press(move |_s: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url_owned);
                 });
@@ -2911,7 +2911,7 @@ fn render_action_button(
             .cursor(Cursor::Pointer)
             .hover_fill(hover)
             .press_on_return()
-            .a11y_label(display_label)
+            .label(display_label)
             .on_press(move |s: &mut State| {
                 if confirm && !s.ui.is_open(&ck) {
                     s.ui.open(ck.clone());
@@ -3026,7 +3026,7 @@ fn render_stream_controls(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .press_on_return()
-                .a11y_label(label.to_owned())
+                .label(label.to_owned())
                 .on_press(move |s: &mut State| {
                     let rk_done = rk.clone();
                     s.rpc.call::<DeckRuntimeControl>((dk.clone(), op), move |s, res, _tx| {

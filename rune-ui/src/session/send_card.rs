@@ -890,7 +890,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
                                 .w_full()
                                 .min_w(0.0)
                                 .max_h(180.0)
-                                .p(6.0)
+                                .padding(6.0)
                                 .radius(radius::SM)
                                 .fill(t.background)
                                 .border(1.0, t.border_subtle)

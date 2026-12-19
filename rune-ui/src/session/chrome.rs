@@ -493,7 +493,7 @@ pub fn view_broadcast_dialog(s: &State, cx: &mut Cx<State>, session_id: &str) ->
                         .w_full()
                         .min_h(56.0)
                         .max_h(160.0)
-                        .p(10.0)
+                        .padding(10.0)
                         .radius(radius::MD)
                         .fill(t.bg_layer_2.alpha(0.6))
                         .border(1.0, t.border_subtle)
@@ -571,7 +571,7 @@ pub fn view_broadcast_dialog(s: &State, cx: &mut Cx<State>, session_id: &str) ->
         format!("session/{session_id}/broadcast-dialog"),
         true,
         body,
-        DialogProps::new()
+        DialogProps::default()
             .max_width(480.0)
             .a11y_label("Broadcast message")
             .on_close(|st: &mut State, _tx: &mut Tx| {

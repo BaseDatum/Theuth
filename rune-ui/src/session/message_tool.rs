@@ -253,18 +253,18 @@ fn view_plain_tool(
             } else {
                 0.0
             })
-            .shrink(0.0)
+            .shrink_by(0.0)
     } else {
-        el().w(12.0).shrink(0.0)
+        el().w(12.0).shrink_by(0.0)
     };
 
     let lead_glyph = if is_child {
         text("\u{21b3}")
             .font(text_xs_mono(weight::NORMAL))
             .color(t.fg_tertiary)
-            .shrink(0.0)
+            .shrink_by(0.0)
     } else {
-        icons::wrench(13.0, t.fg_tertiary).shrink(0.0)
+        icons::wrench(13.0, t.fg_tertiary).shrink_by(0.0)
     };
 
     let mut top_row = row()
@@ -305,7 +305,7 @@ fn view_plain_tool(
                 .radius(999.0)
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text("Error")
                         .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -319,7 +319,7 @@ fn view_plain_tool(
                 .radius(999.0)
                 .fill(t.warning_bg)
                 .border(1.0, t.warning_border)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text("Interrupted")
                         .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -334,7 +334,7 @@ fn view_plain_tool(
                 text(format_duration_ms(end - started_ms))
                     .font(text_px(11.0, 14.0, weight::NORMAL).family(t.font_mono))
                     .color(t.fg_tertiary)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             );
         }
     }
@@ -346,7 +346,7 @@ fn view_plain_tool(
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -427,7 +427,7 @@ fn view_plain_tool(
                         text(glyph)
                             .font(text_px(11.0, 14.0, weight::MEDIUM))
                             .color(gcol)
-                            .shrink(0.0),
+                            .shrink_by(0.0),
                     )
                     .child(
                         text(res)
@@ -476,7 +476,7 @@ fn view_plain_tool(
             .w_full()
             .min_w(0.0)
             .gap(8.0)
-            .p(10.0)
+            .padding(10.0)
             .fill(t.bg_layer_1)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle);
 
@@ -650,7 +650,7 @@ fn view_reminder_card(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
         .gap(7.0)
         .w_full()
         .min_w(0.0)
-        .child(icons::timer(14.0, t.fg_tertiary).shrink(0.0))
+        .child(icons::timer(14.0, t.fg_tertiary).shrink_by(0.0))
         .child(
             text(title)
                 .font(text_xs(weight::MEDIUM))
@@ -663,7 +663,7 @@ fn view_reminder_card(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
                 .py(1.0)
                 .radius(999.0)
                 .fill(badge_bg)
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(badge_label)
                         .font(text_px(10.5, 13.0, weight::MEDIUM))
@@ -678,7 +678,7 @@ fn view_reminder_card(_s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: 
                 .color(t.fg_secondary)
                 .essential(true)
                 .build(&k)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -804,7 +804,7 @@ fn view_copyable_block(
             .min_w(0.0)
             .max_h(max_h)
             .scroll_xy()
-            .p(8.0)
+            .padding(8.0)
             .child(body_el)
     } else {
         col()
@@ -813,7 +813,7 @@ fn view_copyable_block(
             .min_w(0.0)
             .max_h(max_h)
             .scroll(ScrollSpec::default())
-            .p(8.0)
+            .padding(8.0)
             .child(body_el.w_full().wrap_anywhere())
     };
 
@@ -861,7 +861,7 @@ pub(crate) fn extract_tool_call_envs(input: &Value, meta: &Value) -> Vec<String>
 
 /// Renders compact environment chips (`ToolEnvChips`) using semantic theme colors.
 pub(crate) fn render_env_chips(t: &Tok, envs: &[String], key_prefix: &str) -> El {
-    let mut r = row().items_center().gap(4.0).shrink(0.0);
+    let mut r = row().items_center().gap(4.0).shrink_by(0.0);
     for (idx, env) in envs.iter().take(3).enumerate() {
         r = r.child(
             el().key(format!("{key_prefix}:{idx}"))
@@ -870,7 +870,7 @@ pub(crate) fn render_env_chips(t: &Tok, envs: &[String], key_prefix: &str) -> El
                 .radius(999.0)
                 .fill(t.project_faience.alpha(0.14))
                 .border(1.0, t.project_faience.alpha(0.32))
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .child(
                     text(env.clone())
                         .font(text_px(10.0, 12.0, weight::MEDIUM))

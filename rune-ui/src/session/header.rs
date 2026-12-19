@@ -132,7 +132,7 @@ fn view_project_badge(s: &State, cx: &mut Cx<State>, project: &str, key_prefix: 
     let accent = color_for(color_key, t);
     let fill = bg_color_for(color_key, t)
         .map(|c| c.alpha(0.10))
-        .unwrap_or(t.surface_2);
+        .unwrap_or(t.bg_layer_2);
     let border = accent.alpha(0.32);
 
     let pill = row()
@@ -166,7 +166,7 @@ fn view_mode_chip(t: &Tok, mode: &str, key_prefix: &str) -> El {
         .items_center()
         .px(7.0)
         .radius(theme::radius::FULL)
-        .fill(t.surface_2)
+        .fill(t.bg_layer_2)
         .border(1.0, t.border_subtle)
         .shrink_by(0.0)
         .child(
@@ -204,7 +204,7 @@ fn view_engine_chip(
         .fill(if offline {
             t.status_warning_bg
         } else {
-            t.surface_2
+            t.bg_layer_2
         })
         .border(
             1.0,
@@ -977,10 +977,11 @@ pub fn view(
         }
 
         if let Some(proj) = project {
+            let icon = project_icon(s, cx, Some(proj), 16.0);
             rows_vec.push(header_menu::menu_row(
                 cx,
                 format!("{pop_key}/row-project"),
-                Some(project_icon(s, cx, Some(proj), 16.0)),
+                Some(icon),
                 "Project",
                 Some(proj.to_owned()),
                 None,

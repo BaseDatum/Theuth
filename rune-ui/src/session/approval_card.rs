@@ -1255,7 +1255,7 @@ pub fn view(
     )));
 
     if offers_always_ask(&approval.tool) {
-        entries.push(DropdownEntry::Separator(dropdown_menu_separator(cx)));
+        entries.push(DropdownEntry::Separator);
         let sid_aa = approval.session_id.clone();
         let tool_aa = approval.tool.clone();
         let id_aa = approval.id.clone();

@@ -421,7 +421,7 @@ fn jump_to_current_match(s: &mut State, session_id: &str, scroll_key: &str, tx: 
         sl.scroll.active_row = target.row_index;
     }
     if let Some(eid) = target.entry_id.as_deref() {
-        scroll::request_jump(s, session_id, eid, tx);
+        scroll::request_jump(s, session_id, eid.to_owned(), tx);
     }
     tx.scroll_key_center_at(target.row_key, 240.0);
 }

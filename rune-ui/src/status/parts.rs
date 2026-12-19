@@ -340,7 +340,7 @@ pub fn status_inline_action(
     let label_s = label.into();
     let _ = hover_fg;
     row()
-        .key(key)
+        .key(key.into())
         .role("button")
         .label(label_s.clone())
         .h(16.0)
@@ -526,7 +526,7 @@ pub fn icon_close_button(
 ) -> El {
     let t = tok(cx);
     row()
-        .key(key)
+        .key(key.into())
         .role("button")
         .label(a11y_label.into())
         .size(size, size)

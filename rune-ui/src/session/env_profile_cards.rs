@@ -677,7 +677,7 @@ fn env_draft_card(
         let mut list = col()
             .w_full()
             .radius(8.0)
-            .clip()
+            .clip_soft(0.0)
             .fill(t.background)
             .border(1.0, t.border_subtle);
 
@@ -1568,7 +1568,10 @@ fn parse_env_request(input: &Value, output: Option<&str>) -> EnvRequestReceipt {
 
     if names.is_empty() {
         for n in activated.iter().chain(denied.iter()) {
-            push_unique(n);
+            let tr = n.trim();
+            if !tr.is_empty() && !names.iter().any(|x| x == tr) {
+                names.push(tr.to_owned());
+            }
         }
     }
 
@@ -2868,7 +2871,7 @@ fn profile_draft_card(
                         .w_full()
                         .h(6.0)
                         .radius(3.0)
-                        .clip()
+                        .clip_soft(0.0)
                         .fill(t.bg_layer_2)
                         .child(
                             el().grow(ratio)
