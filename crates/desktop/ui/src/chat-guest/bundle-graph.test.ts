@@ -67,3 +67,12 @@ test.runIf(existsSync(ASSET))('the committed guest.html carries no JSON-RPC clie
     expect(html.includes(marker), marker).toBe(false)
   }
 })
+
+// The chat host pins the page's inline script by the hash of its bytes, but the browser hashes the script as the HTML
+// parser leaves it: a NUL becomes U+FFFD and CR/CRLF become LF. Either in the page means the CSP blocks its one script
+// and the guest sees a blank page.
+test.runIf(existsSync(ASSET))('the committed guest.html has no byte the HTML parser rewrites (NUL, CR)', () => {
+  const html = readFileSync(ASSET, 'utf8')
+  expect(html.indexOf('\0'), 'U+0000').toBe(-1)
+  expect(html.indexOf('\r'), 'CR').toBe(-1)
+})

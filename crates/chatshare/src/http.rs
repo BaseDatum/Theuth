@@ -365,7 +365,8 @@ fn csp_head(html: &str) -> String {
 }
 
 /// Base64 SHA-256 of the text of every inline `<script>` (one without `src`) in `html`, in page
-/// order, as a CSP `'sha256-…'` source wants it: the exact bytes between `>` and `</script>`.
+/// order, as a CSP `'sha256-…'` source wants it: the bytes between `>` and `</script>` as the
+/// browser hashes them, after the HTML parser's normalisation ([`as_parsed`]).
 fn inline_script_hashes(html: &str) -> Vec<String> {
     use sha2::Digest as _;
     let lower = html.to_ascii_lowercase();
@@ -380,13 +381,36 @@ fn inline_script_hashes(html: &str) -> Vec<String> {
         };
         let attrs = &lower[open + "<script".len()..tag_end];
         if !has_src(attrs) {
-            let text = &html.as_bytes()[tag_end + 1..close];
-            let digest = sha2::Sha256::digest(text);
+            let text = as_parsed(&html.as_bytes()[tag_end + 1..close]);
+            let digest = sha2::Sha256::digest(&text);
             out.push(data_encoding::BASE64.encode(&digest));
         }
         at = close + "</script".len();
     }
     out
+}
+
+/// Script text as the HTML parser hands it to the browser: CRLF and lone CR become LF (input
+/// stream preprocessing) and NUL becomes U+FFFD (script data state). Hashing the raw bytes instead
+/// pins a script the browser never sees, and the CSP blocks the page's own script. The guest
+/// bundle build refuses both bytes, so this is the borrowed path in practice.
+fn as_parsed(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !raw.iter().any(|&b| b == 0 || b == b'\r') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut bytes = raw.iter().copied().peekable();
+    while let Some(b) = bytes.next() {
+        match b {
+            0 => out.extend_from_slice("\u{FFFD}".as_bytes()),
+            b'\r' => {
+                bytes.next_if_eq(&b'\n');
+                out.push(b'\n');
+            }
+            b => out.push(b),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// A lowercased `<script …>` attribute string has a `src` attribute.
@@ -696,6 +720,55 @@ mod tests {
             "{csp}"
         );
         assert!(csp_head("<p>no scripts</p>").contains("script-src 'none';"));
+    }
+
+    /// An inline script as the browser hashes it for CSP: the HTML parser's input normalisation
+    /// turns CRLF and lone CR into LF, and in script data a NUL becomes U+FFFD.
+    fn browser_text(raw: &str) -> String {
+        raw.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\0', "\u{FFFD}")
+    }
+
+    fn sha256_b64(s: &str) -> String {
+        use sha2::Digest as _;
+        data_encoding::BASE64.encode(&sha2::Sha256::digest(s.as_bytes()))
+    }
+
+    /// A raw NUL (a minifier's template literal) or CR in the script must not leave the CSP
+    /// pinning bytes the browser never hashes: the page's only script would be blocked.
+    #[test]
+    fn csp_hashes_the_script_as_the_html_parser_leaves_it() {
+        let script = "const k=(a,b)=>`\0${a}\0${b}`;\r\nlet c=1;\rgo(k)\r";
+        let page = format!("<!doctype html><script type=\"module\">{script}</script><p>\0\r</p>");
+        assert_eq!(
+            inline_script_hashes(&page),
+            vec![sha256_b64(&browser_text(script))]
+        );
+        assert_eq!(
+            inline_script_hashes("<script>a()</script>"),
+            vec![sha256_b64("a()")]
+        );
+    }
+
+    /// The page `/c/` serves pins its own inline module script as the browser will hash it.
+    #[tokio::test]
+    async fn served_guest_page_pins_its_script_as_parsed() {
+        let html = crate::backend::GUEST_HTML;
+        let r = Router::new(html, Arc::new(Fake::default()));
+        let resp = call(&r, req(Method::GET, "/c/", &[], Bytes::new())).await;
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let open = html.find("<script type=\"module\"").unwrap();
+        let start = open + html[open..].find('>').unwrap() + 1;
+        let end = start + html[start..].find("</script>").unwrap();
+        let want = format!(
+            "script-src 'sha256-{}';",
+            sha256_b64(&browser_text(&html[start..end]))
+        );
+        assert!(csp.contains(&want), "want {want}\n got {csp}");
     }
 
     /// 251 §6: every response, refusals and 404s included, carries the security headers; files

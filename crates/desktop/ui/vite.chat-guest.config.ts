@@ -9,6 +9,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
+import { inlineSafeScripts, refuseParserRewrites } from './src/chat-guest/inline-script'
 import { FORBIDDEN, GUEST_SHIMS } from './src/chat-guest/shims/map'
 
 const src = normalizePath(fileURLToPath(new URL('./src', import.meta.url)))
@@ -52,7 +53,17 @@ const openui = (): Plugin => ({
 })
 
 export default defineConfig({
-  plugins: [guestShims(), openui(), react(), tailwindcss(), viteSingleFile({ removeViteModuleLoader: true })],
+  // `inlineSafeScripts` escapes the raw controls the minifier leaves before `viteSingleFile` inlines the script, and
+  // `refuseParserRewrites` (after it) fails the build on a page the HTML parser would change under the CSP hash.
+  plugins: [
+    guestShims(),
+    openui(),
+    react(),
+    tailwindcss(),
+    inlineSafeScripts(),
+    viteSingleFile({ removeViteModuleLoader: true }),
+    refuseParserRewrites(),
+  ],
   resolve: {
     alias: [
       { find: '@', replacement: src },
@@ -76,6 +87,9 @@ export default defineConfig({
     chunkSizeWarningLimit: 100_000,
     rollupOptions: {
       input: html,
+      // Non-ASCII in strings, templates and regexes as `\u` escapes: the hashed script bytes then do not depend on how
+      // the page's text is decoded.
+      output: { charset: 'ascii' },
     },
   },
 })
