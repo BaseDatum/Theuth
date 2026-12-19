@@ -18616,8 +18616,6 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 [[package]]
 name = "microsandbox"
 version = "0.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fa1732d150d73830c6d083af563c397de5284ae7ea788dffb8a5228d67113a1"
 dependencies = [
  "age",
  "astral-tokio-tar",
@@ -27003,6 +27001,7 @@ dependencies = [
  "croner",
  "dirs 7.0.0",
  "figment",
+ "futures",
  "genai",
  "gray_matter",
  "humantime",
