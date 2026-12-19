@@ -249,9 +249,111 @@ fn run_inner() -> Result<(), String> {
         "[live-check] 16) subscribe_events: sub_id={sub_id}, initial_events={initial_events}, typed_events={typed_events}"
     );
 
+    // 17) Load a real existing session through the typed client & run the Surface 3 session reducer/store
+    let target_session = sessions
+        .iter()
+        .find(|s| s.parent.is_none() && !s.archived && !s.title.trim().is_empty())
+        .or_else(|| sessions.iter().find(|s| s.parent.is_none()))
+        .or_else(|| sessions.first());
+
+    let mut session_entries_total = 0usize;
+    let mut session_jobs_count = 0usize;
+    let mut session_artifacts_count = 0usize;
+
+    if let Some(sess) = target_session {
+        let sid = sess.id.clone();
+        let loaded = rpc
+            .call::<methods::LoadSession>((sid.clone(), None, Some(80), None))
+            .map_err(|e| format!("load_session({sid}) failed: {e}"))?;
+
+        let mut test_state = crate::app::State::default();
+        crate::session::store::apply_initial_loaded(&mut test_state, &sid, loaded, false);
+
+        if let Some(slice) = test_state.session.slices.get(&sid) {
+            let mut by_kind: std::collections::BTreeMap<&'static str, usize> =
+                std::collections::BTreeMap::new();
+            for e in &slice.entries {
+                let k = match &e.kind {
+                    crate::session::EntryKind::User { .. } => "User",
+                    crate::session::EntryKind::Assistant { .. } => "Assistant",
+                    crate::session::EntryKind::Reasoning { .. } => "Reasoning",
+                    crate::session::EntryKind::Tool { .. } => "Tool",
+                    crate::session::EntryKind::Peer { .. } => "Peer",
+                    crate::session::EntryKind::Engine { .. } => "Engine",
+                    crate::session::EntryKind::Desk { .. } => "Desk",
+                    crate::session::EntryKind::Wake { .. } => "Wake",
+                    crate::session::EntryKind::StreamStart { .. } => "StreamStart",
+                    crate::session::EntryKind::Resume { .. } => "Resume",
+                    crate::session::EntryKind::Lost { .. } => "Lost",
+                    crate::session::EntryKind::Child { .. } => "Child",
+                    crate::session::EntryKind::Autoresearch { .. } => "Autoresearch",
+                    crate::session::EntryKind::Moved { .. } => "Moved",
+                    crate::session::EntryKind::EngineRestart { .. } => "EngineRestart",
+                    crate::session::EntryKind::ContactInbox { .. } => "ContactInbox",
+                    crate::session::EntryKind::ContactMessage { .. } => "ContactMessage",
+                    crate::session::EntryKind::File { .. } => "File",
+                    crate::session::EntryKind::CellResult { .. } => "CellResult",
+                    crate::session::EntryKind::ParentView { .. } => "ParentView",
+                    crate::session::EntryKind::Vision { .. } => "Vision",
+                    _ => "Other",
+                };
+                *by_kind.entry(k).or_insert(0) += 1;
+            }
+            session_entries_total = slice.entries.len();
+            println!(
+                "[live-check] 17) load_session({sid}): title={:?}, model={:?}, project={:?}, running={}, entries={}, rows={}, loaded={}, todos={}, by_kind={by_kind:?}",
+                slice.title,
+                slice.model,
+                slice.project,
+                slice.running,
+                slice.entries.len(),
+                slice.rows.len(),
+                slice.loaded,
+                slice.todos.len(),
+            );
+        }
+
+        let jobs = rpc
+            .call::<methods::ListJobs>((sid.clone(),))
+            .map_err(|e| format!("list_jobs({sid}) failed: {e}"))?;
+        session_jobs_count = jobs.len();
+
+        let artifacts = rpc
+            .call::<methods::ListArtifacts>((Some(sid.clone()), None, Some(50), None, None))
+            .map_err(|e| format!("list_artifacts({sid}) failed: {e}"))?;
+        session_artifacts_count = artifacts.len();
+        println!(
+            "[live-check] 18) session_extras({sid}): jobs={}, artifacts={}",
+            session_jobs_count, session_artifacts_count
+        );
+    } else {
+        println!("[live-check] 17) load_session: skipped (0 sessions in engine)");
+    }
+
+    // 19) Status bar read-only RPCs (pause_all_get, share_list, events_receiver_status, events_list, desktop_status)
+    let pause_all = rpc
+        .call::<methods::PauseAllGet>(())
+        .map(|p| p.paused)
+        .unwrap_or(false);
+    let shares = rpc.call::<methods::ShareList>(()).unwrap_or_default();
+    let active_shares = shares.len();
+    let rx_status = rpc.call::<methods::EventsReceiverStatus>(()).ok();
+    let endpoints = rpc.call::<methods::EventsList>(()).unwrap_or_default();
+    let desktop_status = rpc
+        .call::<methods::DesktopStatus>((None, None))
+        .ok();
+    println!(
+        "[live-check] 19) status_bar: pause_all={}, public_shares={}, events_receiver_state={:?}, webhook_endpoints={}, desktop_viewing={}",
+        pause_all,
+        active_shares,
+        rx_status.as_ref().map(|r| &r.state),
+        endpoints.len(),
+        desktop_status.is_some(),
+    );
+
     rpc.close();
     println!(
-        "[live-check] OK (read-only): models={}, projects={}, sessions={}, spaces={}, agents={}, decks={} (pinned={}), docs={}, live_counts={}, attention={}, tree_rows={}",
+        "[live-check] OK (read-only): models={}, projects={}, sessions={}, spaces={}, agents={}, decks={} (pinned={}), docs={}, live_counts={}, attention={}, tree_rows={}, session_entries={}, jobs={}, artifacts={}, active_shares={}",
         models.len(),
         projects.len(),
         sessions.len(),
@@ -263,6 +365,10 @@ fn run_inner() -> Result<(), String> {
         live_counts.len(),
         attention.len(),
         rows.len(),
+        session_entries_total,
+        session_jobs_count,
+        session_artifacts_count,
+        active_shares,
     );
     Ok(())
 }

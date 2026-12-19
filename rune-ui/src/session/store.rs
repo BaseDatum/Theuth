@@ -321,7 +321,7 @@ fn seed_slice_from_sidebar(s: &mut State, session_id: &str) {
     }
 }
 
-fn apply_initial_loaded(s: &mut State, session_id: &str, loaded: Loaded, is_reload: bool) {
+pub(crate) fn apply_initial_loaded(s: &mut State, session_id: &str, loaded: Loaded, is_reload: bool) {
     let mut entries = crate::session::reduce::from_history_page(&loaded.history);
     crate::session::reduce::fold_cells(&mut entries);
     if !loaded.running {
