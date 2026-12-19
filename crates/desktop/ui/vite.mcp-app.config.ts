@@ -1,6 +1,6 @@
 // Dedicated single-file Vite config for the `ui://theuth/json-render.html` MCP App (design 246 §5).
 // Emits one self-contained HTML file (bundled elkjs, zero external assets) that `just mcp-app-bundle`
-// writes to `crates/mcp-server/assets/json-render.html` for `include_str!`.
+// writes to `crates/mcp-server/assets/json-render.html` (gzipped into `t` by the crate's `build.rs`).
 
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'

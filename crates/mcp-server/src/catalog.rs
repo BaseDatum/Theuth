@@ -4,6 +4,7 @@
 //! and artifact tools (§12.5); results pass the vault's redaction like tool output; every call
 //! appends one audit line.
 
+use std::io::Read as _;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -32,8 +33,19 @@ pub const MAX_LIMIT: u32 = 200;
 pub const JSON_RENDER_RESOURCE_URI: &str = "ui://theuth/json-render.html";
 /// 246 §2: SEP-1865 MCP App MIME type.
 pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
-/// 246 §5: compiled single-file HTML bundle for `ui://theuth/json-render.html`.
-pub const JSON_RENDER_HTML: &str = include_str!("../assets/json-render.html");
+/// 246 §5: compiled single-file HTML bundle for `ui://theuth/json-render.html`
+/// (`assets/json-render.html`, gzipped by `build.rs`), inflated once on first use.
+pub fn json_render_html() -> &'static str {
+    static HTML: LazyLock<String> = LazyLock::new(|| {
+        let gz: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/json-render.html.gz"));
+        let mut html = String::new();
+        flate2::read::GzDecoder::new(gz)
+            .read_to_string(&mut html)
+            .expect("build.rs gzipped the UTF-8 json-render.html");
+        html
+    });
+    &HTML
+}
 /// 246 §5: catalog components excluded from `render_ui` (3D artifacts & Deck-only controls).
 pub const RENDER_UI_EXCLUDED_COMPONENTS: [&str; 5] = [
     "Model3D",
@@ -786,7 +798,7 @@ pub fn mcp_app_resources() -> Vec<Resource> {
         Resource::new(JSON_RENDER_RESOURCE_URI, "theuth_json_render")
             .with_description("Interactive renderer for theuth's 57-component json-render catalog")
             .with_mime_type(MCP_APP_MIME_TYPE)
-            .with_size(JSON_RENDER_HTML.len() as u64)
+            .with_size(json_render_html().len() as u64)
             .with_meta(mcp_app_resource_meta()),
     ]
 }
@@ -800,7 +812,7 @@ pub fn read_mcp_app_resource(uri: &str) -> Result<ReadResourceResult, ErrorData>
         ));
     }
     Ok(ReadResourceResult::new(vec![
-        ResourceContents::text(JSON_RENDER_HTML, JSON_RENDER_RESOURCE_URI)
+        ResourceContents::text(json_render_html(), JSON_RENDER_RESOURCE_URI)
             .with_mime_type(MCP_APP_MIME_TYPE)
             .with_meta(mcp_app_resource_meta()),
     ]))
@@ -1991,6 +2003,12 @@ mod mcp_app_tests {
                     meta.as_ref().unwrap().0.get("ui"),
                     Some(&json!({ "csp": {}, "prefersBorder": false }))
                 );
+                let committed = std::fs::read_to_string(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/assets/json-render.html"
+                ))
+                .unwrap();
+                assert_eq!(*text, committed, "the gzipped bundle inflates to the committed one");
                 let head = text.get(..256).unwrap_or(text).to_ascii_lowercase();
                 assert!(head.contains("<!doctype html>"), "expected HTML5 doctype");
                 assert!(

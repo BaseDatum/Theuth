@@ -1,6 +1,6 @@
 // Design 251 §7 lane 3: single-file Vite config for the chat-share guest page. Emits one self-contained HTML file
 // (every script and style inline, no external asset, so the chat host's CSP can pin the script by hash) that
-// `just chat-guest-bundle` writes to `crates/chatshare/assets/guest.html` for `include_str!`.
+// `just chat-guest-bundle` writes to `crates/chatshare/assets/guest.html` (gzipped into `t` by the crate's `build.rs`).
 // Modelled on `vite.mcp-app.config.ts`; the shim map lives in `src/chat-guest/shims/map.ts` so the import-graph test
 // walks exactly what this build resolves.
 

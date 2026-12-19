@@ -313,7 +313,7 @@ mount's `stop_token` and wraps the body in `until_stopped`. With no handler inst
 
 ### HTTP router (`crates/chatshare/src/http.rs`, lane 2)
 
-`http::Router::new(include_str!("../assets/guest.html"), backend)` and
+`http::Router::new(guest_html(), backend).with_gzipped(GUEST_HTML_GZ)` and
 `router.handle(req, rest, visitor, stop)` from the `ChatHandler::handle` implementation. The
 router does every HTTP-level check (routes, methods, same-origin, JSON type, the 4 KiB body cap,
 the WebSocket handshake with 64 KiB messages, the 200-socket engine cap, the security headers)
@@ -343,7 +343,7 @@ returns 404.
 
 | method | path | body | answer |
 |---|---|---|---|
-| GET | `/c/` | — | The guest bundle (`crates/chatshare/assets/guest.html`, `include_str!`). One identical page for every share. The token is in the fragment, so it never reaches the server, logs, or Referer. Sent gzipped (`Content-Encoding: gzip`, compressed once) when `Accept-Encoding` takes gzip; `Vary: Accept-Encoding`. |
+| GET | `/c/` | — | The guest bundle (`crates/chatshare/assets/guest.html`, gzipped into `t` by `build.rs`). One identical page for every share. The token is in the fragment, so it never reaches the server, logs, or Referer. Sent gzipped (`Content-Encoding: gzip`, the build-time gzip as is) when `Accept-Encoding` takes gzip; `Vary: Accept-Encoding`. |
 | POST | `/c/api/open` | `{"token":"<22 b64url>"}` | No key: `200 {"share":"<id>","mode":"observe"\|"interact","key":false,"title":"<session title, redacted>","expires_ms":n}`. With a key: `200 {"key":true,"mode":…}` and nothing else (no title, id, expiry or count before the key is accepted; the title arrives in `welcome`). The chat host (`http.rs` `pre_auth`) cuts every `200 open` answer that is not exactly `"key":false` to that shape, whatever the backend returned. `404 {"error":"gone"}` (unknown, ended, or expired; the answers are indistinguishable). |
 | POST | `/c/api/join` | `{"token":…, "key":"ABCD-EFGH"\|null, "name":"Ana"}` | `200 {"grant":"<43 b64url>","guest":"g_1a2b3c4d","expires_ms":n}`; `401 {"error":"bad_key","left":k}`; `429 {"error":"locked","retry_ms":n}`; `404 {"error":"gone"}` |
 | GET | `/c/ws` (Upgrade: websocket) | — | WebSocket; the first frame must be `hello` (below). |
@@ -932,7 +932,7 @@ Verified against `crates/share-edge` (lane 2, code only, nothing deployed):
 
 **Relay:** no change.
 
-**Engine release:** the guest bundle ships inside the engine binary (`include_str!`), so it ships
+**Engine release:** the guest bundle ships inside the engine binary (gzipped by `build.rs`), so it ships
 with a normal release. `just chat-guest-bundle` must be re-run when `src/chat-guest/**` changes;
 lane 3 adds a CI check that the committed artifact matches a fresh build, the way the
 `mcp-app-bundle` artifact is handled.

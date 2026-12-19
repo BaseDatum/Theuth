@@ -647,7 +647,7 @@ async fn mcp_app_http_and_stdio_bridge_parity() {
             text, mime_type, ..
         } => {
             assert_eq!(mime_type.as_deref(), Some(catalog::MCP_APP_MIME_TYPE));
-            assert_eq!(text, catalog::JSON_RENDER_HTML);
+            assert_eq!(text, catalog::json_render_html());
         }
         other => panic!("expected text resource contents, got {other:?}"),
     }
