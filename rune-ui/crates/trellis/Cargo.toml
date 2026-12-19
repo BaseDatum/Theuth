@@ -1,0 +1,13 @@
+[package]
+name = "trellis"
+version = "0.3.0"
+edition = "2024"
+publish = false
+description = "Standalone, content-agnostic tiling workspace layout crate porting @danfessler/trellis 0.3.0 to Rune."
+
+# Standalone crate invariant: depends ONLY on rune + serde + serde_json.
+# ZERO dependencies on theuth-rune (no wire, rpc, session, sidebar, or tile types).
+[dependencies]
+rune = { path = "../../../../../misc/rune/crates/rune" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

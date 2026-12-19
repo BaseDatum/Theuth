@@ -46,6 +46,9 @@ pub struct State {
     pub slash: crate::composer::slash::SlashState,
     pub meta: crate::composer_meta::MetaState,
     pub ui: crate::ui::UiState,
+    pub panes: crate::panes::PanesState,
+    pub session: crate::session::SessionState,
+    pub status: crate::status::StatusState,
 }
 
 impl Default for State {
@@ -66,6 +69,9 @@ impl Default for State {
             slash: crate::composer::slash::SlashState::default(),
             meta: crate::composer_meta::MetaState::default(),
             ui: crate::ui::UiState::default(),
+            panes: crate::panes::PanesState::default(),
+            session: crate::session::SessionState::default(),
+            status: crate::status::StatusState::default(),
         };
         crate::sidebar::prefs::hydrate_state(&mut state);
         crate::sidebar::sync_header_flags(&mut state);
@@ -101,6 +107,8 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
             s.sidebar.store.unread.remove(id);
             s.rpc.focus_session(Some(id.clone()));
             crate::composer_meta::fetch_for_session(s, id.clone());
+            crate::panes::open_chat(s, id.clone(), tx);
+            crate::session::ensure_loaded(s, id);
             tx.set_title(format!("{WINDOW_TITLE} — {id}"));
         }
     }
@@ -117,6 +125,9 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
     crate::composer::slash::on_event(s, ev, tx);
     crate::composer_meta::on_event(s, ev, tx);
     crate::ui::on_event(s, ev, tx);
+    crate::panes::on_event(s, ev, tx);
+    crate::session::on_event(s, ev, tx);
+    crate::status::on_event(s, ev, tx);
 }
 
 /// Kick off every lane's initial RPC fetches once after frame 1 (`App::on_ready`).
@@ -129,6 +140,9 @@ pub fn start_lanes(s: &mut State) {
     crate::composer::slash::start(s);
     crate::composer_meta::start(s);
     crate::ui::start(s);
+    crate::panes::start(s);
+    crate::session::start(s);
+    crate::status::start(s);
 }
 
 /// `AppSpec::setup` callback (runs once at startup with the event-loop waker).
@@ -140,13 +154,33 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms());
     let composer_changed = crate::composer::poll(s, now, tx);
     let sidebar_changed = crate::sidebar::poll(s, now, tx);
-    meta_changed || composer_changed || sidebar_changed
+    let panes_changed = crate::panes::poll(s, now, tx);
+    let session_changed = crate::session::poll(s, now, tx);
+    let status_changed = crate::status::poll(s, now, tx);
+    meta_changed
+        || composer_changed
+        || sidebar_changed
+        || panes_changed
+        || session_changed
+        || status_changed
+}
+
+/// Global keyboard shortcut preview: pane shortcuts run before sidebar shortcuts.
+fn on_key_preview(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    crate::panes::on_key(s, k, tx) || crate::sidebar::on_key(s, k, tx)
 }
 
 /// Root view: window background + native vibrancy underlay, desktop left sidebar / icon rail beside
-/// the routed content (`SidebarInset`), and portaled overlay hosts.
+/// the routed content (`SidebarInset`), global 22 px bottom `StatusBar`, and portaled overlay hosts.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     configure_cx(cx);
+
+    if let Some(win_key) = cx.window_key()
+        && win_key != "main"
+    {
+        return overlay_hosts(crate::panes::popout::view_window(s, cx, win_key));
+    }
+
     let t = tok(cx);
 
     // Match `liquid-glass.css` `--lg-alpha-content: 90%` when native macOS vibrancy is live, and
@@ -170,7 +204,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let route_content = match &s.route {
         Route::NewChat => crate::new_chat::new_chat_pane(s, cx),
-        Route::Session(id) => session_placeholder(s, cx, id),
+        Route::Session(id) => {
+            if !s.panes.leaves.is_empty() || s.panes.floating_dock.open {
+                crate::panes::view(s, cx)
+            } else {
+                crate::session::view_live_session(s, cx, id, id, true, false)
+            }
+        }
     };
 
     // Each route places `.window_drag()` solely on its empty flex-1 header spacer so interactive
@@ -195,12 +235,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layout = row()
         .key("app/layout")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0);
     if show_sidebar {
         layout = layout.child(crate::sidebar::view(s, cx));
     }
     layout = layout.child(shell);
+
+    let mut frame = col()
+        .key("app/frame")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(layout);
+
+    if !s.status.bar_hidden {
+        frame = frame.child(crate::status::view_status_bar(s, cx));
+    }
 
     let mut root = el()
         .key("app/window")
@@ -210,8 +261,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .system_material(SystemMaterial::Sidebar)
         .fill(t.background)
-        .on_key_preview(crate::sidebar::on_key)
-        .child(layout);
+        .on_key_preview(on_key_preview)
+        .child(frame);
 
     if s.pickers.create_project_open {
         root = root.child(crate::new_chat::pickers::project_create_dialog(s, cx));
@@ -220,7 +271,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     overlay_hosts(root)
 }
 
-/// Placeholder surface for `Route::Session(id)` (sessions transcript is surface 3).
+/// Placeholder surface for `Route::Session(id)` (superseded by Surface 3 `panes` / `LiveSession`).
+#[allow(dead_code)]
 fn session_placeholder(s: &State, cx: &mut Cx<State>, id: &str) -> El {
     let t = tok(cx);
     let insets = cx.chrome_insets();

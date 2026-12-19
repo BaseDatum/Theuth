@@ -14,10 +14,14 @@ mod composer_meta;
 mod icons;
 mod live_check;
 mod new_chat;
+mod panes;
 mod rpc;
 mod scenes;
+mod session;
 mod sidebar;
+mod status;
 mod theme;
+mod theme_kit;
 mod ui;
 mod wire;
 

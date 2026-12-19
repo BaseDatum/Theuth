@@ -6,9 +6,12 @@ publish = false
 
 # Own workspace: the theuth workspace never sees rune or this target dir.
 [workspace]
+members = [".", "crates/trellis"]
 
 [dependencies]
 rune = { path = "../../../misc/rune/crates/rune", features = ["woff2", "native-file-dialog", "tooling"] }
+rune-kit = { path = "../../../misc/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax", "mermaid", "math", "chart", "media-viewer", "table", "timeline", "zoom-pan", "shell-layout", "ansi-log", "code-editor", "serde"] }
+trellis = { path = "crates/trellis" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = "0.24"

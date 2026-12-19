@@ -47,16 +47,90 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         "sidebar-spaces",
         crate::sidebar::scenes::scene_sidebar_spaces,
     ),
+    // Surface 3 — Session view, Panes/Tabs, Status Bar
+    (
+        "session-kitchen-sink",
+        crate::session::scenes::scene_session_kitchen_sink,
+    ),
+    (
+        "session-kitchen-sink-dark",
+        crate::session::scenes::scene_session_kitchen_sink_dark,
+    ),
+    (
+        "session-tools-family",
+        crate::session::scenes::scene_session_tools_family,
+    ),
+    (
+        "session-approvals-asks",
+        crate::session::scenes::scene_session_approvals_asks,
+    ),
+    (
+        "session-surface-core",
+        crate::session::scenes::scene_session_surface_core,
+    ),
+    (
+        "session-surface-diagrams",
+        crate::session::scenes::scene_session_surface_diagrams,
+    ),
+    (
+        "session-artifacts-media",
+        crate::session::scenes::scene_session_artifacts_media,
+    ),
+    (
+        "session-cells-peers",
+        crate::session::scenes::scene_session_cells_peers,
+    ),
+    (
+        "session-header-panels",
+        crate::session::scenes::scene_session_header_panels,
+    ),
+    (
+        "panes-split-2x2",
+        crate::panes::scenes::scene_panes_split_2x2,
+    ),
+    (
+        "panes-split-2x2-dark",
+        crate::panes::scenes::scene_panes_split_2x2_dark,
+    ),
+    (
+        "panes-drag-overlay",
+        crate::panes::scenes::scene_panes_drag_overlay,
+    ),
+    ("panes-empty", crate::panes::scenes::scene_panes_empty),
+    (
+        "status-bar-full",
+        crate::status::scenes::scene_status_bar_full,
+    ),
+    (
+        "status-bar-menus",
+        crate::status::scenes::scene_status_bar_menus,
+    ),
+    (
+        "status-tray-expanded",
+        crate::status::scenes::scene_status_tray_expanded,
+    ),
+    (
+        "status-stream-drawer",
+        crate::status::scenes::scene_status_stream_drawer,
+    ),
+    (
+        "status-bar-dark",
+        crate::status::scenes::scene_status_bar_dark,
+    ),
 ];
 
 /// Default colour polarity for each scene when `--theme` is not passed on the command line.
 ///
 /// Headless Rune defaults to dark when `--theme` is omitted; returning `Some("light")` for light
-/// scenes and `Some("dark")` for `new-chat-dark` / `sidebar-open-dark` lets `app::scene_theme_argv`
-/// match each scene's intended theme while still respecting any explicit `--theme light|dark` flag.
+/// scenes and `Some("dark")` for dark scenes lets `app::scene_theme_argv` match each scene's
+/// intended theme while still respecting any explicit `--theme light|dark` flag.
 pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
     match name {
-        "new-chat-dark" | "sidebar-open-dark" => Some("dark"),
+        "new-chat-dark"
+        | "sidebar-open-dark"
+        | "session-kitchen-sink-dark"
+        | "panes-split-2x2-dark"
+        | "status-bar-dark" => Some("dark"),
         "new-chat"
         | "new-chat-typing"
         | "new-chat-offline"
@@ -67,7 +141,22 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "sidebar-rail"
         | "sidebar-rail-popover"
         | "sidebar-library"
-        | "sidebar-spaces" => Some("light"),
+        | "sidebar-spaces"
+        | "session-kitchen-sink"
+        | "session-tools-family"
+        | "session-approvals-asks"
+        | "session-surface-core"
+        | "session-surface-diagrams"
+        | "session-artifacts-media"
+        | "session-cells-peers"
+        | "session-header-panels"
+        | "panes-split-2x2"
+        | "panes-drag-overlay"
+        | "panes-empty"
+        | "status-bar-full"
+        | "status-bar-menus"
+        | "status-tray-expanded"
+        | "status-stream-drawer" => Some("light"),
         _ => None,
     }
 }
@@ -164,6 +253,8 @@ fn fixture_models() -> Vec<ModelInfo> {
 pub(crate) fn seed_connected_new_chat(s: &mut State) {
     s.conn = ConnState::Open;
     s.route = Route::NewChat;
+    // Surface 1 & 2 scenes were captured prior to the Surface 3 global bottom StatusBar.
+    s.status.bar_hidden = true;
 
     // Surface 1 scenes render full-window with sidebar closed and rail disabled.
     s.sidebar.shell.open = false;

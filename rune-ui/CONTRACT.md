@@ -761,3 +761,721 @@ Done in skeleton (integrator-owned):
 8. **No `println!` / no unsafe / no raw hex colours**:
    Keep `#![forbid(unsafe_code)]`; pull every colour from `crate::theme::tok(cx)` (or `Tok` copy); use `crate::icons::*` or `rune::Shape` canvases.
 
+
+---
+
+# Surface 3: panes, session view, status bar
+
+Surface 3 completes the interactive desktop workspace of `theuth`, split into four cleanly decoupled parts:
+- **Part A1 — Standalone Trellis Crate (`rune-ui/crates/trellis/`)**: an independent, content-agnostic tiling workspace crate porting `@danfessler/trellis` 0.3.0 (`dist/index.js` 5,220 lines, `dist/index.d.ts` 567 lines, `dist/style.css` 951 lines) and `@danfessler/trellis-react` 0.3.0 one-to-one to Rune. It depends **ONLY** on `rune`, `serde`, and `serde_json` — **zero dependencies on `theuth`** (no wire, rpc, session, sidebar, or tile types). Generic over host application state `S` via `ViewRenderer<S>` and `WorkspaceAccess<S>`, it owns the layout tree (`SplitNode`, `PanelNode`, `StageNode`, `FloatingPanel`, `HiddenPanel`), `LayoutDocument` sanitization/normalization, spatial navigation & maximize/frame mode, pointer/keyboard resize with seam snapping, tab strips & context menus, drag-and-drop with live reflow `DROP_SLOT` & drop-zone overlays, pop-out hooks, persistence/serialization, keymap & gesture keys, all 4 stock themes (`Dark`, `Light`, `Frost`, `Onyx`) + `--trellis-*` token overrides, and exact `motion.ts` physics (`RectSpring`, `LayoutTween`, `DOCK_EASE`).
+- **Part A2 — Theuth Panes & Tiles Adapter (`rune-ui/src/panes/`)**: one Rust file per React adapter file (`lib/panes.ts`, `lib/tiles.ts`, `lib/tile-arrival.ts`, `lib/tile-shell.ts`, `lib/layout-agent.ts`, `lib/popout.ts`, `components/chat/Panes.tsx`, `pane-leaf.tsx`, `PopoutButton.tsx`, `WebFrame.tsx`, `web-native-frame.ts`, `components/tiles/*` including all 22 `kinds/*.tsx`, and `components/chat/floating/*`). Wraps `trellis::Workspace`, maps theuth tile kinds (`chat`, `draft`, `web`, and `tile:<kind>`), Space layout memory, sidebar split/drag hooks, `PanesTabClose` rules, agent `pane_manage` / `show_*` layout commands, and secondary pop-out windows via `Tx::open_shared_window`. Unported surface tile kinds (notes editor, whiteboard, decks, terminals, settings, browser, codemap, VM, window, plugin, skill, tasks-graph, new-task) render inside a real `TileFrame` with a clearly-marked placeholder body and complete pane/tab chrome. `src/panes/tests.rs` pins all 9 theuth Trellis test suites.
+- **Part B — The Session View (`rune-ui/src/session/`)**: replaces `app::session_placeholder` with full `LiveSession` (`Route::Session(id)` and chat pane leaves), history loading + live `subscribe_events` reduction, virtualized `Transcript` with scroll anchoring / follow-on-stream / jump-to-latest / load-earlier / Grok turn ruler / entrance animations, session `Header` + menus + `MemoryPanel` + `LoadoutHost` + `ContextView` + sheets + banners, and **every** row, card, block, fence renderer (`json-render` full 62-component catalog, `openui`, `mermaid`, `typst`, `model3d`, runnable `cells`, `widgets`), media viewer/player, approval/ask/secret card, and session-mode `Composer`. **Decoupling invariant**: `src/session/` is just one kind of content rendered inside a Trellis view via `src/panes/pane_leaf.rs`, and `src/session/` MUST NEVER import `trellis`.
+- **Part C — Status Bar & Composer Strips/Pills (`rune-ui/src/status/`)**: the 22 px global bottom `StatusBar` (`WorkspaceChip`, `PauseAll`, `NoticeHistory`, `StatusDot`, `QueuedChip`, `NeedsYou`, Plucked-Cord sparkline, `DesktopViewingPill`, `PublicSharePill`, `EventsChip`), the session composer-above strip & Folded Horizon `BackgroundArea`/`BackgroundCard` drawer (`TrayItems`, `SubagentStrip`, `DocsTray`, `LinksTray`, `HeldStrip`, `AdvisorPill`, `WebPill`, `DoubleChip`, `ToolEnvChips`, `ContactAllowStrip`, `Pulse`), `StreamRail` + `StreamHeaderPills` + `StreamDrawer`, and session-mode `Composer` wiring (queued sends, stop/hold, held deadline).
+
+No local checkout of `anomalyco/opencode` exists in this workspace (`/Users/sky/Develop/misc/rune` only includes `rune-theme-opencode`); Surface 3 does **not** add an `opencode` dependency and instead builds directly on `rune`, `rune-kit` styled with theuth's `Tok` palette via `crate::theme_kit::kit(cx)`, and our standalone `trellis` crate.
+
+---
+
+## 3.1 Crate & Feature Reuse Map
+
+| Render Kind / Feature | Rune Crate & Feature | Primary APIs Used |
+| --- | --- | --- |
+| Assistant & user markdown, GFM tables, lists, footnotes, inline code, links, streaming incremental cache | `rune-kit` (`markdown`, `syntax`, `math`) | `rune_kit::Markdown`, `MarkdownStyle`, `kit(cx)` |
+| Syntax-highlighted code blocks & file viewer (`FileView`, `FileViewCard`, `CellEditor`) | `rune-kit` (`syntax`, `code-editor`) | `rune_kit::syntax`, `rune_kit::CodeEditor`, `CodeView` |
+| Unified & split code diffs (`DiffView`, `DiffViewCard`, `DiffBody`, `json-render` `Diff`) | `rune-kit` (`diff` via `syntax` / core) | `rune_kit::diff::{DiffView, PreparedDiff, DiffLook}` |
+| Mermaid diagrams (`Mermaid.tsx`, `MermaidView`, markdown `mermaid` fence) | `rune-kit` (`mermaid`) | `rune_kit::mermaid` (17 native diagram types) |
+| LaTeX / display math inside markdown fences | `rune-kit` (`math`) | Built into `rune_kit::Markdown` sandboxed ratex-math |
+| Charts (`BarChart`, `LineChart` in `surface/diagrams/`) | `rune-kit` (`chart`) | `rune_kit::BarChart`, `rune_kit::LineChart` |
+| Structured tables (`Table` in `surface/registry.tsx`, `ContextView`) | `rune-kit` (`table`) | `rune_kit::Table`, `TableStyle` |
+| Timelines (`Timeline`, `TimelineAxis`, `Gantt` helpers) | `rune-kit` (`timeline`) | `rune_kit::timeline::Timeline` |
+| Pan/zoom diagrams & large SVGs (`DiagramFrame`, `Graph`, `Sequence`, `TreeDiagram`, `Treemap`, `Sankey`) | `rune-kit` (`zoom-pan`) + `rune::Canvas`/`Shape` | `rune_kit::zoom_pan::ZoomPan` |
+| Image viewer, compare wipe slider, lightbox, annotations (`ImageMediaCard`, `ImageCompareCard`, `ImageGalleryLightbox`, `AnnotationLayer`) | `rune-kit` (`media-viewer`) + `rune` (`png`, `jpeg`, `webp`, `gif`, `svg-raster`) | `rune_kit::media_viewer::{MediaViewer, MediaViewerState, ViewerMode, WipeOrientation, AnnotationTool, AnnotationStroke, ViewerCamera, hit_test_wipe_handle}` |
+| PDF previews (`ArtifactsCard`, `MediaTile`, `Attachments`) | `rune` (`pdf-preview` enabled by default) | Rune native PDF page rasterizer + page pager |
+| Video & audio playback (`MediaPlayerCard`, `VideoCard`, `AudioCard`) | `rune` (`media`, `macos-media` enabled by default; re-exports `rune-media-av` / `rune-media-surface`) | Native AVFoundation/Metal player surfaces + waveform peaks canvas; headless scenes render deterministic poster/waveform frame |
+| ANSI job logs & cell stdout/stderr (`TerminalViewer`, `JobLogTile`, `ansi-output`) | `rune-kit` (`ansi-log`) | `rune_kit::ansi_log::{AnsiLog, AnsiLogView}` |
+| Standalone tiling workspace, tab strips, splits, resize, DnD overlays, maximize/stage, persistence, keymaps | `trellis` (`rune-ui/crates/trellis`, depends ONLY on `rune`, `serde`, `serde_json`) | `trellis::{Workspace, WorkspaceAccess, ViewRenderer, workspace_view, LayoutDocument, ThemeTokens}` — 1:1 port of `@danfessler/trellis` 0.3.0 |
+| Virtualized transcript, scroll anchoring, stick-to-bottom | `rune` (`virtual-list` enabled by default) | `El::virtual_rows`, `El::virtual_rows_version`, `El::virtual_rows_append_only`, `El::virtual_rows_prefix_version`, `ScrollSpec::stick_bottom`, `El::stick_bottom_stop_at`, `Tx::read_anchors`, `Tx::scroll_to_anchor`, `Tx::scroll_to_bottom`, `Tx::release_stick_bottom` |
+| Pop-out windows (`PopoutButton`, `TileFrame` popOut) | `rune` (`desktop-shell` enabled by default) | `Tx::open_shared_window`, `SharedWindowSpec<State>`, `Cx::window_key`, `Tx::window_key` |
+| Animations, `RectSpring`/`LayoutTween`, & Plucked-Cord spring | `rune` (`rune-motion` re-exported) | `Spring`, `Anim`, `Curve::tween`, `LoopSpec`, `El::transition_motion`, `El::frame_motion`, `Tx::motion` |
+
+---
+
+## 3.2 Module Layout
+
+```text
+rune-ui/crates/trellis/           # Part A1 — Standalone content-agnostic Trellis 0.3.0 crate (ZERO theuth deps)
+  Cargo.toml                      # Depends ONLY on `rune`, `serde`, `serde_json`
+  src/
+    lib.rs                        # Public API re-exports matching `@danfessler/trellis/dist/index.d.ts` 1:1
+    model.rs                      # [trellis-model] All core data types, traits (`ViewRenderer<S>`), options, events
+    tree.rs                       # [trellis-model] Pure tree ops (split, insert, move, remove, collapse, normalize)
+    document.rs                   # [trellis-model] LayoutDocument queries, PanelLocation, empty_document, cloning
+    builder.rs                    # [trellis-model] Declarative LayoutSpec builder (`spec::*`, `create_document`)
+    sanitize.rs                   # [trellis-model] Document sanitizer (orphans, empty panels, weights, floating/hidden, missing types)
+    spatial.rs                    # [trellis-model] Directional neighbor search (2D rect geometry) + seam detection
+    view.rs                       # [trellis-model] View registry, ViewRules/ViewAllow resolution, ViewInstance lifetime & reuse policy
+    layout.rs                     # [trellis-layout-resize] Recursive pixel rect solver (`layout_rects`), LayoutMetrics, stage/framing rects
+    resize.rs                     # [trellis-layout-resize] Interactive split divider drag, min-size clamping, double-click equalize, seam snap
+    navigation.rs                 # [trellis-layout-resize] Focus/select, cycle, directional nav, maximize/frame toggle, Stage & Hidden dock/restore
+    workspace.rs                  # [trellis-layout-resize] `Workspace` controller + `WorkspaceAccess<S>` + `workspace_view` root Rune renderer
+    tabs.rs                       # [trellis-tabs] Tab strip (`auto`/`always`/`never`), overflow scroll, inactive-tab close without activate, tab reorder
+    panel.rs                      # [trellis-tabs] Panel chrome, floating panel window frame + 8-edge resize, hidden dock pills, focus ring
+    menu.rs                       # [trellis-tabs] Built-in panel & tab context menus (split H/V, float/dock, maximize, close, close others, custom hooks)
+    popout_hooks.rs               # [trellis-tabs] Host-supplied pop-out / tear-off request hooks (`PopoutRequest`)
+    dnd.rs                        # [trellis-dnd] Drag state machine (6 px threshold, tab reorder, panel/edge/center/float targets, live reflow `DROP_SLOT`, 350 ms click suppress)
+    drop_overlay.rs               # [trellis-dnd] Ghost preview (380x260 compact, 280 ms pickup / 150 ms settle), drop-slot highlight, source-slot fade
+    persist.rs                    # [trellis-persist-keys] StorageBackend (`MemoryStorage`, `FileStorage`), debounced save/load, schema version & migration
+    keymap.rs                     # [trellis-persist-keys] 19 default commands, Mod/Alt/Shift combo matcher, `format_combo`, custom keymap overrides
+    gestures.rs                   # [trellis-persist-keys] Modifier gesture keys (float, swap, copy, force-tab, force-split) + pointer hit helpers
+    tests.rs                      # [trellis-persist-keys] Standalone unit & headless tests pinning `@danfessler/trellis` 0.3.0 semantics
+    style.rs                      # [trellis-style-motion] All 4 built-in themes (Dark/Light/Frost/Onyx), `ThemeTokens`, CSS var parity (`style.css`)
+    motion.rs                     # [trellis-style-motion] `RectSpring` (k=210, c=29), `LayoutTween` (460 ms easeOutQuint), `trellis-appear` (220 ms), `DOCK_EASE`
+
+rune-ui/src/
+  theme_kit.rs                    # Kit bridge (`theme_kit::kit(cx)`), `trellis_tokens(&Tok, dark) -> trellis::ThemeTokens`, `chart_palette`
+  panes/                          # Part A2 — Theuth adapter layer (1 Rust file per React file)
+    mod.rs                        # Frozen seams: `PanesState`, `TileKind` (24), `TileRecord`, `DragPayload`, `DropEdge`, `PopoutTarget`, app entrypoints
+    lib_panes.rs                  # [panes-adapter-core] Port of `lib/panes.ts`: wraps `trellis::Workspace`, Space layouts, closed stack, sidebar drag, serialize/apply
+    lib_tiles.rs                  # [panes-adapter-core] Port of `lib/tiles.ts`: deterministic tile IDs, tile store, refresh/retarget, open_tile
+    lib_tile_arrival.rs           # [panes-adapter-core] Port of `lib/tile-arrival.ts`: arrival tracking & unseen badge pulse
+    lib_tile_shell.rs             # [panes-adapter-core] Port of `lib/tile-shell.ts`: tile shell insets & header metrics
+    lib_layout_agent.rs           # [panes-adapter-core] Port of `lib/layout-agent.ts`: `LayoutCommandRequested`/`Resolved` -> `answer_layout_command` RPC
+    panes.rs                      # [panes-adapter-core] Port of `components/chat/Panes.tsx`: mounts `trellis::workspace_view` via `TheuthViewRenderer`, EmptyWorkspace, sidebar drag overlay
+    pane_leaf.rs                  # [panes-adapter-core] Port of `components/chat/pane-leaf.tsx`: dispatches `chat` -> `crate::session::view_live_session`, `draft`, `web`, `tile:<kind>`
+    tests.rs                      # [panes-adapter-core] Headless tests pinning all 9 theuth Trellis test suites
+    lib_popout.rs                 # [panes-adapter-tiles] Port of `lib/popout.ts`: `SharedWindowSpec` secondary window builder & window-key routing
+    popout_button.rs              # [panes-adapter-tiles] Port of `components/chat/PopoutButton.tsx`
+    web_frame.rs                  # [panes-adapter-tiles] Port of `components/chat/WebFrame.tsx`
+    web_native_frame.rs           # [panes-adapter-tiles] Port of `components/chat/web-native-frame.ts`
+    tiles/
+      mod.rs                      # [panes-adapter-tiles] Tile module exports
+      tile_frame.rs               # [panes-adapter-tiles] Port of `components/tiles/TileFrame.tsx` (52 px header chrome, sidebar toggle, back, title/meta, controls, popOut, close)
+      tile_context.rs             # [panes-adapter-tiles] Port of `components/tiles/tile-context.tsx` (`TileContext`, `TileAlone`)
+      registry.rs                 # [panes-adapter-tiles] Port of `components/tiles/registry.ts` (tile kind -> real Surface 3 body or clearly-marked placeholder)
+      open.rs                     # [panes-adapter-tiles] Port of `components/tiles/open.ts` (open helpers + `talk_pane_to_keep`)
+      host.rs                     # [panes-adapter-tiles] Port of `components/tiles/TileHost.tsx`
+      types.rs                    # [panes-adapter-tiles] Port of `components/tiles/types.ts`
+      kinds/
+        mod.rs                    # [panes-adapter-tiles] Re-exports all 22 kind modules
+        archive.rs, artifact.rs, browser.rs, codemap.rs, context.rs, diagram.rs, diff.rs, file.rs, jobs.rs, media.rs, memory.rs, new_task.rs, note.rs, plugin.rs, prompt.rs, skill.rs, tasks_graph.rs, terminals.rs, view.rs, vm.rs, whiteboard.rs, window.rs  # [panes-adapter-tiles] 1 file per `components/tiles/kinds/*.tsx`
+    floating/
+      mod.rs                      # [panes-adapter-tiles] Floating chat dock exports
+      floating_composer_dock.rs   # [panes-adapter-tiles] Port of `components/chat/floating/FloatingComposerDock.tsx`
+      reply_bubble.rs             # [panes-adapter-tiles] Port of `components/chat/floating/ReplyBubble.tsx`
+      session_chip.rs             # [panes-adapter-tiles] Port of `components/chat/floating/SessionChip.tsx`
+      open_session.rs             # [panes-adapter-tiles] Port of `components/chat/floating/openSession.ts`
+      use_close_on_canvas.rs      # [panes-adapter-tiles] Port of `components/chat/floating/useCloseOnCanvas.ts`
+      use_turn_reply.rs           # [panes-adapter-tiles] Port of `components/chat/floating/useTurnReply.ts`
+    scenes.rs                     # [s3-scenes] Panes headless scenes (2x2 split + tab groups, drag overlay, empty workspace, light & dark)
+
+  session/                        # Part B — Live session view, transcript, all cards/blocks/fences/banners (ZERO `trellis` imports)
+    mod.rs                        # Frozen seams: SessionState, SessionSlice, Entry, EntryKind (26), Row (8), CardCtx, dispatch signatures
+    store.rs                      # [session-store] Per-session slice storage, load_session pagination, freshness guard, pinning
+    reduce.rs                     # [session-store] Full subscribe_events reducer (deltas, tool lifecycle, prompts, turns, subagents, artifacts, cells)
+    rows.rs                       # [session-store] Entry -> Row folding (ToolRunCard runs, ActivityGroupCard groups, Gaps, Groups, Batches, Prompts, Forms)
+    approvals_store.rs            # [session-store] Pending approvals, approval groups, secret batching, asks, element forms, RPC resolvers
+    describe.rs                   # [session-store] Tool/entry one-line summaries, editDiff builder, injected tag parsers (voice/spoken/meeting/broadcast)
+    scroll.rs                     # [session-store] Scroll anchor tracking, stick-bottom state machine, jump requests, entrance tracker
+    live_session.rs               # [session-transcript-messages] LiveSession shell (Header + Banners + Transcript + StreamRail + BackgroundArea + ComposerRow)
+    transcript.rs                 # [session-transcript-messages] Virtualized transcript (`El::virtual_rows`), stick-bottom, jump-to-latest, load-earlier, fork divider, NextSteps, PendingNoteBubble, live activity bar
+    message.rs                    # [session-transcript-messages] Message dispatcher across all 26 EntryKind variants + Tombstone + Card + AskedDuring + PromptCard + FormPromptCard
+    ruler.rs                      # [session-transcript-messages] Grok-style right-edge turn ruler ticks & jump-on-click
+    search_session.rs             # [session-transcript-messages] In-session find bar (Cmd+F), match navigation, highlight state
+    chrome.rs                     # [session-transcript-messages] ObservedBar, BroadcastDialog, Reserve, Stamp, disclosure, ShakeFence, subscription-limit notice
+    message_user.rs               # [session-transcript-messages] MessageUser bubble, attachments, edit/resend/fork affordances, voice note/spoken rendering
+    message_assistant.rs          # [session-transcript-messages] MessageAssistant streaming markdown (`rune_kit::Markdown`), streaming caret, custom fence dispatch (json-render, openui, mermaid, typst, model3d, cell), action bar (copy, speak, fork, branch), Stamp
+    message_reasoning.rs          # [session-transcript-messages] MessageReasoning collapsible thinking block (streaming pulse, duration, auto-collapse)
+    message_simple.rs             # [session-transcript-messages] MessageCompacted, MessageInfo, MessageVision, AdvisorNoteCard, StreamNoteRow, MeetingCard, LongText
+    error_card.rs                 # [session-transcript-messages] ErrorCard (rate limit, auth, context overflow, `<message_file>` attachment, retry/switch model)
+    citations.rs                  # [session-transcript-messages] `theuth://` CitationLink chips, hover previews, TaskKeyText resolution, Attachments & AttachChip
+    header.rs                     # [session-header] 52 px session Header (title, edit, badges, mode/project, StreamHeaderPills, PopoutButton, actions, HeaderMenu)
+    header_menu.rs                # [session-header] HeaderMenu + session-mode SessionMenu (rename, pin, fork, rewind, share, memory, context, prompt, loadout, jobs, tools, messaging, archive, delete)
+    memory_panel.rs               # [session-header] MemoryPanel (facts, episodes, epochs, context overrides, harvester status)
+    loadout.rs                    # [session-header] LoadoutHost, LoadoutPanel, RestartDialog (profiles, tool overrides, restart with profiles)
+    sheets.rs                     # [session-header] ToolsSheet, MessagingSheet, JobsSheet
+    context_view.rs               # [session-header] Model's-eye ContextViewBody, PromptViewBody, WindowBar, BlockCard, token breakdown
+    banners.rs                    # [session-header] ResumeBanner, OrphansBanner, PauseAllBanner, OwnerOfflineCard, CommunicationNotice, FallbackNotice, AgentTileBanner, SharedBanner, PrivateStrip, UnreachableCard
+    message_peer.rs               # [session-peers-harness] MessagePeer, GuestMessage, PeerGroup, peer identity colours & provenance
+    peers.rs                      # [session-peers-harness] Peers panel, RosterCard, PresenceChip, ContactFiles
+    send_card.rs                  # [session-peers-harness] SendCard, SentResults, jump-to-peer-message
+    harness_cards.rs              # [session-peers-harness] All 13 harness cards (Autoresearch, Broadcast, ChildLost, ChildState, ContactInbox, ContactMessage, Desk, EngineRestart, Moved, ParentView, Resume, StreamStart, Wake)
+    share_chat.rs                 # [session-peers-harness] ShareChatDialog & live chat-share guest management (`chatshare/*`)
+    misc_cards.rs                 # [session-peers-harness] BoardCard, BoardQuoteCard, InvokeCard, SkillCard
+    message_tool.rs               # [session-tools-core] MessageTool dispatcher (all 22+ specialized tool families + PlainTool + ReminderCard)
+    tool_run_card.rs              # [session-tools-core] ToolRunCard (folded consecutive tool calls; collapsed chevron/summary/chips/spinner, expanded real nested cards)
+    activity_group_card.rs        # [session-tools-core] ActivityGroupCard (folded non-prose activity group with real nested expansion)
+    code_cards.rs                 # [session-tools-core] DiffView, DiffViewCard, FileViewCard, DiffBody (`rune_kit::diff::DiffView`), FileView (`rune_kit::syntax`)
+    job_card.rs                   # [session-tools-core] JobCard, ScrapeCard, ScreenContextCard, ShowTimeCard, ViewOpenedCard
+    mcp_app_card.rs               # [session-tools-rich] McpAppFrame / McpAppCard (interactive MCP app tool call status, controls, open-in-tile)
+    view_cards.rs                 # [session-tools-rich] WebViewCard, PtyViewCard, WindowViewCard, NoteViewCard, WhiteboardViewCard, DesktopHandoffCard, BrowserLive, BrowserTargets, TerminalViewer (`rune_kit::ansi_log`)
+    web_archive_card.rs           # [session-tools-rich] WebArchiveCard (snapshot selector, page preview, open archive tile)
+    share_publish_card.rs         # [session-tools-rich] SharePublishCard, SharePublishApproval (`public-share/*`)
+    env_profile_cards.rs          # [session-tools-rich] Inline EnvRequest/EnvDraft/EnvLogin/ProfileDraft tool cards
+    approval_card.rs              # [session-approvals] ApprovalCard (single tool approval: approve/once/session/always/deny + reason + countdown + diff preview)
+    approval_group_card.rs        # [session-approvals] ApprovalGroupCard (multi-item grouped approvals, per-item overrides, collapseAfter)
+    batch_approval_card.rs        # [session-approvals] BatchApprovalCard (batched secret approvals, allowSessionRemember, seal timer)
+    ask_card.rs                   # [session-approvals] AskCard (pending multi-question form + draft persistence) & AnsweredAskCard
+    element_form_card.rs          # [session-approvals] ElementFormCard (structured dynamic form requested by agent -> answer_element_form)
+    secret_cards.rs               # [session-approvals] SecretRequestCard (entry/expiry/destination/unlock) & SecretShowCard (timed reveal/copy)
+    todo_card.rs                  # [session-approvals] TodoCard (task list progress bar, status icons, collapse/expand)
+    artifact_card.rs              # [session-artifacts] ArtifactCard (code/html/svg/mermaid/pdf/csv/markdown/image preview, version switcher, export, open in tile/panel)
+    artifact_panel.rs             # [session-artifacts] ArtifactPanel (side sheet when not tileable), ArtifactsCard (tray summary), HtmlPage, Viewer, ArchiveView
+    mermaid_card.rs               # [session-artifacts] Mermaid.tsx & MermaidView (`rune_kit::mermaid` + source toggle + fullscreen DiagramTile)
+    typst_card.rs                 # [session-artifacts] TypstBlock + TypstDocPane / TypstPage / PageStrip / Present (renders compiled SVG/PNG pages via `typst_render` RPC)
+    model3d_card.rs               # [session-artifacts] Model3dFence + model3d stage/toolbar/camera-preset/export (renders engine-baked preview PNGs via `model_render` + interactive preset/orbit RPC calls)
+    diagram_frame.rs              # [session-artifacts] DiagramFrame (zoom/pan via `rune_kit::zoom_pan`, copy/export SVG, open DiagramTile) & FenceSnapshot responder
+    media_image.rs                # [session-media] ImageMediaCard (zoom/pan via `rune_kit::media_viewer`, caption, open MediaTile)
+    media_compare.rs              # [session-media] ImageCompareCard (before/after wipe slider via `rune_kit::media_viewer::ViewerMode::Wipe`)
+    media_gallery.rs              # [session-media] ImageGalleryLightbox (grid + filmstrip + keyboard nav + zoom)
+    media_player.rs               # [session-media] MediaPlayerCard, VideoCard, AudioCard (transport, scrub bar, waveform peaks, captions, thumbnails, speed/volume/mute)
+    media_annotations.rs          # [session-media] AnnotationLayer (draw/pin/text/eraser strokes synced via media_notes RPC)
+    surface/
+      mod.rs                      # [session-surface-core] SurfaceSpec, SurfaceNode, FenceContext, JsonRenderFence entry
+      parse.rs                    # [session-surface-core] Incremental streaming JSONL/patch parser & bare-element normalization
+      catalog.rs                  # [session-surface-core] Full 62-component schema registry & prop validation
+      registry.rs                 # [session-surface-core] 37 core + deck UI components (Card..ResultBanner, Excerpt, Tag)
+      openui.rs                   # [session-surface-core] OpenUIFence parser & component renderer
+      widgets.rs                  # [session-surface-core] WidgetRenderer & widget_render responder
+      diagrams/
+        mod.rs                    # [session-surface-diagrams-charts] Diagram dispatcher + shared axis/legend/tooltip/palette helpers
+        charts.rs                 # [session-surface-diagrams-charts] BarChart, LineChart, ScatterChart, RadarChart, Waterfall, Funnel (`rune_kit::chart` + `Canvas`)
+        flow_area.rs              # [session-surface-diagrams-charts] Treemap, Sankey, Venn
+        matrix.rs                 # [session-surface-diagrams-charts] Heatmap, Quadrant
+        graph.rs                  # [session-surface-diagrams-graphs] Graph (layered DAG / force layout + node/edge selection), GraphDelta, StateMachine, Entities, TreeDiagram
+        sequence.rs               # [session-surface-diagrams-graphs] Sequence diagram (lifelines, activation bars, sync/async/return messages, alt/loop frames)
+        process.rs                # [session-surface-diagrams-graphs] Loop, Layers, Journey, Fishbone, Swimlane
+        schedule.rs               # [session-surface-diagrams-graphs] Gantt, Kanban, TimelineAxis (`rune_kit::timeline`)
+    cells/
+      mod.rs                      # [session-cells] CellState, CellRunView, CellFence public entry
+      store.rs                    # [session-cells] Cell run/kernel/output store + subscribe_events cell reducer
+      cell_fence.rs               # [session-cells] Cell, CellFence, CellEditor (`rune_kit::CodeEditor`), CodeTokens, GuestCell, LineConfirm
+      outputs.rs                  # [session-cells] Outputs router, ResultCard, ansi-output (`rune_kit::ansi_log`), image-output, json-output, traceback-output
+      kernel_strip.rs             # [session-cells] KernelStrip (interpreter picker, restart, close, status dot)
+      runbook.rs                  # [session-cells] RunbookBar (Run all, promote to note, reply-note link)
+    scenes.rs                     # [s3-scenes] Kitchen-sink transcript (light & dark), tool families, approvals/asks/secrets, json-render/diagrams/mermaid/typst/cells, media/artifacts, header/memory/context-view
+
+  status/                         # Part C — Global status bar, composer strips/pills, Folded Horizon drawer, stream rail/drawer
+    mod.rs                        # Frozen seams: StatusState, NoticeItem, EventRate, TrayState, StreamInspectorState, public entrypoints
+    store.rs                      # [status-bar] Notices ring buffer + expiry, 60 s event-rate ring, pause-all state, desktop-viewing, public-shares, events-status
+    model.rs                      # [status-bar] Tone/Dot model, liveState (5 s grace), KIND_TAG, Plucked-Cord cubic-Bezier sparkline geometry + spring energy
+    parts.rs                      # [status-bar] StatusDot, KindTag, QueuedChip, NeedsYou count, Reconnect countdown + Relaunch offer
+    bar.rs                        # [status-bar] 22 px global StatusBar (left: WorkspaceChip + engine dot/name + PauseAll + QueuedChip + NeedsYou; center: animated Notice slot; right: DesktopViewingPill + PublicSharePill + EventsChip + Plucked-Cord sparkline + ev/s)
+    workspace_chip.rs             # [status-bar] WorkspaceChip (colour dot, slide transition on switch, workspace switcher popover)
+    pause_all.rs                  # [status-bar] PauseAll toggle chip & confirmation popover
+    notice_history.rs             # [status-bar] NoticeHistory popover (filter, dismiss, clear all, sticky action buttons)
+    background_area.rs            # [status-composer] BackgroundArea + BackgroundCard + Folded Horizon expand/collapse animation (jobs, terminals, subagents, todos, artifacts, docs, links)
+    tray_items.rs                 # [status-composer] TrayItems horizontal overflow fitter (`tray_fit`), drag-to-split pills (`tray_drag`), DocsTray, LinksTray, CategoryMark
+    subagent_strip.rs             # [status-composer] SubagentStrip (live child/subagent pills, blinking activity dot, archive-finished action)
+    composer_pills.rs             # [status-composer] AdvisorPill, WebPill, DoubleChip, ToolEnvChips, ContactAllowStrip, Pulse, StopHoldMenu + popovers
+    held_strip.rs                 # [status-composer] HeldStrip (held messages with countdown deadline, Release now / Discard actions)
+    session_composer.rs           # [status-composer] Session-mode ComposerRow (wide toggle, session queued sends via `crate::composer`, stop/hold menu, live `ContextMeter`/`CostPill`)
+    streams_store.rs              # [status-composer] Stream lane state, visible-row Y-offset map, docked vs overlay drawer state
+    stream_rail.rs                # [status-composer] StreamRail (vertical aligned side-stream markers beside transcript)
+    stream_header_pills.rs        # [status-composer] StreamHeaderPills (compact stream indicator chips in session Header)
+    stream_drawer.rs              # [status-composer] StreamDrawer (docked/overlay read-only sub-stream transcript viewer)
+    scenes.rs                     # [s3-scenes] Status bar (all chips, notice history open, workspace chip menu open, pause-all active), background tray expanded & collapsed, stream rail + drawer
+```
+
+---
+
+## 3.3 Part B Exhaustive Inventory Checklist
+
+Every React component, row variant, entry kind, tool card, fence renderer, `json-render` catalog entry, diagram kind, cell output, banner, sheet, and header control in the session view is listed below. **Nothing is out of scope** (only unported tile bodies in Part A2 render placeholder bodies inside a real `TileFrame`).
+
+| # | React Component / Render Kind | Source Path (`crates/desktop/ui/src/...`) | Owner Lane | Rust Target File | Rune Crate / Primitive |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `c.$session` route & `LiveSession` | `routes/c.$session.tsx`, `components/chat/LiveSession.tsx` | `session-transcript-messages` | `src/session/live_session.rs` | `rune` flex layout |
+| 2 | `Transcript` (virtualized list, scroll anchor, stick-bottom, load-earlier, jump-to-latest, fork divider, live activity bar) | `components/chat/Transcript.tsx` | `session-transcript-messages` | `src/session/transcript.rs` | `El::virtual_rows`, `ScrollSpec::stick_bottom`, `Tx::read_anchors`, `Tx::scroll_to_anchor` |
+| 3 | `Ruler` (right-edge turn ticks) | `components/chat/Transcript.tsx` (`Ruler`) | `session-transcript-messages` | `src/session/ruler.rs` | `rune` positioned overlay |
+| 4 | `Row::Gap` (time gap divider) | `components/chat/rows.ts`, `Transcript.tsx` | `session-transcript-messages` | `src/session/transcript.rs` | `rune` row + hairline |
+| 5 | `Row::Entry` dispatcher (`Message`, `Tombstone`, `Card`, `AskedDuring`) | `components/chat/Message.tsx` | `session-transcript-messages` | `src/session/message.rs` | `rune` match dispatch |
+| 6 | `Row::Prompt` (`PromptCard`) | `components/chat/Message.tsx` | `session-transcript-messages` | `src/session/message.rs` | delegates to `session-approvals` |
+| 7 | `Row::Form` (`FormPromptCard` / `ElementFormCard`) | `components/chat/ElementFormCard.tsx` | `session-approvals` | `src/session/element_form_card.rs` | `crate::ui` form controls |
+| 8 | `Row::Run` (`ToolRunCard` folded tool calls) | `components/chat/ToolRunCard.tsx` | `session-tools-core` | `src/session/tool_run_card.rs` | `rune` collapsible + nested cards |
+| 9 | `Row::Activity` (`ActivityGroupCard` folded non-prose) | `components/chat/ActivityGroupCard.tsx` | `session-tools-core` | `src/session/activity_group_card.rs` | `rune` collapsible + nested cards |
+| 10 | `Row::Group` (`ApprovalGroupCard`) | `components/chat/ApprovalGroupCard.tsx` | `session-approvals` | `src/session/approval_group_card.rs` | `crate::ui` cards + buttons |
+| 11 | `Row::Batch` (`BatchApprovalCard`) | `components/chat/BatchApprovalCard.tsx` | `session-approvals` | `src/session/batch_approval_card.rs` | `crate::ui` cards + countdown |
+| 12 | `EntryKind::User` (`MessageUser`, attachments, voice note, spoken, edit/fork) | `components/chat/MessageUser.tsx`, `Attachments.tsx`, `AttachChip.tsx` | `session-transcript-messages` | `src/session/message_user.rs` | `rune_kit::Markdown` + `crate::ui` |
+| 13 | `EntryKind::User` -> `MeetingCard` (injected meeting brief) | `components/chat/MeetingCard.tsx` | `session-transcript-messages` | `src/session/message_simple.rs` | `crate::ui` card |
+| 14 | `EntryKind::User` -> `BroadcastCard` / `AppInputCard` | `components/chat/HarnessCards.tsx` | `session-peers-harness` | `src/session/harness_cards.rs` | `crate::ui` card |
+| 15 | `EntryKind::Assistant` (`MessageAssistant`, streaming markdown, caret, action bar, `Stamp`, `Reserve`) | `components/chat/MessageAssistant.tsx`, `Stamp.tsx`, `Reserve.tsx` | `session-transcript-messages` | `src/session/message_assistant.rs` | `rune_kit::Markdown` (`markdown`, `syntax`, `math`) |
+| 16 | `EntryKind::Reasoning` (`MessageReasoning` thinking block) | `components/chat/MessageReasoning.tsx` | `session-transcript-messages` | `src/session/message_reasoning.rs` | `rune` collapsible + `rune_motion` |
+| 17 | `EntryKind::Tool` dispatcher (`MessageTool`, `PlainTool`, `ReminderCard`) | `components/chat/MessageTool.tsx`, `tool-card.ts` | `session-tools-core` | `src/session/message_tool.rs` | `rune` collapsible + `crate::ui` |
+| 18 | `EntryKind::Tool` -> `SendCard` & `SentResults` | `components/chat/SendCard.tsx`, `SentResults.tsx` | `session-peers-harness` | `src/session/send_card.rs` | `crate::ui` card + jump trigger |
+| 19 | `EntryKind::Tool` -> `JobCard` (shell/bg jobs) | `components/chat/JobCard.tsx` | `session-tools-core` | `src/session/job_card.rs` | `rune_kit::ansi_log` preview + tile open |
+| 20 | `EntryKind::Tool` -> `DiffView` / `DiffViewCard` / `DiffBody` | `components/chat/DiffView.tsx`, `DiffViewCard.tsx`, `components/code/DiffBody.tsx` | `session-tools-core` | `src/session/code_cards.rs` | `rune_kit::diff::DiffView` |
+| 21 | `EntryKind::Tool` -> `FileViewCard` / `FileView` | `components/chat/FileViewCard.tsx`, `components/code/FileView.tsx` | `session-tools-core` | `src/session/code_cards.rs` | `rune_kit::syntax` + line gutter |
+| 22 | `EntryKind::Tool` -> `ScrapeCard`, `ScreenContextCard`, `ShowTimeCard`, `ViewOpenedCard` | `components/chat/{Scrape,ScreenContext,ShowTime,ViewOpened}Card.tsx` | `session-tools-core` | `src/session/job_card.rs` | `crate::ui` card + icon |
+| 23 | `EntryKind::Tool` -> `McpAppFrame` / `McpAppCard` | `components/chat/McpAppFrame.tsx` | `session-tools-rich` | `src/session/mcp_app_card.rs` | `crate::ui` card + RPC status |
+| 24 | `EntryKind::Tool` -> `WebViewCard`, `PtyViewCard`, `WindowViewCard`, `NoteViewCard`, `WhiteboardViewCard`, `DesktopHandoffCard` | `components/chat/{WebView,PtyView,WindowView,NoteView,WhiteboardView,DesktopHandoff}Card.tsx` | `session-tools-rich` | `src/session/view_cards.rs` | `crate::ui` card + tile open callback |
+| 25 | `EntryKind::Tool` -> `WebArchiveCard` | `components/chat/WebArchiveCard.tsx` | `session-tools-rich` | `src/session/web_archive_card.rs` | `crate::ui` card + snapshot list |
+| 26 | `EntryKind::Tool` -> `SharePublishCard` & `SharePublishApproval` | `components/public-share/*` | `session-tools-rich` | `src/session/share_publish_card.rs` | `crate::ui` card + approval buttons |
+| 27 | `EntryKind::Tool` -> `Env*` & `ProfileDraft` inline tool cards | `components/chat/MessageTool.tsx` (env/profile branches) | `session-tools-rich` | `src/session/env_profile_cards.rs` | `crate::ui` card + RPC actions |
+| 28 | `EntryKind::Tool` -> `ArtifactCard` & `ArtifactPanel` & `HtmlPage` | `components/chat/ArtifactCard.tsx`, `ArtifactPanel.tsx`, `HtmlPage.tsx`, `components/artifacts/*` | `session-artifacts` | `src/session/artifact_card.rs`, `artifact_panel.rs` | `rune_kit::Markdown`/`syntax`/`mermaid` + `rune` image/pdf |
+| 29 | `EntryKind::Tool` -> `TodoCard` | `components/chat/TodoCard.tsx` | `session-approvals` | `src/session/todo_card.rs` | `crate::ui` checklist + progress |
+| 30 | `EntryKind::Tool` -> `InvokeCard`, `SkillCard`, `BoardCard`, `BoardQuoteCard`, `RosterCard` | `components/chat/{Invoke,Skill,Board,BoardQuote,Roster}Card.tsx` | `session-peers-harness` | `src/session/misc_cards.rs`, `peers.rs` | `crate::ui` cards |
+| 31 | `EntryKind::Tool` -> `SecretRequestCard` & `SecretShowCard` | `components/chat/SecretRequestCard.tsx`, `SecretShowCard.tsx` | `session-approvals` | `src/session/secret_cards.rs` | `crate::ui` masked input + countdown |
+| 32 | `EntryKind::Tool` -> `AskCard` (pending & answered) | `components/chat/AskCard.tsx` | `session-approvals` | `src/session/ask_card.rs` | `crate::ui` radio/checkbox/text form |
+| 33 | `EntryKind::Tool` -> `ApprovalCard` (inline & loose) | `components/chat/ApprovalCard.tsx` | `session-approvals` | `src/session/approval_card.rs` | `crate::ui` card + `rune_kit::diff` |
+| 34 | `EntryKind::Tool` -> `ImageMediaCard`, `ImageCompareCard`, `ImageGalleryLightbox`, `AnnotationLayer` | `components/media/image/*` | `session-media` | `src/session/media_image.rs`, `media_compare.rs`, `media_gallery.rs`, `media_annotations.rs` | `rune_kit::media_viewer` (`MediaViewer`, `ViewerMode::Wipe`, `AnnotationStroke`) |
+| 35 | `EntryKind::Tool` -> `MediaPlayerCard`, `VideoCard`, `AudioCard` (captions, peaks, thumbnails, transport) | `components/media/player/*` | `session-media` | `src/session/media_player.rs` | `rune` (`media`/`macos-media`) + `Canvas` waveform |
+| 36 | `EntryKind::Peer` (`MessagePeer`, `GuestMessage`, `PeerGroup`) | `components/chat/MessagePeer.tsx`, `PeerGroup.tsx`, `Peers.tsx` | `session-peers-harness` | `src/session/message_peer.rs`, `peers.rs` | `crate::ui` card + `rune_kit::Markdown` |
+| 37 | `EntryKind::Engine`, `Desk`, `Wake`, `StreamStart`, `Resume`, `Lost`, `Child`, `Autoresearch`, `Moved`, `EngineRestart`, `ContactInbox`, `ContactMessage`, `ParentView` (all 13 harness cards) | `components/chat/HarnessCards.tsx` | `session-peers-harness` | `src/session/harness_cards.rs` | `crate::ui` cards + status badges |
+| 38 | `EntryKind::File` (`ContactFiles` / file transfer card) | `components/chat/ContactFiles.tsx` | `session-peers-harness` | `src/session/peers.rs` | `crate::ui` file card + fetch/export |
+| 39 | `EntryKind::CellResult` (`ResultCard`) | `components/cells/ResultCard.tsx` | `session-cells` | `src/session/cells/outputs.rs` | `rune_kit::ansi_log` + media outputs |
+| 40 | `EntryKind::Vision` (`MessageVision`) | `components/chat/MessageVision.tsx` | `session-transcript-messages` | `src/session/message_simple.rs` | `rune` image thumbnail + caption |
+| 41 | `EntryKind::Info`, `Compacted`, `Interrupted`, `Advisory` (`AdvisorNoteCard`), `SiblingNote` (`StreamNoteRow`), `StreamDone` | `components/chat/Message{Info,Compacted}.tsx`, `AdvisorNoteCard.tsx`, `StreamNoteRow.tsx` | `session-transcript-messages` | `src/session/message_simple.rs` | `crate::ui` dividers/cards |
+| 42 | `EntryKind::Error` (`ErrorCard` + `<message_file>` attachment) | `components/chat/ErrorCard.tsx`, `error-card.ts` | `session-transcript-messages` | `src/session/error_card.rs` | `crate::ui` danger card + retry action |
+| 43 | Citations (`theuth://` links), `TaskKeyText`, `LongText`, `ShakeFence` | `components/chat/Citations.tsx`, `TaskKeyText.tsx`, `LongText.tsx`, `ShakeFence.tsx` | `session-transcript-messages` | `src/session/citations.rs`, `chrome.rs` | `crate::ui` chip + popover |
+| 44 | Markdown fence: `mermaid` (`Mermaid.tsx`, `DiagramFrame`, `FenceSnapshot`) | `components/chat/Mermaid.tsx`, `DiagramFrame.tsx`, `FenceSnapshot.tsx` | `session-artifacts` | `src/session/mermaid_card.rs`, `diagram_frame.rs` | `rune_kit::mermaid` + `rune_kit::zoom_pan` |
+| 45 | Markdown fence: `typst` (`TypstBlock`, `TypstDocPane`, `TypstPage`, `PageStrip`, `Present`) | `components/chat/TypstBlock.tsx`, `components/typst/*` | `session-artifacts` | `src/session/typst_card.rs` | `typst_render` RPC + `rune` SVG/PNG pages |
+| 46 | Markdown fence: `model3d` (`Model3dFence`, `components/model3d/*`) | `components/chat/Model3dFence.tsx`, `components/model3d/*` | `session-artifacts` | `src/session/model3d_card.rs` | `model_eval`/`model_render`/`scene3d_build` RPC + interactive stage controls |
+| 47 | Markdown fence: runnable code cells (`CellFence`, `Cell`, `CellEditor`, `KernelStrip`, `Outputs`, `RunbookBar`, `LineConfirm`, `GuestCell`, nteract outputs) | `components/cells/*` | `session-cells` | `src/session/cells/*` | `rune_kit::CodeEditor`, `rune_kit::ansi_log`, `rune_kit::syntax` |
+| 48 | Markdown fence: `openui` (`OpenUIFence`) | `components/chat/surface/OpenUIFence*.{ts,tsx}` | `session-surface-core` | `src/session/surface/openui.rs` | `crate::ui` + `surface::registry` |
+| 49 | Markdown fence: `widget` (`WidgetRenderer`) | `components/widgets/*` | `session-surface-core` | `src/session/surface/widgets.rs` | `widget_*` RPC + `surface::registry` |
+| 50 | Markdown fence: `json-render` core & deck catalog (37 components: `Card`, `Stack`, `Grid`, `Separator`, `Heading`, `Text`, `Badge`, `Alert`, `Table`, `KeyValueList`, `Metric`, `MetricGrid`, `Progress`, `Bars`, `Timeline`, `Checklist`, `Tabs`, `Accordion`, `Steps`, `Callout`, `Code`, `Diff`, `Excerpt`, `Tree`, `Glossary`, `Quote`, `Image`, `LinkList`, `Tags`, `Gauge`, `Sparkline`, `Person`, `FileList`, `Calendar`, `Model3D`, `Scene3D`, `ActionButton`, `StreamControls`, `ResultBanner`) | `components/chat/surface/{catalog,parse,registry,Excerpt,Tag,JsonRenderFence*}.*` | `session-surface-core` | `src/session/surface/{mod,parse,catalog,registry}.rs` | `rune_kit::{Table, DiffView, Timeline, syntax}` + `crate::ui` |
+| 51 | `json-render` diagrams — charts & area/flow/matrix (11 components: `BarChart`, `LineChart`, `ScatterChart`, `RadarChart`, `Waterfall`, `Funnel`, `Treemap`, `Sankey`, `Venn`, `Heatmap`, `Quadrant`) | `components/chat/surface/diagrams/{BarChart,LineChart,ScatterChart,RadarChart,Waterfall,Funnel,Treemap,Sankey,Venn,Heatmap,Quadrant}.tsx` | `session-surface-diagrams-charts` | `src/session/surface/diagrams/{mod,charts,flow_area,matrix}.rs` | `rune_kit::chart` (`BarChart`, `LineChart`), `rune_kit::zoom_pan`, `rune::Canvas`/`Shape` |
+| 52 | `json-render` diagrams — graphs, sequence, process & schedule (14 components: `Graph`, `Sequence`, `Gantt`, `Loop`, `Layers`, `Journey`, `Fishbone`, `StateMachine`, `Entities`, `Swimlane`, `GraphDelta`, `Kanban`, `TimelineAxis`, `TreeDiagram`) | `components/chat/surface/{Graph,Sequence}.tsx`, `surface/diagrams/{Gantt,Loop,Layers,Journey,Fishbone,StateMachine,Entities,Swimlane,GraphDelta,Kanban,TimelineAxis,TreeDiagram}.tsx` | `session-surface-diagrams-graphs` | `src/session/surface/diagrams/{graph,sequence,process,schedule}.rs` | `rune_kit::timeline`, `rune_kit::zoom_pan`, `rune::Canvas`/`Shape` |
+| 53 | Session `Header`, `HeaderMenu`, session-mode `SessionMenu`, `SearchSession`, `BroadcastDialog`, `ShareChatDialog`, `ObservedBar`, `NextSteps`, `PendingNoteBubble` | `components/chat/{Header,HeaderMenu,SessionMenu,SearchSession,BroadcastDialog,ObservedBar,NextSteps,PendingNote}.tsx`, `components/chatshare/*` | `session-header` / `session-transcript-messages` / `session-peers-harness` | `src/session/{header,header_menu,search_session,chrome,share_chat}.rs` | `crate::ui` overlays + `rune` header chrome |
+| 54 | Session side panels & sheets (`MemoryPanel`, `LoadoutHost`/`LoadoutPanel`/`RestartDialog`, `ContextViewBody`/`PromptViewBody`/`WindowBar`/`BlockCard`, `ToolsSheet`, `MessagingSheet`, `JobsSheet`) | `components/chat/{MemoryPanel,ToolsSheet,MessagingSheet,JobsSheet}.tsx`, `loadout/*`, `components/context-view/*` | `session-header` | `src/session/{memory_panel,loadout,sheets,context_view}.rs` | `crate::ui` sheets + `rune_kit::Table` |
+| 55 | Session banners (`ResumeBanner`, `OrphansBanner`, `PauseAllBanner`, `OwnerOfflineCard`, `CommunicationNotice`, `FallbackNotice`, `AgentTileBanner`, `SharedBanner`, `PrivateStrip`, `UnreachableCard`) | `components/chat/{ResumeBanner,OrphansBanner,PauseAllBanner,OwnerOfflineCard,CommunicationNotice,FallbackNotice,AgentTileBanner}.tsx` | `session-header` | `src/session/banners.rs` | `crate::ui` status banners |
+| 56 | Session-mode `Composer` & composer strips (`ComposerRow` wide toggle, queued sends, stop/hold, `HeldStrip`, `BackgroundArea`/`BackgroundCard`, `TrayItems`, `SubagentStrip`, `DocsTray`, `LinksTray`, `AdvisorPill`, `WebPill`, `DoubleChip`, `ToolEnvChips`, `ContactAllowStrip`, `Pulse`, `StreamRail`, `StreamHeaderPills`, `StreamDrawer`) | `components/chat/{Composer,BackgroundArea,BackgroundCard,TrayItems,SubagentStrip,DocsTray,LinksTray,HeldStrip,AdvisorPill,WebPill,DoubleChip,ToolEnvChips,ContactAllowStrip,Pulse,StopHoldMenu,StreamRail,StreamHeaderPills,StreamDrawer}.tsx` | `status-composer` | `src/status/{background_area,tray_items,subagent_strip,composer_pills,held_strip,session_composer,streams_store,stream_rail,stream_header_pills,stream_drawer}.rs` | `crate::composer` + `crate::composer_meta` + `rune_motion` |
+
+---
+
+## 3.4 Ownership Table (24 Disjoint Lanes)
+
+Every file in `rune-ui/crates/trellis/src/` and `rune-ui/src/{panes,session,status}/` belongs to **exactly one** lane. Skeleton/shared files pre-edited by the contract writer are listed under `contract (pre-edited)`.
+
+| # | Lane | Owned Files (`rune-ui/...`) | Source Lines (approx.) |
+| ---: | --- | --- | ---: |
+| — | `contract` (pre-edited) | `Cargo.toml`, `crates/trellis/Cargo.toml`, `crates/trellis/src/lib.rs`, `tools/gen_icons.py`, `src/icons.rs`, `src/theme_kit.rs`, `src/main.rs`, `src/app.rs`, `src/scenes.rs`, `src/panes/mod.rs`, `src/session/mod.rs`, `src/status/mod.rs` | — |
+| 1 | `trellis-model` | `crates/trellis/src/model.rs`, `crates/trellis/src/tree.rs`, `crates/trellis/src/document.rs`, `crates/trellis/src/builder.rs`, `crates/trellis/src/sanitize.rs`, `crates/trellis/src/spatial.rs`, `crates/trellis/src/view.rs` | ~1,615 |
+| 2 | `trellis-layout-resize` | `crates/trellis/src/layout.rs`, `crates/trellis/src/resize.rs`, `crates/trellis/src/navigation.rs`, `crates/trellis/src/workspace.rs` | ~2,100 |
+| 3 | `trellis-tabs` | `crates/trellis/src/tabs.rs`, `crates/trellis/src/panel.rs`, `crates/trellis/src/menu.rs`, `crates/trellis/src/popout_hooks.rs` | ~1,300 |
+| 4 | `trellis-dnd` | `crates/trellis/src/dnd.rs`, `crates/trellis/src/drop_overlay.rs` | ~1,100 |
+| 5 | `trellis-persist-keys` | `crates/trellis/src/persist.rs`, `crates/trellis/src/keymap.rs`, `crates/trellis/src/gestures.rs`, `crates/trellis/src/tests.rs` | ~750 + tests |
+| 6 | `trellis-style-motion` | `crates/trellis/src/style.rs`, `crates/trellis/src/motion.rs` | ~1,060 |
+| 7 | `panes-adapter-core` | `src/panes/lib_panes.rs`, `src/panes/lib_tiles.rs`, `src/panes/lib_tile_arrival.rs`, `src/panes/lib_tile_shell.rs`, `src/panes/lib_layout_agent.rs`, `src/panes/panes.rs`, `src/panes/pane_leaf.rs`, `src/panes/tests.rs` | ~4,080 + 1,994 tests |
+| 8 | `panes-adapter-tiles` | `src/panes/lib_popout.rs`, `src/panes/popout_button.rs`, `src/panes/web_frame.rs`, `src/panes/web_native_frame.rs`, `src/panes/tiles/mod.rs`, `src/panes/tiles/tile_frame.rs`, `src/panes/tiles/tile_context.rs`, `src/panes/tiles/registry.rs`, `src/panes/tiles/open.rs`, `src/panes/tiles/host.rs`, `src/panes/tiles/types.rs`, `src/panes/tiles/kinds/mod.rs`, `src/panes/tiles/kinds/archive.rs`, `src/panes/tiles/kinds/artifact.rs`, `src/panes/tiles/kinds/browser.rs`, `src/panes/tiles/kinds/codemap.rs`, `src/panes/tiles/kinds/context.rs`, `src/panes/tiles/kinds/diagram.rs`, `src/panes/tiles/kinds/diff.rs`, `src/panes/tiles/kinds/file.rs`, `src/panes/tiles/kinds/jobs.rs`, `src/panes/tiles/kinds/media.rs`, `src/panes/tiles/kinds/memory.rs`, `src/panes/tiles/kinds/new_task.rs`, `src/panes/tiles/kinds/note.rs`, `src/panes/tiles/kinds/plugin.rs`, `src/panes/tiles/kinds/prompt.rs`, `src/panes/tiles/kinds/skill.rs`, `src/panes/tiles/kinds/tasks_graph.rs`, `src/panes/tiles/kinds/terminals.rs`, `src/panes/tiles/kinds/view.rs`, `src/panes/tiles/kinds/vm.rs`, `src/panes/tiles/kinds/whiteboard.rs`, `src/panes/tiles/kinds/window.rs`, `src/panes/floating/mod.rs`, `src/panes/floating/floating_composer_dock.rs`, `src/panes/floating/reply_bubble.rs`, `src/panes/floating/session_chip.rs`, `src/panes/floating/open_session.rs`, `src/panes/floating/use_close_on_canvas.rs`, `src/panes/floating/use_turn_reply.rs` | ~3,620 |
+| 9 | `session-store` | `src/session/store.rs`, `src/session/reduce.rs`, `src/session/rows.rs`, `src/session/approvals_store.rs`, `src/session/describe.rs`, `src/session/scroll.rs` | ~4,500 |
+| 10 | `session-transcript-messages` | `src/session/live_session.rs`, `src/session/transcript.rs`, `src/session/message.rs`, `src/session/ruler.rs`, `src/session/search_session.rs`, `src/session/chrome.rs`, `src/session/message_user.rs`, `src/session/message_assistant.rs`, `src/session/message_reasoning.rs`, `src/session/message_simple.rs`, `src/session/error_card.rs`, `src/session/citations.rs` | ~5,800 |
+| 11 | `session-header` | `src/session/header.rs`, `src/session/header_menu.rs`, `src/session/memory_panel.rs`, `src/session/loadout.rs`, `src/session/sheets.rs`, `src/session/context_view.rs`, `src/session/banners.rs` | ~4,350 |
+| 12 | `session-peers-harness` | `src/session/message_peer.rs`, `src/session/peers.rs`, `src/session/send_card.rs`, `src/session/harness_cards.rs`, `src/session/share_chat.rs`, `src/session/misc_cards.rs` | ~3,750 |
+| 13 | `session-tools-core` | `src/session/message_tool.rs`, `src/session/tool_run_card.rs`, `src/session/activity_group_card.rs`, `src/session/code_cards.rs`, `src/session/job_card.rs` | ~3,300 |
+| 14 | `session-tools-rich` | `src/session/mcp_app_card.rs`, `src/session/view_cards.rs`, `src/session/web_archive_card.rs`, `src/session/share_publish_card.rs`, `src/session/env_profile_cards.rs` | ~3,750 |
+| 15 | `session-approvals` | `src/session/approval_card.rs`, `src/session/approval_group_card.rs`, `src/session/batch_approval_card.rs`, `src/session/ask_card.rs`, `src/session/element_form_card.rs`, `src/session/secret_cards.rs`, `src/session/todo_card.rs` | ~3,500 |
+| 16 | `session-artifacts` | `src/session/artifact_card.rs`, `src/session/artifact_panel.rs`, `src/session/mermaid_card.rs`, `src/session/typst_card.rs`, `src/session/model3d_card.rs`, `src/session/diagram_frame.rs` | ~4,500 |
+| 17 | `session-media` | `src/session/media_image.rs`, `src/session/media_compare.rs`, `src/session/media_gallery.rs`, `src/session/media_player.rs`, `src/session/media_annotations.rs` | ~4,800 |
+| 18 | `session-surface-core` | `src/session/surface/mod.rs`, `src/session/surface/parse.rs`, `src/session/surface/catalog.rs`, `src/session/surface/registry.rs`, `src/session/surface/openui.rs`, `src/session/surface/widgets.rs` | ~4,200 |
+| 19 | `session-surface-diagrams-charts` | `src/session/surface/diagrams/mod.rs`, `src/session/surface/diagrams/charts.rs`, `src/session/surface/diagrams/flow_area.rs`, `src/session/surface/diagrams/matrix.rs` | ~3,300 |
+| 20 | `session-surface-diagrams-graphs` | `src/session/surface/diagrams/graph.rs`, `src/session/surface/diagrams/sequence.rs`, `src/session/surface/diagrams/process.rs`, `src/session/surface/diagrams/schedule.rs` | ~3,300 |
+| 21 | `session-cells` | `src/session/cells/mod.rs`, `src/session/cells/store.rs`, `src/session/cells/cell_fence.rs`, `src/session/cells/outputs.rs`, `src/session/cells/kernel_strip.rs`, `src/session/cells/runbook.rs` | ~4,800 |
+| 22 | `status-bar` | `src/status/store.rs`, `src/status/model.rs`, `src/status/parts.rs`, `src/status/bar.rs`, `src/status/workspace_chip.rs`, `src/status/pause_all.rs`, `src/status/notice_history.rs` | ~2,600 |
+| 23 | `status-composer` | `src/status/background_area.rs`, `src/status/tray_items.rs`, `src/status/subagent_strip.rs`, `src/status/composer_pills.rs`, `src/status/held_strip.rs`, `src/status/session_composer.rs`, `src/status/streams_store.rs`, `src/status/stream_rail.rs`, `src/status/stream_header_pills.rs`, `src/status/stream_drawer.rs` | ~4,800 |
+| 24 | `s3-scenes` | `src/panes/scenes.rs`, `src/session/scenes.rs`, `src/status/scenes.rs` | scenes |
+
+> **Integrator note on Surface 2 sidebar hooks**: `src/sidebar/chrome.rs` (lines 185, 213, 259) and `src/sidebar/pinned_decks.rs` (lines 238, 253) currently set `s.new_chat.status_notice = Some("TODO: ...")` for "Open in split" and "Open in new window". Those 2 files remain Surface 2 files (not owned by a Surface 3 lane); the integrator wires their 5 one-line callbacks to `crate::panes::tiles::open::open_view_from_card` / `crate::panes::lib_popout::open_window` during final integration, plus `src/sidebar/session_row.rs` drag-to-split calling `crate::panes::begin_drag(s, payload, label, x, y)`.
+
+---
+
+## 3.5 Frozen Seam Signatures
+
+All cross-lane types live in `crates/trellis/src/lib.rs` (+ `model.rs` / `workspace.rs`), `src/panes/mod.rs`, `src/session/mod.rs`, and `src/status/mod.rs`. Lanes MUST NOT alter these public signatures.
+
+### 3.5.1 Standalone Trellis Crate (`crates/trellis/`) & Theuth Adapter (`src/panes/mod.rs`)
+
+**Standalone `trellis` public API** (mirrors `@danfessler/trellis/dist/index.d.ts` 1:1; zero `theuth` imports):
+
+```rust
+// crates/trellis/src/model.rs & workspace.rs (re-exported from crates/trellis/src/lib.rs)
+pub type Params = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axis { Horizontal, Vertical }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edge { Left, Right, Top, Bottom }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LayoutNode {
+    Split(SplitNode),   // id, axis, weights: Vec<f64>, children: Vec<LayoutNode>
+    Panel(PanelNode),   // id, views: Vec<String>, active: String, framing, label, collapsed
+    Stage(StageNode),   // id, primary: Box<LayoutNode>, detail: Option<Box<LayoutNode>>, ...
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDocument {
+    pub version: u32,
+    pub root: Option<LayoutNode>,
+    pub views: BTreeMap<String, ViewRecord>,
+    pub floating: Vec<FloatingPanel>,
+    pub hidden: Vec<HiddenPanel>,
+    pub focused: Option<String>,
+    pub maximized: Option<String>,
+}
+
+/// Content-agnostic renderer trait supplied by the host application (`S` = host state).
+pub trait ViewRenderer<S: 'static> {
+    fn render_view(&self, state: &S, cx: &mut Cx<S>, ctx: &ViewRenderCtx) -> El;
+    fn render_tab_icon(&self, _state: &S, _cx: &mut Cx<S>, _ctx: &ViewRenderCtx) -> Option<El> { None }
+    fn render_tab_bar_extra(&self, _state: &S, _cx: &mut Cx<S>, _panel_id: &str) -> Option<El> { None }
+    fn render_empty(&self, _state: &S, _cx: &mut Cx<S>) -> Option<El> { None }
+    fn customize_panel_menu(&self, _state: &S, _ctx: &PanelMenuContext, items: Vec<MenuEntry>) -> Vec<MenuEntry> { items }
+}
+
+/// Host state lens giving `trellis::workspace_view` read/write access to `&Workspace` inside `S`.
+pub trait WorkspaceAccess<S: 'static>: Copy + 'static {
+    fn get(state: &S) -> &Workspace;
+    fn get_mut(state: &mut S) -> &mut Workspace;
+}
+
+/// Primary Rune mount entrypoint (analogous to `<Workspace>` in `@danfessler/trellis-react`).
+pub fn workspace_view<S: 'static, A: WorkspaceAccess<S>, R: ViewRenderer<S>>(
+    state: &S,
+    cx: &mut Cx<S>,
+    renderer: &R,
+    tokens: &ThemeTokens,
+) -> El;
+```
+
+**Theuth Adapter Seam (`src/panes/mod.rs`)** — wraps `trellis::Workspace` and maps theuth's 24 tile kinds, Space layout persistence, sidebar drag, closed-tab stack, pop-outs, and floating dock:
+
+```rust
+pub const CHAT_TYPE: &str = "chat";
+pub const DRAFT_TYPE: &str = "draft";
+pub const WEB_TYPE: &str = "web";
+pub const CLOSED_MAX: usize = 10;
+pub const STORAGE_KEY: &str = "theuth.panes";
+pub const WORKSPACES_STORAGE_KEY: &str = "theuth.workspaces";
+pub const WORKSPACE_LAYOUTS_V2_KEY: &str = "theuth.workspaceLayouts.v2";
+pub const INSET_TARGET: &str = "__inset__";
+
+pub type LeafId = String;
+pub type TileId = String;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TileKind {
+    Artifact, Diff, File, Media, Diagram, Context, Jobs, View,
+    Note, Whiteboard, Terminals, Browser, Vm, Codemap, TasksGraph,
+    Archive, Memory, Plugin, Prompt, Skill, Window, NewTask, Deck, Settings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DragPayload {
+    Session { session_id: String, title: String },
+    NewDraft { draft_id: String, title: String },
+    View { path: String, title: String },
+    Tile { kind: TileKind, props: serde_json::Value, key: Option<String>, title: String },
+    Web { web_id: String, url: String, title: String },
+    Deferred { title: String },
+}
+
+pub struct PanesState {
+    pub ws: trellis::Workspace,
+    pub leaves: Vec<LeafId>,
+    pub first: Option<LeafId>,
+    pub focused: Option<LeafId>,
+    pub selected: Option<LeafId>,
+    pub tiles: BTreeMap<TileId, TileRecord>,
+    pub web_views: BTreeMap<String, WebViewEntry>,
+    pub spaces: Vec<WorkspaceSpaceRecord>,
+    pub active_space_id: String,
+    pub sidebar_drag: Option<SidebarDragState>,
+    pub pending_drop: Option<(DragPayload, DropPlacement)>,
+    pub closed_stack: VecDeque<ClosedTile>,
+    pub popouts: HashMap<String, PopoutTarget>,
+    pub floating_dock: FloatingDockState,
+    pub last_panel_by_kind: HashMap<String, String>,
+    pub is_mobile: bool,
+    pub space_switch_in_flight: bool,
+}
+
+// Entrypoints wired into `app.rs` & `tiles/open.rs`:
+pub fn start(s: &mut State);
+pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool;
+pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx);
+pub fn on_key(s: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bool;
+pub fn open_chat(s: &mut State, session_id: String, tx: &mut Tx);
+pub fn open_tile(s: &mut State, kind: TileKind, host_session: String, key: Option<String>, title: String, props: serde_json::Value, edge: Option<DropEdge>, tx: &mut Tx) -> TileId;
+pub fn begin_drag(s: &mut State, payload: DragPayload, label: String, x: f64, y: f64);
+pub fn view(s: &State, cx: &mut Cx<State>) -> El;
+```
+
+**Pinned Headless Test Suites** (`crates/trellis/src/tests.rs` & `src/panes/tests.rs`):
+- `crates/trellis/src/tests.rs` (`trellis-persist-keys`): tree ops, sanitize, layout rects, resize min/equalize, spatial nav, maximize/frame, stage/hidden dock, DnD live reflow & click-suppress, persistence round-trip, keymap combos.
+- `src/panes/tests.rs` (`panes-adapter-core`): 1-to-1 Rust translations of all 9 theuth test suites:
+  1. `lib/tiles.test.ts` (deterministic IDs, retarget, arrival badges)
+  2. `lib/tile-groups.test.ts` (`group_view` same-kind MRU panel grouping)
+  3. `lib/chat-tabs.test.ts` (chat tab placement, draft/chat promotion, active focus)
+  4. `lib/space-tabs.test.ts` (per-Space layout save/restore, prune deleted session across spaces)
+  5. `lib/layout-agent.test.ts` (`LayoutCommandRequested` ops, `serialize_layout`, `answer_layout_command`)
+  6. `lib/panes.testing.ts` (test harness fixtures & helper assertions)
+  7. `components/chat/Panes.test.ts` (workspace mounting, `EmptyWorkspace`, sidebar drag target & edge zone math)
+  8. `components/chat/PanesTabClose.test.ts` (inactive-tab close without activate, active neighbor fallback, split collapse, `⌘⇧T` reopen)
+  9. `components/sidebar/sidebar-tabs.test.ts` (sidebar open-in-split, drag-to-split, focus sync)
+
+### 3.5.2 Session View (`src/session/mod.rs`)
+
+```rust
+/// All 26 exact `Entry` variants mirroring `store/sessions.ts`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryKind {
+    User { text: String, attachments: Vec<AttachmentRef>, channel: Option<String>, edited: bool },
+    Assistant { text: String, streaming: bool, model: Option<String>, stop_reason: Option<String>, usage: Option<TurnUsage>, stamp: Option<String> },
+    Reasoning { text: String, streaming: bool, duration_ms: Option<u64> },
+    Tool { call_id: String, name: String, input: serde_json::Value, output: Option<serde_json::Value>, status: ToolStatus, started_ms: u64, ended_ms: Option<u64>, meta: serde_json::Value },
+    Peer { origin_id: String, sender: String, sender_kind: String, text: String, guest: bool, files: Vec<String> },
+    Engine { text: String, level: String },
+    Desk { title: String, summary: String, meta: serde_json::Value },
+    Wake { reason: String, schedule: Option<String> },
+    StreamStart { stream_id: String, label: String, model: Option<String> },
+    Resume { reason: String, turn_id: Option<String> },
+    Lost { child_id: String, title: String, reason: String },
+    Child { child_id: String, title: String, status: String, summary: Option<String> },
+    Autoresearch { status: String, iteration: u32, metric: Option<String>, detail: String },
+    Moved { from_host: String, to_host: String },
+    EngineRestart { version: Option<String>, reason: Option<String> },
+    ContactInbox { from: String, subject: String, preview: String, mail_id: String },
+    ContactMessage { from: String, text: String, direction: String, files: Vec<String> },
+    File { transfer_id: String, name: String, size: u64, mime: Option<String>, status: String },
+    CellResult { run_id: String, lang: String, status: String, outputs: Vec<serde_json::Value>, duration_ms: Option<u64> },
+    ParentView { parent_session: String, title: String, note: String },
+    Vision { caption: String, image_path: Option<String>, mime: Option<String> },
+    Info { text: String, subtle: bool },
+    Error { message: String, code: Option<String>, retryable: bool, message_file: Option<String> },
+    Compacted { before_tokens: u64, after_tokens: u64, summary: Option<String> },
+    Interrupted { reason: Option<String> },
+    Advisory { text: String, model: Option<String>, kind: String },
+    SiblingNote { from_stream: String, text: String },
+    StreamDone { stream_id: String, summary: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub seq: Option<i64>,
+    pub ts_ms: u64,
+    pub removed: bool,
+    pub kind: EntryKind,
+}
+
+/// All 8 virtualized `Row` variants mirroring `components/chat/rows.ts`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Entry { key: String, entry_idx: usize, prompts: Vec<PromptRef> },
+    Run { key: String, entry_indices: Vec<usize>, prompts: Vec<PromptRef> },
+    Activity { key: String, items: Vec<ActivityItem>, prompts: Vec<PromptRef> },
+    Prompt { key: String, prompt: PromptRef, from: Option<String> },
+    Batch { key: String, batch_id: String },
+    Group { key: String, group_id: String },
+    Form { key: String, form_id: String, from: Option<String> },
+    Gap { key: String, label: String },
+}
+
+/// Uniform context passed to every transcript card view function.
+#[derive(Clone, Debug)]
+pub struct CardCtx<'a> {
+    pub session_id: &'a str,
+    pub pane_leaf: &'a str,
+    pub read_only: bool,
+    pub compact: bool,
+    pub wide: bool,
+    pub pane_width: f32,
+}
+
+// Per-card view signature convention (all lanes follow this exact shape):
+// pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry, prompts: &[PromptRef]) -> El
+
+// Entrypoints wired into `app.rs` & `panes/pane_leaf.rs`:
+pub fn start(s: &mut State);
+pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx);
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool;
+pub fn ensure_loaded(s: &mut State, session_id: &str);
+pub fn view_live_session(s: &State, cx: &mut Cx<State>, session_id: &str, pane_leaf: &str, first: bool, read_only: bool) -> El;
+```
+
+### 3.5.3 Status Bar & Composer Strips (`src/status/mod.rs`)
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind { Info, Done, Warn, Error, Progress }
+
+#[derive(Clone, Debug)]
+pub struct NoticeItem {
+    pub id: String,
+    pub kind: NoticeKind,
+    pub text: String,
+    pub detail: Option<String>,
+    pub created_ms: u64,
+    pub expires_ms: Option<u64>, // None = sticky
+    pub action_label: Option<String>,
+    pub cancel_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StatusState {
+    /// Set `true` in Surface 1 & 2 scenes so existing regression snapshots remain pixel-identical.
+    pub bar_hidden: bool,
+    pub notices: Vec<NoticeItem>,
+    pub current_notice: Option<NoticeItem>,
+    pub held_notice: Option<NoticeItem>,
+    pub notice_history_open: bool,
+    pub workspace_menu_open: bool,
+    pub pause_all_open: bool,
+    pub pause_all: bool,
+    pub buckets: Vec<u32>,             // 60 one-second buckets
+    pub spark_snap_dir: i8,            // -1 snap back, 0 rest, +1 stretch
+    pub spark_snap_age_s: f32,
+    pub last_rx_ms: u64,
+    pub desktop_viewing: Option<DesktopViewingInfo>,
+    pub active_public_shares: usize,
+    pub events_blip_until_ms: u64,
+    pub trays: BTreeMap<String, SessionTrayState>,
+    pub streams: BTreeMap<String, SessionStreamsState>,
+    pub active_popover: Option<StatusPopover>,
+}
+
+// Entrypoints wired into `app.rs` & `session/live_session.rs`:
+pub fn start(s: &mut State);
+pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx);
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool;
+pub fn view_status_bar(s: &State, cx: &mut Cx<State>) -> El;
+pub fn view_background_area(s: &State, cx: &mut Cx<State>, session_id: &str) -> El;
+pub fn view_session_composer(s: &State, cx: &mut Cx<State>, session_id: &str, wide: bool) -> El;
+pub fn view_stream_rail(s: &State, cx: &mut Cx<State>, session_id: &str) -> El;
+pub fn view_stream_header_pills(s: &State, cx: &mut Cx<State>, session_id: &str) -> El;
+pub fn view_stream_drawer(s: &State, cx: &mut Cx<State>, session_id: &str) -> El;
+```
+
+---
+
+## 3.6 Verified `crate::wire` RPCs & Events
+
+Every method below was verified against `rune-ui/src/wire/methods.rs` and `rune-ui/src/wire/event.rs` (note: standalone `crates/trellis/` uses **zero** RPCs or wire types):
+
+- **Session core & composer (`session-store`, `session-transcript-messages`, `status-composer`)**:
+  - `LoadSession` (`load_session`), `SendInput` (`send_input`), `Cancel` (`cancel` / stop turn), `QueueReleaseHeld` (`queue_release_held`), `QueueDiscardHeld` (`queue_discard_held`), `ResumeTurn` (`resume_turn`), `ResumeChild` (`resume_child`), `ResumePrivate` (`resume_private`), `RemoveContext` (`remove_context`), `ForkSession` / `RewindSession` (check `methods.rs` exact name before calling), `RenameSession`, `PinSession`, `ArchiveSession`, `DeleteSession`, `PutSessionAttachment`, `SessionSpeakLast`.
+- **Header, memory, loadout, context, sheets (`session-header`)**:
+  - `SessionMemory`, `SessionContextView`, `SessionContextBreakdown`, `SessionCost`, `SessionEffectiveTools`, `SessionLoadout`, `SessionRestartWithProfiles`, `SessionKnowledgeHarvester`, `SessionOrphans`, `SessionOwner`, `SessionMove`, `SessionTake`, `SessionSuffix`, `SessionSetNotebook`, `ContextItems`, `ResetSessionToolOverrides`, `ProfilesList`, `AgentsList`.
+- **Approvals, asks, forms, secrets, todos (`session-approvals`)**:
+  - `ResolveApproval`, `ResolveApprovalWithReason`, `ResolveApprovalBatch`, `AnswerAsk`, `AnswerElementForm`, `AnswerSecret`, `AnswerUnlock`, `SecretRequestsList`, `SecretShowCard`, `SecretShowReveal`, `ResolveAccessRequest`, `AddEnvAllowPattern`, `RevokeEnvAllowPattern`, `ProfileDraftDecide`.
+- **Tools, artifacts, code, media, typst, model3d, widgets (`session-tools-*`, `session-artifacts`, `session-media`, `session-surface-core`)**:
+  - `ArtifactBytes`, `AnswerFenceSnapshot`, `AnswerPagePreview`, `AnswerWidgetRender`, `AnswerWebViewCall`, `AnswerDeckRender`, `AppCallTool`, `AppCallStatus`, `AppClose`, `SessionCallTool`, `ResolveTaskKeys`, `ContactFile`, `ContactFileFetch`, `ContactFileExport`, `ContactFileThumbnail`, `ContactAnswer`, `ContactSend`, `PeerMessage`, `PeerDeliver`, `AnswerPeerRequest`, `ChatShareCreate`, `ChatShareList`, `ChatSharePresence`, `ChatShareRevoke`, `ChatShareRotateKey`, `ChatShareLink`, `ApproveEnvironment`, `RunEnvironmentLogin`, `CheckEnvironmentLogins`, `ArchiveFinishedSubagents`, `AdvisorOn`, `AdvisorStatus`.
+- **Cells (`session-cells`)**:
+  - `CellRun`, `CellRunAll`, `CellRunGet`, `CellRuns`, `CellState`, `CellStop`, `CellInput`, `CellOutput`, `CellOutputFile`, `CellAttach`, `CellDetach`, `CellResize`, `CellInterpreters`, `CellKernelRestart`, `CellKernelClose`, `CellPromote`, `CellReplyNoteGet`, `CellReplyNoteSet`, `CellLive`, `CellLatest`, `CellAsk`.
+- **Panes adapter & layout agent (`panes-adapter-core`)**:
+  - `AnswerLayoutCommand` (`answer_layout_command`).
+- **Status bar (`status-bar`)**:
+  - `PauseAllGet`, `PauseAllSet`, `SessionsStatus`.
+- **Events (`crate::wire::Event`)**:
+  - Streaming & transcript: `TurnStarted`, `TurnEnded`, `TextDelta`, `ReasoningDelta`, `ToolStarted`, `ToolDelta`, `ToolEnded`, `EntryAdded`, `EntryUpdated`, `SessionUpdated`, `SessionCompacted`, `SessionContextRemoved`, `SubagentUpdated`, `ArtifactUpdated`, `TodoUpdated`, `CellRunUpdated`, `CellOutputAppended`, `LayoutCommandRequested`, `LayoutCommandResolved`, `ApprovalRequested`, `ApprovalResolved`, `AskRequested`, `AskResolved`, `ElementFormRequested`, `ElementFormResolved`, `SecretRequested`, `SecretResolved`, `PauseAllChanged`, `NoticeEmitted`, `StreamUpdated`, `PeerMessageReceived`, `DesktopViewingChanged`, `PublicShareChanged`, `FenceSnapshotRequested`, `WidgetRenderRequested` (exact variant names in `src/wire/event.rs` MUST be matched exhaustively in `session/reduce.rs`, `panes/lib_layout_agent.rs`, and `status/store.rs`).
+
+---
+
+## 3.7 App-State, Window-Layout & Shared File Edits
+
+All edits made to shared/workspace files by the contract skeleton:
+1. `rune-ui/Cargo.toml` + `rune-ui/crates/trellis/Cargo.toml`: added `[workspace] members = [".", "crates/trellis"]`, added `trellis = { path = "crates/trellis" }` and `rune-kit` (`markdown`, `syntax`, `mermaid`, `math`, `chart`, `media-viewer`, `table`, `timeline`, `zoom-pan`, `shell-layout`, `ansi-log`, `code-editor`, `serde`). `crates/trellis/Cargo.toml` depends ONLY on `rune`, `serde`, and `serde_json`.
+2. `rune-ui/tools/gen_icons.py` + `rune-ui/src/icons.rs`: scanned Surface 3 component directories, adding 188 lines (all 30 previously missing Lucide icons, 0 deletions).
+3. `rune-ui/src/theme_kit.rs`: new helper module bridging `crate::theme::Tok` -> `rune_kit::Kit`, `trellis_tokens(&Tok, dark) -> trellis::ThemeTokens` (matching `styles.css:1878-2006` `.trellis` overrides with zero raw hex literals) + `TRELLIS_PANE_HEADER_HEIGHT = 26.0`, and `chart_palette`.
+4. `rune-ui/src/main.rs`: added `mod panes; mod session; mod status; mod theme_kit;`.
+5. `rune-ui/src/app.rs`:
+   - Added `pub panes: crate::panes::PanesState`, `pub session: crate::session::SessionState`, `pub status: crate::status::StatusState` to `State`.
+   - Wired `panes::start`, `session::start`, `status::start` in `start_lanes`; `on_event` fan-out in `on_event`; `poll` in `poll`; `panes::on_key` before `sidebar::on_key` in `on_key_preview`.
+   - `navigate(Route::Session(id))` now calls `crate::panes::open_chat(s, id.clone(), tx)` and `crate::session::ensure_loaded(s, id)`.
+   - `Route::Session(_)` renders `crate::panes::view(s, cx)` when `!s.panes.leaves.is_empty() || s.panes.floating_dock.open` (falling back to single-pane `LiveSession` when `s.panes` has no seeded leaves, keeping standalone `session-*` scenes decoupled) instead of `session_placeholder`.
+   - Mounted `crate::status::view_status_bar(s, cx)` (22 px height, hidden when `s.status.bar_hidden` is true) at the bottom of `app/frame` below `app/layout` (matching `-MainShell.tsx:107`).
+   - Secondary windows (`cx.window_key() != Some("main")`) route to `crate::panes::popout::view_window(s, cx, win_key)`.
+6. `rune-ui/src/scenes.rs`:
+   - Set `s.status.bar_hidden = true` inside `seed_connected_new_chat` so all 13 Surface 1 & 2 regression scenes stay 100% pixel-identical.
+   - Registered 18 Surface 3 scenes (`panes-*`, `session-*`, `status-*`) and their default themes in `SCENES` and `default_theme_for_scene`.
+
+---
+
+## 3.8 Animation Table (React CSS / Trellis `motion.ts` & `style.css` -> `rune_motion`)
+
+Respect reduced motion globally: whenever `cx.system_reduced_motion()`, `MotionPref::Off`, or `rune::is_headless()` is true, snap immediately with zero animation.
+
+| React / Trellis CSS or Motion | Source (`styles.css` / `@danfessler/trellis` / component) | Rune Translation (`rune_motion` / `trellis::motion` / `El`) |
+| --- | --- | --- |
+| Trellis `RectSpring` (stiffness `210`, damping `29`, maxStep `0.032 s`, epsilon `1e-4`) | `@danfessler/trellis` `motion.ts` (`RectSpring`) | Exact damped spring integrator in `crates/trellis/src/motion.rs` (or `Spring::new(210.0, 29.0)`) driving animated panel/split/floating rects during live drag reflow |
+| Trellis `LayoutTween` (`460 ms`, `easeOutQuint` = `1 - (1 - t)^5`) | `@danfessler/trellis` `motion.ts` (`LayoutTween`) | `LayoutTween` in `crates/trellis/src/motion.rs` for structural split/collapse/maximize/stage transitions |
+| Trellis `trellis-appear` (`220 ms`, `cubic-bezier(0.22, 1, 0.36, 1)`, opacity `0->1`, scale `0.97->1`) | `@danfessler/trellis/dist/style.css` | `Anim::tween(0.22, Curve::ease_out())` on newly inserted panel/tab appearance |
+| Trellis `DOCK_EASE` (`cubic-bezier(0.2, 0.75, 0.2, 1)`: hide `300 ms`, restore `380 ms`) | `@danfessler/trellis` `motion.ts` | `Anim::tween(0.30, ...)` hide-to-dock / `Anim::tween(0.38, ...)` restore-from-dock |
+| Trellis Drag pickup (`280 ms`, `easeOutCubic` = `1 - (1 - t)^3`, compact `380×260`) & settle (`150 ms`) | `@danfessler/trellis` `drag.ts` (`PICKUP_MS`, `SETTLE_MS`) | `Anim::tween(0.28, Curve::ease_out())` ghost shrink-to-compact; `0.15` s drop settle |
+| Trellis Tab hover/close (`120 ms`), tab-sort sibling slide (`180 ms cubic-bezier(0.2, 0.8, 0.2, 1)`), divider hover (`120 ms` + `150 ms` delay), drop-slot/source-slot fade (`140 ms`), menu open (`120 ms cubic-bezier(0.22, 1, 0.36, 1)`) | `@danfessler/trellis/dist/style.css` | Matching `Anim::tween` durations/delays in `crates/trellis/src/{tabs,resize,drop_overlay,menu}.rs` |
+| `.paper-enter` / `paper-settle` (380 ms `cubic-bezier(0.22, 1, 0.36, 1)`, opacity 0->1, ty 6->0) | `styles.css:2178`, `Transcript.tsx` | `Anim::tween(0.38, Curve::ease_out())` on opacity & translateY (`El::transition_motion`) |
+| `.paper-surface-enter` node/item stagger (320–340 ms + 50–55 ms/item, cap 320 ms) | `styles.css:2186-2212` | Per-item `Anim::tween(0.32, Curve::ease_out()).delay(i.min(6) as f32 * 0.055)` |
+| `.stop-square-in` (320 ms `cubic-bezier(0.2, 0.9, 0.3, 1.35)`) | `styles.css:2165` | `Spring::new(420.0, 22.0)` (slight overshoot scale 0.6->1.0) |
+| `.horizon-in` / `.horizon-out` (320 ms `cubic-bezier(0.55, 0.05, 0.85, 0.3)`) | `styles.css:2283-2287`, `BackgroundArea.tsx` | `Anim::tween(0.32, Curve::ease_in_out())` height + opacity reveal on Folded Horizon drawer |
+| `.tray-pill-launch` / `.tray-pill-absorb` | `styles.css:2289-2292`, `TrayItems.tsx` | `Spring::new(340.0, 28.0)` chip insert/remove |
+| `notice-in` (350 ms `ease-out`) + 200 ms fade-out hold | `styles.css:635`, `status/parts.tsx:167` | `Anim::tween(0.35, Curve::ease_out())` enter; `0.20` s exit hold in `status::poll` |
+| `status-pulse` (2.4 s `ease-in-out infinite`) | `styles.css:638` | `LoopSpec` pulse (period 2.4 s, opacity 1.0 <-> 0.45) on `StatusDot` |
+| `ws-chip-slide-next` / `ws-chip-slide-prev` (160 ms `ease-out`) | `styles.css:652-655` | `Anim::tween(0.16, Curve::ease_out())` horizontal slide ±8 pt |
+| `share-breathe` (2 s / 1 s `ease-in-out infinite`) | `styles.css:671-674` | `LoopSpec` pulse on `PublicSharePill` |
+| `events-blip` (1.8 s `ease-out 1`) | `styles.css:677` | `Anim::tween(1.8, Curve::ease_out())` highlight ring decay on `EventsChip` |
+| `subagent-in` / `subagent-dash-in` (160 ms `ease-out`), `subagent-blink` (380 ms), `subagent-wait` (2.4 s infinite) | `styles.css:481-544` | `Anim::tween(0.16, Curve::ease_out())` + `LoopSpec` 2.4 s wait pulse |
+| `link-dash-pulse` (520 ms `ease-out`) | `styles.css:558` | `Anim::tween(0.52, Curve::ease_out())` on `LinksTray` arrival |
+| `theuth-flash` (600 ms `ease-out`) & `theuth-cite-pulse` (1.5 s `ease-out`) | `styles.css:1673, 1810` | `Anim::tween(0.60, Curve::ease_out())` / `1.50` s background tint decay on jump target |
+| Plucked-Cord sparkline (`sparkPath` damped wave `exp(-age*5.8)` / `sin(age*46 - u*7.5)`) | `status/model.ts:80-122` | Exact analytic formula evaluated per frame in `status::poll` (`spark_snap_age_s`) while `energy > 0.008`, painted on `Canvas` |
+| Streaming caret blink (`pty-blink` 1 s step-end) | `styles.css:337`, `MessageAssistant.tsx` | `LoopSpec` 1.0 s step toggle on trailing 2×14 pt accent bar |
+
+---
+
+## 3.9 Parity Notes & Rune Traps
+
+1. **Strict Crate & Layer Decoupling (`trellis-*`, `panes-adapter-*`, `session-*`)**:
+   - `rune-ui/crates/trellis/` MUST NEVER import anything from `theuth-rune` (no wire, rpc, session, sidebar, or tile types). All host-specific rendering passes through `ViewRenderer<S>` and `WorkspaceAccess<S>`.
+   - `rune-ui/src/session/` MUST NEVER import `trellis`. `src/panes/pane_leaf.rs` calls `crate::session::view_live_session(...)` one-way with plain data (`session_id`, `pane_leaf`, `first`, `read_only`).
+2. **Trellis 0.3.0 Live Reflow (`DROP_SLOT`) vs Sidebar Drag Overlay (`trellis-dnd`, `panes-adapter-core`)**:
+   - Inside `trellis::dnd`, dragging an existing view/tab uses Trellis 0.3.0's exact algorithm: 6 px deadband (`THRESHOLD = 6.0`), `CLICK_SUPPRESS_MS = 350`, seam-width `MIN_SEAM_HIT_WIDTH = 8`, `DESKTOP_SPLIT_MAX_PX = 64`, `OVERLAY_EDGE_BAND = 0.14`, and live preview reflow via a transient `DROP_SLOT` sentinel node in the preview layout (never mutating the committed `LayoutDocument` until release; Escape restores cleanly).
+   - External drags from theuth's sidebar (`DragPayload`) update `s.panes.sidebar_drag` and paint `view_sidebar_drag_overlay` in `overlay_hosts`, converting to a real `place_view` / `open_chat` / `open_tile` only on drop release.
+3. **`PanesTabClose` & Theuth Overrides (`trellis-tabs`, `panes-adapter-core`)**:
+   - Clicking `×` on an **inactive** tab MUST remove only that tab without activating it, without changing `focused`/`selected`, and without rebuilding sibling panels (`PanesTabClose.test.ts`).
+   - Closing the active tab activates the neighbor (`idx.saturating_sub(1)` if last, else same index). Closing the last tab in a panel collapses its parent split and promotes the sibling; closing the last leaf in a Space shows `EmptyWorkspace`.
+   - Every close pushes a `ClosedTile` onto `closed_stack` (capped at `CLOSED_MAX = 10`) so `⌘⇧T` reopens it in its prior position.
+   - Theuth configures Trellis with: `gap: 1px`, `radius: 0px`, `tab_radius: 6px`, `tabbar_height: 34px` (`40px` coarse), `pane_header_height: 26px`, `tab_min_width: 108px`, `tab_max_width: 210px`, `floating: false`, `navigation: NavigationMode::Focus`, `keymap: { "frame.toggle": "Mod+Alt+Enter" }`, `on_missing_type: MissingTypePolicy::Drop`.
+4. **Virtualized Transcript with Variable Heights (`session-transcript-messages`, `session-store`)**:
+   - Use `El::virtual_rows` with `El::virtual_rows_version(slice.rows_version)` and `El::virtual_rows_append_only(true)` + `El::virtual_rows_prefix_version(slice.prefix_version)`. When an older page is prepended, bump `prefix_version` and restore the pre-prepend anchor captured via `Tx::read_anchors` using `Tx::scroll_to_anchor` so the viewport never jumps.
+   - Streaming delta updates ONLY modify the tail entry — keep `prefix_version` stable so Rune skips re-measuring earlier rows.
+5. **Follow-on-Stream & Scroll Anchoring (`session-transcript-messages`, `session-store`)**:
+   - Attach `ScrollSpec::stick_bottom(true)` on the transcript scroll container. Any upward wheel/key/drag gesture calls `Tx::release_stick_bottom` and sets `unstuck = true`, revealing the floating Jump-to-Latest circular button (`bottom-3`, centered). Clicking Jump-to-Latest calls `Tx::scroll_to_bottom` and re-pins.
+   - Never rely on wall-clock timers to detect resize reflow; `ScrollSpec::stick_bottom` handles viewport shrinks when `BackgroundArea` opens or the composer grows.
+6. **Bounded Text in Cards (`ALL trellis-*, panes-*, session-*, status-* lanes`)**:
+   - Every flex column/row holding text inside a card, tool header, tab title, chip, or banner MUST set `.min_w(0.0)` on the flex container and `.w_full().wrap()` (or `.truncate()` for single-line headers/pills) on text nodes. Unbounded `text(...)` inside a `row()` causes horizontal overflow caught by `tools/overflow.py`.
+7. **Nested Horizontal Scroll (Tables, Code, Diffs, Diagrams)**:
+   - The outer transcript scroll container MUST clip horizontal overflow (`overflow_x_hidden`); wide `Table`, `CodeView`, `DiffView`, and `DiagramFrame` blocks wrap themselves in their own bounded horizontal scroll box (`w_full().min_w(0.0)` + `ScrollSpec::horizontal()`).
+8. **Collapsed Rows Never Hide Affordances (`session-tools-core`, `session-approvals`, `session-transcript-messages`)**:
+   - Collapsed `ToolRunCard`, `ActivityGroupCard`, `MessageTool`, `MessageReasoning`, and `TodoCard` MUST always show their chevron, one-line summary/result, status/env chips, and running spinner; expanding renders the real nested cards (never a fake text dump).
+9. **Pop-Out Secondary Windows (`trellis-tabs`, `panes-adapter-tiles`)**:
+   - Use `Tx::open_shared_window(SharedWindowSpec::new(window_key, ...))`. Pop-out windows share `State` and route via `cx.window_key()`; they NEVER overwrite the main window's persisted layout (`PERSIST = !is_popout`) and hide their own pop-out/close header buttons when `TileAlone`.
+
+---
+
+## 3.10 Headless Scenes Plan (`s3-scenes`)
+
+All 18 Surface 3 scenes use deterministic fixture state (zero network I/O, `status.bar_hidden = false`, animations settled) and MUST pass `tools/overflow.py` with 0 overflows:
+
+| Scene Name | Default Theme | Coverage |
+| --- | --- | --- |
+| `session-kitchen-sink` | `light` | Full `LiveSession` with user/assistant markdown, streaming caret, reasoning, folded `ToolRunCard`, `ActivityGroupCard`, `ErrorCard`, `Citations`, `NextSteps`, `Ruler`, `Header`, `BackgroundArea`, `StatusBar` |
+| `session-kitchen-sink-dark` | `dark` | Dark-mode counterpart of `session-kitchen-sink` |
+| `session-tools-family` | `light` | Expanded `ToolRunCard`, `FileViewCard`, `DiffViewCard` (unified & split), `JobCard`, `McpAppCard`, `WebArchiveCard`, `SharePublishCard`, `ViewOpenedCard`, `PtyViewCard`, `PlainTool` |
+| `session-approvals-asks` | `light` | Pending `ApprovalCard`, `ApprovalGroupCard`, `BatchApprovalCard`, `AskCard` (pending + answered), `ElementFormCard`, `SecretRequestCard`, `SecretShowCard`, `TodoCard` |
+| `session-surface-core` | `light` | `json-render` kitchen sink (Card, MetricGrid, Table, Tabs, Steps, Timeline, Callout, Checklist, Code, Diff, Tree, Calendar, ResultBanner) + `OpenUIFence` + `WidgetRenderer` |
+| `session-surface-diagrams` | `light` | Charts (`BarChart`, `LineChart`, `ScatterChart`, `RadarChart`, `Waterfall`, `Funnel`, `Heatmap`, `Sankey`, `Treemap`, `Venn`, `Quadrant`) + Graphs (`Graph`, `Sequence`, `StateMachine`, `Entities`, `Gantt`, `Kanban`, `Swimlane`, `TreeDiagram`) |
+| `session-artifacts-media` | `light` | `ArtifactCard`, `Mermaid`, `TypstBlock`, `Model3dFence`, `ImageMediaCard`, `ImageCompareCard` (wipe slider), `ImageGalleryLightbox`, `MediaPlayerCard` (video + audio waveform) |
+| `session-cells-peers` | `light` | Runnable `CellFence` + `KernelStrip` + `Outputs` (ANSI, JSON, image, traceback) + `RunbookBar` + `MessagePeer`, `SendCard`, `GuestMessage`, `HarnessCards` (Autoresearch, Child, Wake, Desk, ContactInbox) |
+| `session-header-panels` | `light` | Session `Header` + `HeaderMenu` open + `MemoryPanel` + `LoadoutPanel` + `ContextViewBody` + all banners (`Resume`, `Orphans`, `PauseAll`, `OwnerOffline`) |
+| `panes-split-2x2` | `light` | 2×2 Trellis split: chat pane, tab group (3 tabs: chat + `File` tile + `Diff` tile), `Artifact` tile, unported `Note` tile placeholder in real `TileFrame` |
+| `panes-split-2x2-dark` | `dark` | Dark-mode counterpart of `panes-split-2x2` |
+| `panes-drag-overlay` | `light` | Active drag from sidebar onto right split edge showing `DragOverlay` highlight rect & ghost pill |
+| `panes-empty` | `light` | `EmptyWorkspace` landing view + `FloatingComposerDock` preview |
+| `status-bar-full` | `light` | Global 22 px `StatusBar` with every chip (`WorkspaceChip`, `PauseAll`, `QueuedChip`, `NeedsYou`, live notice, `DesktopViewingPill`, `PublicSharePill`, `EventsChip`, Plucked-Cord sparkline) |
+| `status-bar-menus` | `light` | `StatusBar` with `NoticeHistory` popover & `WorkspaceChip` switcher open |
+| `status-tray-expanded` | `light` | Session composer with `BackgroundArea` Folded Horizon drawer expanded (`TrayItems`, `SubagentStrip`, `DocsTray`, `LinksTray`, `HeldStrip`, `AdvisorPill`, `WebPill`, `DoubleChip`, `ToolEnvChips`, `ContactAllowStrip`) |
+| `status-stream-drawer` | `light` | Session with `StreamRail`, `StreamHeaderPills`, and docked `StreamDrawer` open |
+| `status-bar-dark` | `dark` | Dark-mode `StatusBar` + expanded tray + stream rail |
