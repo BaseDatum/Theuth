@@ -5,7 +5,7 @@
 //!
 //! Owned by lane `viewer-artifacts`.
 
-use rune::{Cursor, Cx, El, Tx, el, row, text};
+use rune::{Cursor, Cx, El, Tx, col, el, row, text};
 
 use crate::app::{Route, State};
 use crate::icons;
@@ -145,14 +145,18 @@ pub fn inline_link(s: &State, cx: &Cx<State>, key: &str, session_id: &str) -> El
 
     if clickable {
         let sid = session_id.to_owned();
-        let link = el()
+        let link = col()
             .key(format!("{key}:session-link"))
+            .w_full()
+            .min_w(0.0)
             .cursor(Cursor::Pointer)
             .focusable(true)
             .press_on_return()
             .hover_brightness(0.82)
             .child(
                 text(label.clone())
+                    .w_full()
+                    .min_w(0.0)
                     .font(text_xs(weight::NORMAL))
                     .color(t.fg_accent)
                     .wrap(),
@@ -164,6 +168,8 @@ pub fn inline_link(s: &State, cx: &Cx<State>, key: &str, session_id: &str) -> El
     } else {
         text(label)
             .key(format!("{key}:session-static"))
+            .w_full()
+            .min_w(0.0)
             .font(text_xs(weight::NORMAL))
             .color(t.fg_primary)
             .wrap()

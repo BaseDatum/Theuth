@@ -3699,8 +3699,8 @@ fn seed_viewer_whiteboard(s: &mut State) {
     open.board = board;
     open.yjs_revision = 1;
     open.viewport = Viewport {
-        x: 0.0,
-        y: 0.0,
+        x: 24.0,
+        y: 110.0,
         zoom: 0.82,
     };
     open.tool = WhiteboardTool::Select;

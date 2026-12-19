@@ -237,7 +237,13 @@ fn append_dir_body(
         let id_press = meta.id.clone();
         let host_press = host.clone();
 
-        let mut doc_row = row()
+        let mut badge_row = row().w_full().min_w(0.0).items_center().gap(4.0);
+        if let Some(sb) = status_badge(cx, meta) {
+            badge_row = badge_row.child(sb);
+        }
+        badge_row = badge_row.child(type_badge(cx, &meta.r#type));
+
+        let doc_row = col()
             .key(format!("knowledge/doc/{}", meta.id))
             .role("button")
             .label(label_text.clone())
@@ -245,11 +251,11 @@ fn append_dir_body(
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(36.0)
+            .min_w(0.0)
             .pl(pad_left)
             .pr(10.0)
-            .gap(8.0)
-            .items_center()
+            .py(6.0)
+            .gap(3.0)
             .radius(10.0)
             .fill(if is_active {
                 t.layer_3
@@ -262,21 +268,17 @@ fn append_dir_body(
             })
             .child(
                 text(label_text)
+                    .w_full()
+                    .min_w(0.0)
                     .font(text_sm(if is_active {
                         weight::MEDIUM
                     } else {
                         weight::NORMAL
                     }))
                     .color(t.foreground)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
-
-        if let Some(sb) = status_badge(cx, meta) {
-            doc_row = doc_row.child(sb);
-        }
-        doc_row = doc_row.child(type_badge(cx, &meta.r#type));
+                    .truncate(),
+            )
+            .child(badge_row);
 
         *out = std::mem::replace(out, col()).child(doc_row);
     }

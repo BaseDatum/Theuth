@@ -326,9 +326,70 @@ pub fn view_with_options(
                 .child(body_content),
         );
 
-    page = page.child(scroll_body);
+    let mut viewport = col()
+        .key(format!("doc-page-viewport-{doc_id}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(scroll_body);
+    if let Some(find_el) = crate::viewers::editor::find_bar::view(s, cx, doc_id) {
+        viewport = viewport.child(find_el);
+    }
+
+    page = page.child(viewport);
 
     page
+}
+
+/// Embedded live editor body without the full `DocumentPage` header or origin back-band.
+///
+/// Mirrors React's `<Live />` mount inside `NotePane.tsx`, where the notebook pane already
+/// provides its own compact `h-10` header (`← Notes`, inline title, popout button).
+pub fn view_embedded_body(s: &State, cx: &mut Cx<State>, doc_id: &str, editable: bool) -> El {
+    let _rev = s.ui.highlighted_index("editor-docpage-rev");
+    let t = tok(cx);
+    let channel = s.doc_sync.channels.get(doc_id);
+    let conn = channel
+        .map(|c| c.conn.clone())
+        .unwrap_or(DocConnectionState::Idle);
+    let has_local_blocks = s
+        .viewers
+        .editor
+        .docs
+        .get(doc_id)
+        .map(|d| !d.blocks.is_empty())
+        .unwrap_or(false);
+
+    let body_content = match &conn {
+        DocConnectionState::Opening if !has_local_blocks => view_loading_skeleton(cx, doc_id),
+        DocConnectionState::Error(err) if !has_local_blocks => view_error_state(cx, doc_id, err),
+        _ => editor::view(s, cx, doc_id, editable),
+    };
+
+    let scroll = col()
+        .key(format!("doc-page-embedded-scroll-{doc_id}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .fill(t.bg_page)
+        .scroll(ScrollSpec::default())
+        .px(16.0)
+        .py(16.0)
+        .child(col().w_full().min_w(0.0).child(body_content));
+
+    let mut viewport = col()
+        .key(format!("doc-page-embedded-viewport-{doc_id}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(scroll);
+    if let Some(find_el) = crate::viewers::editor::find_bar::view(s, cx, doc_id) {
+        viewport = viewport.child(find_el);
+    }
+    viewport
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,7 +429,8 @@ fn view_header(
             .key(format!("doc-page-nb-back-{doc_id}"))
             .role("button")
             .label(label.clone())
-            .shrink_by(0.0)
+            .min_w(28.0)
+            .max_w(180.0)
             .items_center()
             .gap(4.0)
             .h(28.0)
@@ -377,12 +439,12 @@ fn view_header(
             .hover(t.bg_layer_2)
             .cursor(Cursor::Pointer)
             .press_on_return()
-            .child(icons::chevron_left(14.0, t.fg_secondary))
+            .child(icons::chevron_left(14.0, t.fg_secondary).shrink_by(0.0))
             .child(
                 text(label)
                     .font(text_xs(weight::MEDIUM))
                     .color(t.fg_secondary)
-                    .max_w(220.0)
+                    .min_w(0.0)
                     .truncate(),
             )
             .on_press(move |s2: &mut State, tx: &mut Tx| {

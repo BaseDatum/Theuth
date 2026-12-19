@@ -333,7 +333,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str) -> El {
         // Keep SegmentMenu popovers mounted for interactive editing on the active segment rows.
         // We capture `t` and `dark` for the virtual row builder closure.
         let list = col()
-            .key(format!("meetings/review/vlist/{meeting_id}/{rev_ver}"))
+            .key(format!("meetings/review/vscroll/{meeting_id}/{rev_ver}"))
             .w_full()
             .grow(1.0)
             .min_h(180.0)
@@ -342,35 +342,42 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str) -> El {
             .border(1.0, t.border)
             .fill(t.card)
             .scroll(ScrollSpec::default())
-            .virtual_rows(
-                count,
-                56.0,
-                move |st: &State, i: usize| {
-                    let seg_id = indices_k
-                        .get(i)
-                        .and_then(|&idx| {
-                            st.viewers
-                                .meetings
-                                .transcripts
-                                .get(&mid_k)
-                                .and_then(|tr| tr.segments.get(idx))
-                                .map(|seg| seg.id)
-                        })
-                        .unwrap_or(i as u32);
-                    Cow::Owned(format!("meetings/seg/{mid_k}/{seg_id}"))
-                },
-                move |st: &State, i: usize| {
-                    let Some(&seg_idx) = indices_b.get(i) else {
-                        return el();
-                    };
-                    let Some(tr) = st.viewers.meetings.transcripts.get(&mid_v) else {
-                        return el();
-                    };
-                    let Some(seg) = tr.segments.get(seg_idx) else {
-                        return el();
-                    };
-                    segment_row_virtual(st, t, dark, &mid_v, tr, seg, editable, i > 0)
-                },
+            .child(
+                col()
+                    .key(format!("meetings/review/vlist/{meeting_id}/{rev_ver}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows(
+                        count,
+                        56.0,
+                        move |st: &State, i: usize| {
+                            let seg_id = indices_k
+                                .get(i)
+                                .and_then(|&idx| {
+                                    st.viewers
+                                        .meetings
+                                        .transcripts
+                                        .get(&mid_k)
+                                        .and_then(|tr| tr.segments.get(idx))
+                                        .map(|seg| seg.id)
+                                })
+                                .unwrap_or(i as u32);
+                            Cow::Owned(format!("meetings/seg/{mid_k}/{seg_id}"))
+                        },
+                        move |st: &State, i: usize| {
+                            let Some(&seg_idx) = indices_b.get(i) else {
+                                return el();
+                            };
+                            let Some(tr) = st.viewers.meetings.transcripts.get(&mid_v) else {
+                                return el();
+                            };
+                            let Some(seg) = tr.segments.get(seg_idx) else {
+                                return el();
+                            };
+                            segment_row_virtual(st, t, dark, &mid_v, tr, seg, editable, i > 0)
+                        },
+                    ),
             );
         root = root.child(list);
 
@@ -1257,6 +1264,9 @@ fn segment_row_virtual(
             .gap(4.0)
             .child(
                 text("Click any word (after the first) to split this segment there:")
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap()
                     .font(text_xs(weight::NORMAL))
                     .color(t.muted_foreground),
             )
@@ -1265,6 +1275,7 @@ fn segment_row_virtual(
         let txt_el = text(seg.text.clone())
             .font(text_sm(weight::NORMAL))
             .color(t.foreground)
+            .wrap()
             .grow(1.0)
             .min_w(0.0);
         if editable {

@@ -314,36 +314,45 @@ pub fn view_list(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
             ^ (selected_idx.unwrap_or(usize::MAX) as u64);
 
         col()
-            .key("artifacts:list:vrows")
+            .key("artifacts:list:scroll")
             .w_full()
             .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .virtual_rows::<State>(
-                filtered_count,
-                56.0,
-                {
-                    let rows = items.clone();
-                    move |_s: &State, i: usize| Cow::Owned(format!("art-row:{}", rows[i].call_id))
-                },
-                {
-                    let rows = items;
-                    move |s: &State, i: usize| {
-                        render_list_row(
-                            s,
-                            t,
-                            in_popout,
-                            &rows[i],
-                            selected_idx == Some(i),
-                            now,
-                            &host_row,
-                        )
-                    }
-                },
+            .child(
+                col()
+                    .key("artifacts:list:vrows")
+                    .w_full()
+                    .min_w(0.0)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        filtered_count,
+                        56.0,
+                        {
+                            let rows = items.clone();
+                            move |_s: &State, i: usize| {
+                                Cow::Owned(format!("art-row:{}", rows[i].call_id))
+                            }
+                        },
+                        {
+                            let rows = items;
+                            move |s: &State, i: usize| {
+                                render_list_row(
+                                    s,
+                                    t,
+                                    in_popout,
+                                    &rows[i],
+                                    selected_idx == Some(i),
+                                    now,
+                                    &host_row,
+                                )
+                            }
+                        },
+                    )
+                    .virtual_rows_version(list_ver)
+                    .virtual_overscan(0.15, 0.15),
             )
-            .virtual_rows_version(list_ver)
-            .virtual_overscan(0.15, 0.15)
     };
 
     col()
@@ -3009,15 +3018,19 @@ fn rail_copyable(cx: &Cx<State>, key: &str, label: &str, value: &str) -> El {
         label,
         row()
             .w_full()
-            .items_start()
+            .min_w(0.0)
+            .items_center()
             .gap(sp(1.0))
             .child(
-                text(value.to_owned())
-                    .font(text_xs_mono(weight::NORMAL))
-                    .color(t.fg_primary)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
+                tooltip(
+                    text(value.to_owned())
+                        .font(text_xs_mono(weight::NORMAL))
+                        .color(t.fg_primary)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                    value.to_owned(),
+                ),
             )
             .child(copy_btn),
     )

@@ -430,6 +430,9 @@ fn view_inlines(
     let text_key = format!("board-txt-{block_id}-{key_suffix}");
     let mut node = rich(buf, spans)
         .key(text_key.clone())
+        .w_full()
+        .min_w(0.0)
+        .wrap()
         .font(base_style)
         .color(base_color)
         .selectable(true);
@@ -1104,8 +1107,8 @@ fn view_board_chrome_strip(
         return None;
     }
 
-    let mut strip = row().w_full().items_center().justify_between().gap(8.0).wrap();
-    let mut left = row().items_center().gap(8.0).wrap();
+    let mut strip = row().w_full().min_w(0.0).items_center().justify_between().gap(8.0).flex_wrap();
+    let mut left = row().min_w(0.0).items_center().gap(8.0).flex_wrap();
 
     if let Some(pill) = live_pill {
         left = left.child(pill);
@@ -1281,21 +1284,17 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
             let collapsed = ui
                 .map(|u| u.collapsed.contains(&section.id))
                 .unwrap_or(false);
-            let sec_el = view_section(
-                s,
-                cx,
-                doc_id,
-                section,
-                collapsed,
-                serif,
-                narrow_col,
-                |s, cx, body_blocks| {
-                    view_blocks_slice(s, cx, doc_id, body_blocks, serif, narrow_col, false)
-                },
-            );
-            // Section heading sits in the 720px prose measure; wide blocks inside its body
-            // render at full section width when uncollapsed, so place the section cleanly.
             if collapsed {
+                let sec_el = view_section(
+                    s,
+                    cx,
+                    doc_id,
+                    section,
+                    true,
+                    serif,
+                    narrow_col,
+                    |_s, _cx, _b| el().w(0.0).h(0.0),
+                );
                 article = article.child(place_block(sec_el, false, narrow_col));
             } else {
                 // Render the section header at prose measure and each body block with its own

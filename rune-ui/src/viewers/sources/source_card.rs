@@ -83,7 +83,7 @@ pub fn view_source(
     let nav_id = id.clone();
     let nav_nb = notebook_id.map(str::to_owned);
     let nav_host = host.clone();
-    let title_btn = el()
+    let title_btn = col()
         .key(format!("source-card/open/{id}"))
         .grow(1.0)
         .min_w(0.0)
@@ -111,6 +111,8 @@ pub fn view_source(
         })
         .child(
             text(&title)
+                .w_full()
+                .min_w(0.0)
                 .font(text_px(13.0, 18.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .wrap(),

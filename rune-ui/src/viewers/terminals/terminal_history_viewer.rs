@@ -1070,6 +1070,7 @@ fn render_transcript_tab(
                     .w_full()
                     .min_w(0.0)
                     .py(10.0)
+                    .growth(rune::GrowthSpec::default())
                     .virtual_rows::<State>(
                         line_count,
                         PLAIN_LINE_EST_HEIGHT,

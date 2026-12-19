@@ -226,13 +226,9 @@ where
         section.title.clone()
     };
 
-    let mut chev = Some(chev);
-    let mut header_inner = row().w_full().items_center().gap(8.0);
-    if narrow {
-        if let Some(c) = chev.take() {
-            header_inner = header_inner.child(c);
-        }
-    }
+    let _ = narrow;
+    let mut header_inner = row().w_full().min_w(0.0).items_center().gap(8.0);
+    header_inner = header_inner.child(chev.shrink_by(0.0));
     header_inner = header_inner.child(
         text(heading_title)
             .font(heading_style)
@@ -241,6 +237,7 @@ where
             } else {
                 t.fg_primary
             })
+            .wrap()
             .grow(1.0)
             .min_w(0.0),
     );
@@ -254,9 +251,10 @@ where
         );
     }
 
-    let mut header_btn = el()
+    let header_btn = el()
         .key(format!("board-sec-hdr-{doc_id}-{}", section.id))
         .w_full()
+        .min_w(0.0)
         .py(4.0)
         .radius(6.0)
         .cursor(Cursor::Pointer)
@@ -273,12 +271,6 @@ where
                 ui.collapsed.insert(sec_id_owned.clone());
             }
         });
-
-    if !narrow {
-        if let Some(c) = chev.take() {
-            header_btn = header_btn.child(el().pin(Some(-24.0), Some(9.0), None, None).child(c));
-        }
-    }
 
     let mut wrapper = col()
         .key(format!("board-block-{}", section.id))

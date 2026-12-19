@@ -168,6 +168,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
         let seed = title.clone();
         row()
             .key(format!("notebooks/{notebook_id}/header/title-btn"))
+            .w_full()
+            .min_w(0.0)
             .items_center()
             .px(6.0)
             .py(2.0)
@@ -178,6 +180,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 text(title)
                     .font(text_base(weight::SEMIBOLD))
                     .color(t.fg_primary)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
             .on_press(move |st: &mut State, tx: &mut Tx| {
@@ -199,7 +203,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
             text(desc)
                 .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
+                .w_full()
                 .max_w(520.0)
+                .min_w(0.0)
                 .px(6.0)
                 .truncate(),
         );
@@ -211,7 +217,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
     if let Some(proj) = project_name {
         header = header.child(
             row()
-                .shrink_by(0.0)
+                .min_w(0.0)
+                .max_w(140.0)
                 .px(8.0)
                 .py(2.5)
                 .radius(radius::FULL)
@@ -220,7 +227,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .child(
                     text(format!("project · {proj}"))
                         .font(text_px(11.0, 15.4, weight::MEDIUM))
-                        .color(t.project_lapis),
+                        .color(t.project_lapis)
+                        .min_w(0.0)
+                        .truncate(),
                 ),
         );
     }
@@ -230,7 +239,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
         let members = shared_peers + 1;
         header = header.child(
             row()
-                .shrink_by(0.0)
+                .min_w(0.0)
+                .max_w(170.0)
                 .items_center()
                 .gap(5.0)
                 .px(8.0)
@@ -238,11 +248,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .radius(radius::FULL)
                 .fill(t.project_malachite.alpha(0.14))
                 .border(1.0, t.project_malachite.alpha(0.3))
-                .child(icons::users(12.0, t.project_malachite))
+                .child(icons::users(12.0, t.project_malachite).shrink_by(0.0))
                 .child(
                     text(format!("shared · {members} members · live"))
                         .font(text_px(11.0, 15.4, weight::MEDIUM))
-                        .color(t.project_malachite),
+                        .color(t.project_malachite)
+                        .min_w(0.0)
+                        .truncate(),
                 ),
         );
     }

@@ -619,6 +619,7 @@ fn view_placeholder_card(
     let t = tok(cx);
     let mut card = col()
         .w_full()
+        .min_w(0.0)
         .padding(16.0)
         .gap(8.0)
         .radius(8.0)
@@ -626,11 +627,17 @@ fn view_placeholder_card(
         .border(1.0, if is_error { t.destructive.alpha(0.35) } else { t.border_subtle })
         .child(
             text(title.to_owned())
+                .w_full()
+                .min_w(0.0)
+                .wrap()
                 .font(TextStyle::new(13.0, 600.0).lh(18.0).family(font::SANS))
                 .color(if is_error { t.destructive } else { t.fg_primary }),
         )
         .child(
             text(detail.to_owned())
+                .w_full()
+                .min_w(0.0)
+                .wrap()
                 .font(TextStyle::new(12.5, 400.0).lh(18.0).family(font::SANS))
                 .color(t.fg_secondary),
         );
@@ -709,6 +716,7 @@ pub fn view_anchor_body(
             let target = id.clone();
             col()
                 .w_full()
+                .min_w(0.0)
                 .padding(16.0)
                 .gap(10.0)
                 .radius(8.0)
@@ -721,6 +729,9 @@ pub fn view_anchor_body(
                 )
                 .child(
                     text(summary)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap()
                         .font(TextStyle::new(13.5, 400.0).lh(20.0).family(font::SERIF))
                         .color(t.fg_primary)
                         .max_lines(6),
@@ -942,12 +953,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     } else {
         col()
             .w_full()
+            .min_w(0.0)
             .padding(20.0)
             .gap(8.0)
             .items_center()
             .child(icons::book_open(22.0, t.fg_tertiary))
             .child(
                 text("Click any code anchor, excerpt line, or diagram unit to inspect it here.")
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap()
                     .font(TextStyle::new(12.5, 400.0).lh(18.0).family(font::SANS))
                     .color(t.fg_tertiary),
             )
@@ -955,6 +970,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
 
     let body = col()
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .padding(16.0)

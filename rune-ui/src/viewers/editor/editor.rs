@@ -33,7 +33,7 @@ use crate::ui::{
 };
 use crate::viewers::editor::{
     blocks::{self, DocBlock, DocBlockKind},
-    code_block, file_block, find_bar, find_plugin, formatting_toolbar, frontmatter_block,
+    code_block, file_block, find_plugin, formatting_toolbar, frontmatter_block,
     image_block, image_lightbox, note_images, note_links, reveal, shortcuts, task_key_links,
 };
 
@@ -119,10 +119,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, editable: bool) -> El {
         .min_w(0.0)
         .gap(4.0);
 
-    // Chrome overlays from `viewer-editor-chrome` seam:
-    if let Some(find_el) = find_bar::view(s, cx, doc_id) {
-        root = root.child(find_el);
-    }
+    // Chrome overlays from `viewer-editor-chrome` seam (FindBar is mounted on the outer
+    // scroll viewport by `note_page` / `document_page` matching `FindBar.tsx`'s portal):
     if editable {
         if let Some(toolbar_el) = formatting_toolbar::view(s, cx, doc_id) {
             root = root.child(toolbar_el);

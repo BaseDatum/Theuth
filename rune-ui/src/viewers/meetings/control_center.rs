@@ -476,12 +476,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
                 .h_full()
                 .min_h(0.0)
                 .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
-                .child(crate::viewers::notes::note_page::view(
+                .child(crate::viewers::notes::note_page::view_embedded(
                     s,
                     cx,
                     note_doc_id,
-                    false,
-                    None,
+                    Some(meeting_id),
                     host,
                 ));
             body_row = body_row.child(right_resize).child(note_col);

@@ -2153,28 +2153,36 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .w_full()
-            .px(8.0)
-            .py(8.0)
-            .gap(2.0)
+            .min_w(0.0)
             .scroll(ScrollSpec::default())
-            .virtual_rows::<State>(
-                row_count,
-                SECRET_ROW_HEIGHT,
-                move |_st: &State, idx: usize| {
-                    rows_for_key
-                        .get(idx)
-                        .map(|r| Cow::Owned(r.key()))
-                        .unwrap_or(Cow::Borrowed("vault/row/missing"))
-                },
-                move |_st: &State, idx: usize| {
-                    rows_for_build
-                        .get(idx)
-                        .map(|r| render_flat_row(r, &t, dark, now))
-                        .unwrap_or_else(|| el().h(1.0))
-                },
+            .child(
+                col()
+                    .key("vault/list/vrows")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(8.0)
+                    .py(8.0)
+                    .gap(2.0)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        row_count,
+                        SECRET_ROW_HEIGHT,
+                        move |_st: &State, idx: usize| {
+                            rows_for_key
+                                .get(idx)
+                                .map(|r| Cow::Owned(r.key()))
+                                .unwrap_or(Cow::Borrowed("vault/row/missing"))
+                        },
+                        move |_st: &State, idx: usize| {
+                            rows_for_build
+                                .get(idx)
+                                .map(|r| render_flat_row(r, &t, dark, now))
+                                .unwrap_or_else(|| el().h(1.0))
+                        },
+                    )
+                    .virtual_rows_version(version)
+                    .virtual_overscan(0.15, 0.15),
             )
-            .virtual_rows_version(version)
-            .virtual_overscan(0.15, 0.15)
     };
 
     let mut aside = col()

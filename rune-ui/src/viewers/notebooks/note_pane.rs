@@ -203,14 +203,14 @@ pub fn view_in_notebook(
         header = header.child(pop_btn);
     }
 
-    // ---- Inline Yjs document editor body ----
+    // ---- Inline Yjs document editor body (`<Live />` without outer DocumentPage header) ----
     let body = col()
         .key(format!("notebooks/{notebook_id}/note-pane/body/{doc_id}"))
         .w_full()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(document_page::view(s, cx, doc_id, host));
+        .child(document_page::view_embedded_body(s, cx, doc_id, true));
 
     col()
         .key(format!("notebooks/{notebook_id}/note-pane/{doc_id}"))

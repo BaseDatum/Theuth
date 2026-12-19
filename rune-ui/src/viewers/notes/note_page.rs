@@ -824,6 +824,32 @@ pub fn view(
     notebook_id: Option<&str>,
     host: &ViewHost,
 ) -> El {
+    view_inner(s, cx, doc_id, edit, notebook_id, false, None, host)
+}
+
+/// Embedded Note pane (e.g., meeting control center right-hand pane: `<NoteView embedded meeting />`).
+/// Omits back link, origin back-band, wide/chat toggles, and Delete when owned by a meeting.
+pub fn view_embedded(
+    s: &State,
+    cx: &mut Cx<State>,
+    doc_id: &str,
+    meeting_id: Option<&str>,
+    host: &ViewHost,
+) -> El {
+    view_inner(s, cx, doc_id, false, None, true, meeting_id, host)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn view_inner(
+    s: &State,
+    cx: &mut Cx<State>,
+    doc_id: &str,
+    edit: bool,
+    notebook_id: Option<&str>,
+    embedded: bool,
+    meeting_id: Option<&str>,
+    host: &ViewHost,
+) -> El {
     let t = tok(cx);
     let now = now_ms();
     let ui = s.viewers.notes.by_id.get(doc_id);
@@ -832,7 +858,7 @@ pub fn view(
     let editing_board = edit || ui.is_some_and(|u| u.editing_board);
     let show_board_reader = is_board && !editing_board;
 
-    let outline_open = ui.is_some_and(|u| u.outline_open) && !show_board_reader;
+    let outline_open = !embedded && ui.is_some_and(|u| u.outline_open) && !show_board_reader;
     let chat_open = ui.is_some_and(|u| u.chat_open);
     let wide = ui
         .map(|u| u.wide_layout)
@@ -932,7 +958,20 @@ pub fn view(
             )
     } else {
         let id_start = doc_id.to_owned();
-        row()
+        let title_text = {
+            let t_el = text(display_title.clone())
+                .font(text_sm(weight::SEMIBOLD))
+                .color(if title.is_empty() {
+                    t.fg_tertiary
+                } else {
+                    t.foreground
+                })
+                .truncate()
+                .shrink()
+                .min_w(0.0);
+            if embedded { t_el.grow(1.0) } else { t_el }
+        };
+        let btn = row()
             .key(format!("notes/{doc_id}/title-btn"))
             .items_center()
             .gap(4.0)
@@ -940,6 +979,7 @@ pub fn view(
             .px(6.0)
             .max_w(300.0)
             .min_w(0.0)
+            .shrink()
             .radius(radius::SM)
             .cursor(Cursor::Pointer)
             .hover_fill(t.accent.alpha(0.45))
@@ -949,17 +989,8 @@ pub fn view(
             .on_press(move |st: &mut State, tx: &mut Tx| {
                 start_title_edit(st, &id_start, tx);
             })
-            .child(
-                text(display_title.clone())
-                    .font(text_sm(weight::SEMIBOLD))
-                    .color(if title.is_empty() {
-                        t.fg_tertiary
-                    } else {
-                        t.foreground
-                    })
-                    .truncate()
-                    .min_w(0.0),
-            )
+            .child(title_text);
+        if embedded { btn.grow(1.0) } else { btn }
     };
 
     // Left cluster: Back + Title + Board Read/Edit toggle + Project chip + Sync badge + ServerChip
@@ -968,11 +999,13 @@ pub fn view(
         .items_center()
         .gap(6.0)
         .grow(1.0)
-        .min_w(0.0)
-        .child(back_btn)
-        .child(title_el);
+        .min_w(0.0);
+    if !embedded {
+        left_cluster = left_cluster.child(back_btn);
+    }
+    left_cluster = left_cluster.child(title_el);
 
-    if is_board {
+    if is_board && !embedded {
         let id_read = doc_id.to_owned();
         let id_edit = doc_id.to_owned();
         left_cluster = left_cluster
@@ -1050,46 +1083,48 @@ pub fn view(
             );
     }
 
-    if let Some(proj) = project {
-        let color_key = s
-            .pickers
-            .projects
-            .iter()
-            .find(|p| p.name == proj)
-            .and_then(|p| p.color.as_deref());
-        let dot = project_color(t, color_key);
-        let id_proj = doc_id.to_owned();
-        left_cluster = left_cluster.child(tooltip_with(
-            row()
-                .key(format!("notes/{doc_id}/project-chip"))
-                .items_center()
-                .gap(4.0)
-                .h(22.0)
-                .px(7.0)
-                .radius(radius::FULL)
-                .fill(t.muted.alpha(0.55))
-                .hover_fill(t.accent.alpha(0.65))
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .on_press(move |st: &mut State, _tx: &mut Tx| {
-                    move_note::open_move_dialog(st, &id_proj);
-                })
-                .child(el().w(6.0).h(6.0).radius(radius::FULL).fill(dot))
-                .child(
-                    text(proj)
-                        .font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(t.fg_secondary),
-                ),
-            "Move to another project",
-            TooltipOptions::default().side(Side::Bottom),
-        ));
-    }
+    if !embedded {
+        if let Some(proj) = project {
+            let color_key = s
+                .pickers
+                .projects
+                .iter()
+                .find(|p| p.name == proj)
+                .and_then(|p| p.color.as_deref());
+            let dot = project_color(t, color_key);
+            let id_proj = doc_id.to_owned();
+            left_cluster = left_cluster.child(tooltip_with(
+                row()
+                    .key(format!("notes/{doc_id}/project-chip"))
+                    .items_center()
+                    .gap(4.0)
+                    .h(22.0)
+                    .px(7.0)
+                    .radius(radius::FULL)
+                    .fill(t.muted.alpha(0.55))
+                    .hover_fill(t.accent.alpha(0.65))
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .focusable(true)
+                    .press_on_return()
+                    .on_press(move |st: &mut State, _tx: &mut Tx| {
+                        move_note::open_move_dialog(st, &id_proj);
+                    })
+                    .child(el().w(6.0).h(6.0).radius(radius::FULL).fill(dot))
+                    .child(
+                        text(proj)
+                            .font(text_px(11.0, 14.0, weight::MEDIUM))
+                            .color(t.fg_secondary),
+                    ),
+                "Move to another project",
+                TooltipOptions::default().side(Side::Bottom),
+            ));
+        }
 
-    left_cluster = left_cluster
-        .child(render_sync_badge(s, cx, doc_id, updated_ms, now))
-        .child(server_chip::view(s, cx, doc_id));
+        left_cluster = left_cluster
+            .child(render_sync_badge(s, cx, doc_id, updated_ms, now))
+            .child(server_chip::view(s, cx, doc_id));
+    }
 
     // Right cluster: Stats pill + Outline + Wide + Export + Snapshots + Chat + Mesh Move + Overflow
     let mut right_cluster = row()
@@ -1098,34 +1133,36 @@ pub fn view(
         .gap(4.0)
         .shrink_by(0.0);
 
-    // Compact stats badge
-    let stats_tip = format!(
-        "{} words · {} chars ({} without spaces) · {} paragraphs · {}",
-        fmt_count(doc_stats.words),
-        fmt_count(doc_stats.chars),
-        fmt_count(doc_stats.chars_no_spaces),
-        fmt_count(doc_stats.paragraphs),
-        format_reading_time(doc_stats),
-    );
-    right_cluster = right_cluster.child(tooltip_with(
-        row()
-            .key(format!("notes/{doc_id}/stats-pill"))
-            .items_center()
-            .h(22.0)
-            .px(7.0)
-            .radius(radius::SM)
-            .fill(t.muted.alpha(0.35))
-            .child(
-                text(format_badge_summary(doc_stats))
-                    .font(text_px(11.0, 14.0, weight::NORMAL))
-                    .color(t.fg_tertiary),
-            ),
-        stats_tip,
-        TooltipOptions::default().side(Side::Bottom),
-    ));
+    // Compact stats badge (full page only)
+    if !embedded {
+        let stats_tip = format!(
+            "{} words · {} chars ({} without spaces) · {} paragraphs · {}",
+            fmt_count(doc_stats.words),
+            fmt_count(doc_stats.chars),
+            fmt_count(doc_stats.chars_no_spaces),
+            fmt_count(doc_stats.paragraphs),
+            format_reading_time(doc_stats),
+        );
+        right_cluster = right_cluster.child(tooltip_with(
+            row()
+                .key(format!("notes/{doc_id}/stats-pill"))
+                .items_center()
+                .h(22.0)
+                .px(7.0)
+                .radius(radius::SM)
+                .fill(t.muted.alpha(0.35))
+                .child(
+                    text(format_badge_summary(doc_stats))
+                        .font(text_px(11.0, 14.0, weight::NORMAL))
+                        .color(t.fg_tertiary),
+                ),
+            stats_tip,
+            TooltipOptions::default().side(Side::Bottom),
+        ));
+    }
 
-    // Outline toggle
-    if !show_board_reader {
+    // Outline & Wide/Narrow toggles (full page only)
+    if !embedded && !show_board_reader {
         let id_out = doc_id.to_owned();
         let out_btn = button_with(
             cx,
@@ -1185,44 +1222,46 @@ pub fn view(
         TooltipOptions::default().side(Side::Bottom),
     ));
 
-    // Linked Chat toggle
-    let id_chat = doc_id.to_owned();
-    right_cluster = right_cluster.child(tooltip_with(
-        button_with(
-            cx,
-            ButtonContent::Icon(icons::message_square(
-                14.0,
-                if chat_open {
-                    t.fg_accent
-                } else {
-                    t.fg_secondary
-                },
-            )),
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                .key(format!("notes/{doc_id}/chat-toggle"))
-                .a11y_label("Linked chat"),
-        )
-        .fill(if chat_open {
-            t.accent.alpha(0.55)
-        } else {
-            Color::TRANSPARENT
-        })
-        .press_on_return()
-        .on_press(move |st: &mut State, _tx: &mut Tx| {
-            let next = {
-                let u = st.viewers.notes.ui_mut(&id_chat);
-                u.chat_open = !u.chat_open;
-                (u.chat_open, u.linked_session_id.clone())
-            };
-            if next.0
-                && let Some(sid) = next.1
-            {
-                crate::session::ensure_loaded(st, &sid);
-            }
-        }),
-        "Linked chat",
-        TooltipOptions::default().side(Side::Bottom),
-    ));
+    // Linked Chat toggle (omitted when embedded in a meeting that already renders its own chat)
+    if !embedded {
+        let id_chat = doc_id.to_owned();
+        right_cluster = right_cluster.child(tooltip_with(
+            button_with(
+                cx,
+                ButtonContent::Icon(icons::message_square(
+                    14.0,
+                    if chat_open {
+                        t.fg_accent
+                    } else {
+                        t.fg_secondary
+                    },
+                )),
+                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
+                    .key(format!("notes/{doc_id}/chat-toggle"))
+                    .a11y_label("Linked chat"),
+            )
+            .fill(if chat_open {
+                t.accent.alpha(0.55)
+            } else {
+                Color::TRANSPARENT
+            })
+            .press_on_return()
+            .on_press(move |st: &mut State, _tx: &mut Tx| {
+                let next = {
+                    let u = st.viewers.notes.ui_mut(&id_chat);
+                    u.chat_open = !u.chat_open;
+                    (u.chat_open, u.linked_session_id.clone())
+                };
+                if next.0
+                    && let Some(sid) = next.1
+                {
+                    crate::session::ensure_loaded(st, &sid);
+                }
+            }),
+            "Linked chat",
+            TooltipOptions::default().side(Side::Bottom),
+        ));
+    }
 
     // Optional Mesh MoveNote dropdown
     if let Some(mesh_btn) = move_note::view_mesh_move_button(s, cx, doc_id) {
@@ -1340,19 +1379,21 @@ pub fn view(
         )));
     }
 
-    more_entries.push(DropdownEntry::Separator);
-    more_entries.push(DropdownEntry::Item(dropdown_menu_item(
-        cx,
-        &more_key,
-        format!("{more_key}/delete"),
-        "Delete note",
-        DropdownMenuItemProps::default()
-            .destructive()
-            .icon(icons::trash_2(13.0, t.destructive)),
-        move |st: &mut State, _tx: &mut Tx| {
-            st.viewers.notes.ui_mut(&id_del).delete_confirm = true;
-        },
-    )));
+    if meeting_id.is_none() {
+        more_entries.push(DropdownEntry::Separator);
+        more_entries.push(DropdownEntry::Item(dropdown_menu_item(
+            cx,
+            &more_key,
+            format!("{more_key}/delete"),
+            "Delete note",
+            DropdownMenuItemProps::default()
+                .destructive()
+                .icon(icons::trash_2(13.0, t.destructive)),
+            move |st: &mut State, _tx: &mut Tx| {
+                st.viewers.notes.ui_mut(&id_del).delete_confirm = true;
+            },
+        )));
+    }
 
     right_cluster = right_cluster.child(dropdown_menu_with(
         cx,
@@ -1450,7 +1491,7 @@ pub fn view(
             _ => crate::viewers::editor::view_editor(s, cx, doc_id, true),
         };
 
-        col()
+        let scroll_host = col()
             .key(format!("notes/{doc_id}/editor-host"))
             .w_full()
             .grow(1.0)
@@ -1467,7 +1508,18 @@ pub fn view(
                     .max_w(paper_w)
                     .min_w(0.0)
                     .child(inner_body),
-            )
+            );
+        let mut viewport = col()
+            .key(format!("notes/{doc_id}/editor-viewport"))
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(scroll_host);
+        if let Some(find_el) = crate::viewers::editor::find_bar::view(s, cx, doc_id) {
+            viewport = viewport.child(find_el);
+        }
+        viewport
     };
 
     // Footer stats bar (words / chars / reading time / edited / layout width toggle)
@@ -1475,8 +1527,10 @@ pub fn view(
     let footer_bar = row()
         .key(format!("notes/{doc_id}/footer"))
         .w_full()
+        .min_w(0.0)
         .h(28.0)
-        .px(14.0)
+        .px(12.0)
+        .gap(8.0)
         .items_center()
         .justify_between()
         .fill(t.bg_layer_1.alpha(0.65))
@@ -1484,27 +1538,27 @@ pub fn view(
         .child(
             row()
                 .items_center()
-                .gap(12.0)
+                .gap(8.0)
+                .min_w(0.0)
+                .grow(1.0)
                 .child(
-                    text(format!("{} words", fmt_count(doc_stats.words)))
-                        .font(text_px(11.0, 14.0, weight::NORMAL))
-                        .color(t.fg_tertiary),
-                )
-                .child(
-                    text(format!("{} chars", fmt_count(doc_stats.chars)))
-                        .font(text_px(11.0, 14.0, weight::NORMAL))
-                        .color(t.fg_tertiary),
-                )
-                .child(
-                    text(format_reading_time(doc_stats))
-                        .font(text_px(11.0, 14.0, weight::NORMAL))
-                        .color(t.fg_tertiary),
+                    text(format!(
+                        "{} words · {} chars · {}",
+                        fmt_count(doc_stats.words),
+                        fmt_count(doc_stats.chars),
+                        format_reading_time(doc_stats)
+                    ))
+                    .font(text_px(11.0, 14.0, weight::NORMAL))
+                    .color(t.fg_tertiary)
+                    .min_w(0.0)
+                    .truncate(),
                 ),
         )
         .child(
             row()
                 .items_center()
-                .gap(12.0)
+                .gap(8.0)
+                .shrink_by(0.0)
                 .child(if updated_ms > 0 {
                     text(format_relative_edited(updated_ms, now))
                         .font(text_px(11.0, 14.0, weight::NORMAL))
@@ -1576,8 +1630,10 @@ pub fn view(
         .min_h(0.0)
         .fill(t.background);
 
-    if let Some(band) = origin_back_band(s, cx, host) {
-        root = root.child(band);
+    if !embedded {
+        if let Some(band) = origin_back_band(s, cx, host) {
+            root = root.child(band);
+        }
     }
     root = root.child(sticky_header);
     if let Some(banner) = server_chip::view_banner(s, cx, doc_id) {

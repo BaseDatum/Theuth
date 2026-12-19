@@ -619,41 +619,48 @@ fn view_loaded(
             .grow(1.0)
             .min_h(0.0)
             .scroll(rune::ScrollSpec::default())
-            .virtual_rows::<State>(
-                rows_count,
-                28.0,
-                {
-                    let rows_k = rows_data.clone();
-                    let ck = call_key.clone();
-                    move |_s: &State, i: usize| {
-                        let r = &rows_k[i];
-                        std::borrow::Cow::Owned(format!("ar:{ck}:{}:{i}", r.path))
-                    }
-                },
-                {
-                    let rows_r = rows_data;
-                    let ck = call_key;
-                    move |_s: &State, i: usize| {
-                        let r = &rows_r[i];
-                        render_tree_row(
-                            t,
-                            &ck,
-                            r,
-                            selected_path.as_deref() == Some(r.path.as_str()),
-                        )
-                    }
-                },
-            )
-            .virtual_rows_version(
-                (rows_count as u64)
-                    ^ ((st.archive_closed_dirs.len() as u64) << 20)
-                    ^ (st
-                        .selected_archive_entry
-                        .as_deref()
-                        .map(artifacts::hash_str)
-                        .unwrap_or(0)),
-            )
-            .virtual_overscan(0.2, 0.2);
+            .child(
+                col()
+                    .key(format!("archive:tree-vrows:{call_id}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        rows_count,
+                        28.0,
+                        {
+                            let rows_k = rows_data.clone();
+                            let ck = call_key.clone();
+                            move |_s: &State, i: usize| {
+                                let r = &rows_k[i];
+                                std::borrow::Cow::Owned(format!("ar:{ck}:{}:{i}", r.path))
+                            }
+                        },
+                        {
+                            let rows_r = rows_data;
+                            let ck = call_key;
+                            move |_s: &State, i: usize| {
+                                let r = &rows_r[i];
+                                render_tree_row(
+                                    t,
+                                    &ck,
+                                    r,
+                                    selected_path.as_deref() == Some(r.path.as_str()),
+                                )
+                            }
+                        },
+                    )
+                    .virtual_rows_version(
+                        (rows_count as u64)
+                            ^ ((st.archive_closed_dirs.len() as u64) << 20)
+                            ^ (st
+                                .selected_archive_entry
+                                .as_deref()
+                                .map(artifacts::hash_str)
+                                .unwrap_or(0)),
+                    )
+                    .virtual_overscan(0.2, 0.2),
+            );
 
         col()
             .key(format!("archive:tree-box:{call_id}"))

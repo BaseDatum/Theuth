@@ -986,7 +986,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
 
     Some(
         el().key(format!("{base_key}/host"))
-            .pin(Some(10.0), Some(14.0), None, None)
+            .pin(None, Some(8.0), Some(14.0), None)
             .paint_order(30)
             .child(apply_shadow_lg(card)),
     )

@@ -1879,24 +1879,32 @@ fn render_virtual_row(
                         .min_w(0.0),
                 );
 
-            // Type / sub-type badge
+            // Type / sub-type badge (skip when status pill already shows the same status label)
             let badge_label = item
                 .sub_type
                 .as_deref()
                 .filter(|st| !st.is_empty())
                 .unwrap_or_else(|| item.item_type.singular());
-            title_line = title_line.child(
-                el().shrink_by(0.0)
-                    .px(6.0)
-                    .py(1.0)
-                    .radius(5.0)
-                    .fill(t.bg_layer_2)
-                    .child(
-                        text(badge_label)
-                            .font(text_px(10.0, 13.0, weight::MEDIUM))
-                            .color(t.fg_tertiary),
-                    ),
-            );
+            let status_dup = item.status_label.as_deref().is_some_and(|st| {
+                !st.is_empty()
+                    && (st.eq_ignore_ascii_case(badge_label)
+                        || (badge_label.eq_ignore_ascii_case("live")
+                            && st.eq_ignore_ascii_case("running")))
+            });
+            if !status_dup {
+                title_line = title_line.child(
+                    el().shrink_by(0.0)
+                        .px(6.0)
+                        .py(1.0)
+                        .radius(5.0)
+                        .fill(t.bg_layer_2)
+                        .child(
+                            text(badge_label)
+                                .font(text_px(10.0, 13.0, weight::MEDIUM))
+                                .color(t.fg_tertiary),
+                        ),
+                );
+            }
 
             if let Some(status) = &item.status_label {
                 if !status.is_empty() {
@@ -2506,32 +2514,39 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         let host_build = host.clone();
 
         let vlist = col()
-            .key(VIRTUAL_LIST_KEY)
+            .key(format!("{VIRTUAL_LIST_KEY}:scroll"))
             .w_full()
             .min_w(0.0)
             .min_h(0.0)
             .grow(1.0)
             .scroll(ScrollSpec::default())
-            .virtual_rows::<State>(
-                count,
-                LIBRARY_ROW_HEIGHT,
-                move |_s, idx| match entries_key.get(idx) {
-                    Some(VirtualEntry::GroupHeader { id, .. }) => {
-                        Cow::Owned(format!("lib-group:{id}"))
-                    }
-                    Some(VirtualEntry::Item { row, .. }) => Cow::Owned(row_stable_key(row)),
-                    None => Cow::Owned(format!("lib-row-oob:{idx}")),
-                },
-                move |s, idx| match entries_build.get(idx) {
-                    Some(entry) => render_virtual_row(s, entry, dark, eff_w, &host_build),
-                    None => el().h(LIBRARY_ROW_HEIGHT),
-                },
-            )
-            .virtual_row_heights::<State, _>(move |_s, idx| match entries_height.get(idx) {
-                Some(VirtualEntry::GroupHeader { .. }) => LIBRARY_GROUP_HEADER_HEIGHT,
-                _ => LIBRARY_ROW_HEIGHT,
-            })
-            .virtual_rows_version(version);
+            .child(
+                col()
+                    .key(VIRTUAL_LIST_KEY)
+                    .w_full()
+                    .min_w(0.0)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        count,
+                        LIBRARY_ROW_HEIGHT,
+                        move |_s, idx| match entries_key.get(idx) {
+                            Some(VirtualEntry::GroupHeader { id, .. }) => {
+                                Cow::Owned(format!("lib-group:{id}"))
+                            }
+                            Some(VirtualEntry::Item { row, .. }) => Cow::Owned(row_stable_key(row)),
+                            None => Cow::Owned(format!("lib-row-oob:{idx}")),
+                        },
+                        move |s, idx| match entries_build.get(idx) {
+                            Some(entry) => render_virtual_row(s, entry, dark, eff_w, &host_build),
+                            None => el().h(LIBRARY_ROW_HEIGHT),
+                        },
+                    )
+                    .virtual_row_heights::<State, _>(move |_s, idx| match entries_height.get(idx) {
+                        Some(VirtualEntry::GroupHeader { .. }) => LIBRARY_GROUP_HEADER_HEIGHT,
+                        _ => LIBRARY_ROW_HEIGHT,
+                    })
+                    .virtual_rows_version(version),
+            );
 
         let mut list_wrap = col()
             .w_full()

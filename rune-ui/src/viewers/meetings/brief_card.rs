@@ -80,23 +80,26 @@ pub fn view_meeting_brief(
                 .color(t.muted_foreground),
         );
 
-    let mut bullets_col = col().w_full().gap(4.0);
+    let mut bullets_col = col().w_full().min_w(0.0).gap(4.0);
     for (idx, b) in brief.bullets.iter().enumerate() {
         bullets_col = bullets_col.child(
             row()
                 .key(format!("meetings/brief-card/{}/b/{idx}", brief.id))
                 .w_full()
+                .min_w(0.0)
                 .items_start()
                 .gap(6.0)
                 .child(
                     text("\u{2022}")
                         .font(text_xs(weight::NORMAL))
-                        .color(t.muted_foreground),
+                        .color(t.muted_foreground)
+                        .shrink_by(0.0),
                 )
                 .child(
                     text(b.clone())
                         .font(text_xs(weight::NORMAL))
                         .color(t.foreground)
+                        .wrap()
                         .grow(1.0)
                         .min_w(0.0),
                 ),
@@ -106,6 +109,7 @@ pub fn view_meeting_brief(
     col()
         .key(format!("meetings/brief-card/{}", brief.id))
         .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .padding(10.0)
         .radius(radius::MD)
@@ -114,9 +118,13 @@ pub fn view_meeting_brief(
         .child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(2.0)
                 .child(
                     text(brief.title.clone())
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap()
                         .font(text_sm(weight::SEMIBOLD))
                         .color(t.card_foreground),
                 )
@@ -150,6 +158,7 @@ pub fn view_cached(
 
     let header = row()
         .w_full()
+        .min_w(0.0)
         .items_start()
         .gap(8.0)
         .child(
@@ -159,11 +168,17 @@ pub fn view_cached(
                 .gap(2.0)
                 .child(
                     text(brief.title.clone())
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap()
                         .font(text_sm(weight::SEMIBOLD))
                         .color(t.card_foreground),
                 )
                 .child(
                     text(meta)
+                        .w_full()
+                        .min_w(0.0)
+                        .truncate()
                         .font(text_xs(weight::NORMAL))
                         .color(t.muted_foreground),
                 ),
@@ -199,23 +214,26 @@ pub fn view_cached(
                 ),
         );
 
-    let mut bullets_col = col().w_full().gap(4.0);
+    let mut bullets_col = col().w_full().min_w(0.0).gap(4.0);
     for (idx, b) in brief.bullets.iter().enumerate() {
         bullets_col = bullets_col.child(
             row()
                 .key(format!("meetings/cached-brief/{}/b/{idx}", brief.id))
                 .w_full()
+                .min_w(0.0)
                 .items_start()
                 .gap(6.0)
                 .child(
                     text("\u{2022}")
                         .font(text_xs(weight::NORMAL))
-                        .color(t.muted_foreground),
+                        .color(t.muted_foreground)
+                        .shrink_by(0.0),
                 )
                 .child(
                     text(b.clone())
                         .font(text_xs(weight::NORMAL))
                         .color(t.foreground)
+                        .wrap()
                         .grow(1.0)
                         .min_w(0.0),
                 ),
