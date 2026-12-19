@@ -21,17 +21,28 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("new-chat-typing", scene_new_chat_typing),
     ("new-chat-offline", scene_new_chat_offline),
     ("model-menu-open", scene_model_menu_open),
+    ("sidebar-open", crate::sidebar::scenes::scene_sidebar_open),
+    (
+        "sidebar-open-dark",
+        crate::sidebar::scenes::scene_sidebar_open_dark,
+    ),
+    ("sidebar-rail", crate::sidebar::scenes::scene_sidebar_rail),
 ];
 
 /// Default colour polarity for each scene when `--theme` is not passed on the command line.
 ///
 /// Headless Rune defaults to dark when `--theme` is omitted; returning `Some("light")` for light
-/// scenes and `Some("dark")` for `new-chat-dark` lets `app::scene_theme_argv` match each scene's
-/// intended theme while still respecting any explicit `--theme light|dark` flag.
+/// scenes and `Some("dark")` for `new-chat-dark` / `sidebar-open-dark` lets `app::scene_theme_argv`
+/// match each scene's intended theme while still respecting any explicit `--theme light|dark` flag.
 pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
     match name {
-        "new-chat-dark" => Some("dark"),
-        "new-chat" | "new-chat-typing" | "new-chat-offline" | "model-menu-open" => Some("light"),
+        "new-chat-dark" | "sidebar-open-dark" => Some("dark"),
+        "new-chat"
+        | "new-chat-typing"
+        | "new-chat-offline"
+        | "model-menu-open"
+        | "sidebar-open"
+        | "sidebar-rail" => Some("light"),
         _ => None,
     }
 }
@@ -125,11 +136,13 @@ fn fixture_models() -> Vec<ModelInfo> {
 }
 
 /// Populate deterministic connected new-chat fixture state with zero network I/O.
-fn seed_connected_new_chat(s: &mut State) {
+pub(crate) fn seed_connected_new_chat(s: &mut State) {
     s.conn = ConnState::Open;
     s.route = Route::NewChat;
 
-    // Sidebar is out of scope in surface 1; render full-window matching Tauri with sidebar closed.
+    // Surface 1 scenes render full-window with sidebar closed and rail disabled.
+    s.sidebar.shell.open = false;
+    s.sidebar.shell.rail_enabled = false;
     s.new_chat.sidebar_open = false;
     s.new_chat.sidebar_rail = false;
     s.new_chat.endless_settings_loaded = true;

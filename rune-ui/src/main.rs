@@ -16,6 +16,7 @@ mod live_check;
 mod new_chat;
 mod rpc;
 mod scenes;
+mod sidebar;
 mod theme;
 mod ui;
 mod wire;

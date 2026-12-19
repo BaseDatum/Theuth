@@ -38,6 +38,7 @@ pub struct State {
     pub rpc: crate::rpc::Rpc,
     pub conn: crate::rpc::ConnState,
     pub route: Route,
+    pub sidebar: crate::sidebar::SidebarState,
     pub new_chat: crate::new_chat::NewChatState,
     pub pickers: crate::new_chat::pickers::PickersState,
     pub composer: crate::composer::ComposerState,
@@ -49,15 +50,19 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        // Surface 1 omits the desktop sidebar, matching Tauri with the sidebar closed so the
-        // new-chat header clears the 80 pt macOS traffic-light inset (`corner_pad_left`).
+        // Desktop starts with the left sidebar expanded (`open = true`, `rail_enabled = true`)
+        // matching `-MainShell.tsx` + `SidebarProvider defaultOpen`. Mirror into `new_chat` so
+        // `new_chat::header` hides its redundant toggle and uses standard 12 pt left padding.
+        let sidebar = crate::sidebar::SidebarState::default();
         let mut new_chat = crate::new_chat::NewChatState::default();
-        new_chat.sidebar_open = false;
+        new_chat.sidebar_open = sidebar.shell.open;
+        new_chat.sidebar_rail = !sidebar.shell.open && sidebar.shell.rail_enabled;
 
         Self {
             rpc: crate::rpc::Rpc::default(),
             conn: crate::rpc::ConnState::Connecting,
             route: Route::NewChat,
+            sidebar,
             new_chat,
             pickers: crate::new_chat::pickers::PickersState::default(),
             composer: crate::composer::ComposerState::default(),
@@ -86,12 +91,15 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
     s.ui.close_all();
     s.meta.close_model_menu();
     s.meta.close_context_menu();
+    crate::sidebar::session_menu::close_session_menu(s);
+    crate::sidebar::rail::close_popover(s);
     match &to {
         Route::NewChat => {
             s.rpc.focus_session(None);
             tx.set_title(WINDOW_TITLE);
         }
         Route::Session(id) => {
+            s.sidebar.store.unread.remove(id);
             s.rpc.focus_session(Some(id.clone()));
             crate::composer_meta::fetch_for_session(s, id.clone());
             tx.set_title(format!("{WINDOW_TITLE} — {id}"));
@@ -104,6 +112,7 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
 pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
     crate::new_chat::on_event(s, ev, tx);
     crate::new_chat::pickers::on_event(s, ev, tx);
+    crate::sidebar::on_event(s, ev, tx);
     crate::composer::on_event(s, ev, tx);
     crate::composer::attach::on_event(s, ev, tx);
     crate::composer::slash::on_event(s, ev, tx);
@@ -115,6 +124,7 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
 pub fn start_lanes(s: &mut State) {
     crate::new_chat::start(s);
     crate::new_chat::pickers::start(s);
+    crate::sidebar::start(s);
     crate::composer::start(s);
     crate::composer::attach::start(s);
     crate::composer::slash::start(s);
@@ -130,11 +140,12 @@ fn setup(_s: &mut State, _waker: Waker) {}
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms());
     let composer_changed = crate::composer::poll(s, now, tx);
-    meta_changed || composer_changed
+    let sidebar_changed = crate::sidebar::poll(s, now, tx);
+    meta_changed || composer_changed || sidebar_changed
 }
 
-/// Root view: window background + native vibrancy underlay, top drag strip with traffic-light
-/// clearance, full-window routed content (`SidebarInset`), and portaled overlay hosts.
+/// Root view: window background + native vibrancy underlay, desktop left sidebar / icon rail beside
+/// the routed content (`SidebarInset`), and portaled overlay hosts.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     configure_cx(cx);
     let t = tok(cx);
@@ -167,7 +178,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // header controls in the 52 pt titlebar band always receive pointer presses cleanly.
     let shell = col()
         .key("app/shell")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .min_h(0.0)
         .fill(shell_bg)
@@ -180,6 +192,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(route_content),
         );
 
+    let show_sidebar = s.sidebar.shell.open || s.sidebar.shell.rail_enabled;
+    let mut layout = row()
+        .key("app/layout")
+        .w_full()
+        .h_full()
+        .min_h(0.0);
+    if show_sidebar {
+        layout = layout.child(crate::sidebar::view(s, cx));
+    }
+    layout = layout.child(shell);
+
     let root = el()
         .key("app/window")
         .role("window")
@@ -188,20 +211,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .system_material(SystemMaterial::Sidebar)
         .fill(t.background)
-        .child(shell);
+        .on_key_preview(crate::sidebar::on_key)
+        .child(layout);
 
     overlay_hosts(root)
 }
 
-/// Placeholder surface for `Route::Session(id)` (sessions transcript is surface 2).
+/// Placeholder surface for `Route::Session(id)` (sessions transcript is surface 3).
 fn session_placeholder(s: &State, cx: &mut Cx<State>, id: &str) -> El {
     let t = tok(cx);
     let insets = cx.chrome_insets();
-    let leading = if cfg!(target_os = "macos") {
-        insets.leading.max(MAC_TRAFFIC_LIGHT_INSET)
-    } else {
-        insets.leading.max(12.0)
-    };
+    let is_mobile = cx.window_width() < crate::new_chat::header::MOBILE_BREAKPOINT;
+    let corner_pad = crate::new_chat::header::corner_pad_left(
+        s.new_chat.sidebar_open,
+        is_mobile,
+        s.new_chat.sidebar_rail,
+        s.new_chat.is_popout,
+        false,
+    );
+    let leading = insets.leading.max(corner_pad);
     let trailing = insets.trailing.max(12.0);
 
     let header = row()

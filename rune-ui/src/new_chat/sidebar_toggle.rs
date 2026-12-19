@@ -42,8 +42,8 @@ pub fn sidebar_toggle(_s: &State, cx: &mut Cx<State>) -> El {
         .fill(Color::TRANSPARENT)
         .hover_fill(hover_bg)
         .press_fill(t.accent)
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.new_chat.sidebar_open = !s.new_chat.sidebar_open;
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            crate::sidebar::toggle(s, tx);
         })
         .child(sidebar_toggle_icon(true, 20.0, t.fg_secondary).group_color(t.foreground))
 }
