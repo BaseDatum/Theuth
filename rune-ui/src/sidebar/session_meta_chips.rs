@@ -352,7 +352,7 @@ pub fn session_meta_chips(
     hide_project: bool,
 ) -> Option<El> {
     let chip_style = text_px(10.0, 14.0, weight::NORMAL);
-    let chip_tnum_style = chip_style.clone().features([(*b"tnum", 1)]);
+    let chip_tnum_style = chip_style.clone().features("'tnum' 1");
 
     let mut strip = row().w_full().min_w(0.0).items_center().gap(4.0).clip_x();
     let mut count = 0usize;
@@ -367,7 +367,7 @@ pub fn session_meta_chips(
     {
         let style = s.pickers.project_styles.get(project);
         let icon_name = style.and_then(|st| st.icon.as_deref());
-        let icon_color = color_for(style.and_then(|st| st.color.as_deref()), t);
+        let icon_color = color_for(style.and_then(|st| st.color.as_deref()), &t);
         let project_chip = meta_chip_box(t)
             .min_w(0.0)
             .shrink()
@@ -375,7 +375,7 @@ pub fn session_meta_chips(
             .child(render_project_glyph(icon_name, 10.0, icon_color))
             .child(
                 text(project)
-                    .style(chip_style.clone())
+                    .font(chip_style.clone())
                     .color(t.fg_tertiary)
                     .min_w(0.0)
                     .shrink()
@@ -391,7 +391,7 @@ pub fn session_meta_chips(
         .help(format!("Context mode: {context_label}"))
         .child(
             text(context_label)
-                .style(chip_style.clone())
+                .font(chip_style.clone())
                 .color(t.fg_tertiary),
         );
     strip = strip.child(context_chip);
@@ -412,7 +412,7 @@ pub fn session_meta_chips(
             let tip = ago(ts_ms, now);
             let age_chip = meta_chip_box(t)
                 .help(tip)
-                .child(text(rel).style(chip_tnum_style).color(t.fg_tertiary));
+                .child(text(rel).font(chip_tnum_style).color(t.fg_tertiary));
             strip = strip.child(age_chip);
             count += 1;
         }
@@ -431,7 +431,7 @@ pub fn session_meta_chips(
             .help(title)
             .child(
                 text(label)
-                    .style(chip_style)
+                    .font(chip_style)
                     .color(t.fg_tertiary)
                     .min_w(0.0)
                     .shrink()

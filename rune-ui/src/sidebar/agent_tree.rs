@@ -255,16 +255,12 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
 
     // Resolve source rows: cached `list_agents` snapshot, falling back to `store.sessions`
     // descendants while loading or before the first snapshot lands.
-    let owned_fallback: Option<Vec<AgentInfo>>;
+    let owned_fallback: Vec<AgentInfo>;
     let raw_agents: &[AgentInfo] = match s.sidebar.tree.agents_by_root.get(root_id) {
-        Some(cached) => {
-            owned_fallback = None;
-            cached.as_slice()
-        }
+        Some(cached) => cached.as_slice(),
         None => {
-            let fallback = fallback_agents_from_sessions(root_id, sessions);
-            owned_fallback = Some(fallback);
-            owned_fallback.as_deref().unwrap_or(&[])
+            owned_fallback = fallback_agents_from_sessions(root_id, sessions);
+            owned_fallback.as_slice()
         }
     };
 

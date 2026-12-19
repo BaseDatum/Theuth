@@ -330,7 +330,7 @@ fn pending_badge(icon: El, count: usize, color: Color, tip: String) -> El {
     if count > 1 {
         b = b.child(
             text(count.to_string())
-                .style(text_px(10.0, 14.0, weight::MEDIUM).features([(*b"tnum", 1)]))
+                .font(text_px(10.0, 14.0, weight::MEDIUM).features("'tnum' 1"))
                 .color(color),
         );
     }
@@ -472,7 +472,7 @@ fn subagents_pill(
         .child(icons::network(12.0, icon_color))
         .child(
             text(counts.total.to_string())
-                .style(text_px(10.0, 14.0, weight::MEDIUM).features([(*b"tnum", 1)]))
+                .font(text_px(10.0, 14.0, weight::MEDIUM).features("'tnum' 1"))
                 .color(text_color),
         )
 }
@@ -489,7 +489,7 @@ fn machine_chip(name: &str, epoch: u32, t: Tok) -> El {
         .help(format!("runs on {name} · epoch {epoch}"))
         .child(
             text(name)
-                .style(text_px(10.0, 16.0, weight::NORMAL))
+                .font(text_px(10.0, 16.0, weight::NORMAL))
                 .color(t.fg_tertiary)
                 .min_w(0.0)
                 .shrink()
@@ -666,7 +666,7 @@ pub fn session_item_row(
 
     line1 = line1.child(
         text(shown)
-            .style(text_sm(title_weight))
+            .font(text_sm(title_weight))
             .color(title_color)
             .min_w(0.0)
             .grow(1.0)
@@ -680,7 +680,7 @@ pub fn session_item_row(
             MemoryMode::Endless => {
                 line1 = line1.child(
                     text("∞")
-                        .style(text_px(14.0, 16.0, weight::NORMAL))
+                        .font(text_px(14.0, 16.0, weight::NORMAL))
                         .color(t.fg_tertiary)
                         .help("Fractal context"),
                 );
@@ -688,7 +688,7 @@ pub fn session_item_row(
             MemoryMode::Log => {
                 line1 = line1.child(
                     text("log")
-                        .style(text_px(10.0, 16.0, weight::NORMAL).family(font::MONO))
+                        .font(text_px(10.0, 16.0, weight::NORMAL).family(font::MONO))
                         .color(t.fg_tertiary)
                         .help("Log context"),
                 );

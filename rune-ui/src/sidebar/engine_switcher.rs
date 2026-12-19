@@ -32,7 +32,7 @@ pub fn has_multiple_engines(s: &State) -> bool {
 fn local_dot_color(conn: ConnState, t: crate::theme::Tok) -> Color {
     match conn {
         ConnState::Open => t.success,
-        ConnState::Connecting => t.warning,
+        ConnState::Connecting | ConnState::Reconnecting => t.warning,
         ConnState::Closed => t.danger,
     }
 }
@@ -78,7 +78,7 @@ pub fn engine_switcher(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
     } else {
         mesh.self_name.clone()
     };
-    let active_dot = local_dot_color(s.conn, t);
+    let active_dot = local_dot_color(s.conn, *t);
 
     let trigger_base = if compact {
         // Compact 36×36 rail icon button (`Server` icon + top-right presence dot with sidebar ring).
