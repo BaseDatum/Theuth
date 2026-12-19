@@ -549,6 +549,7 @@ pub fn active_route_string(s: &State) -> String {
     match &s.route {
         Route::NewChat => "/new".into(),
         Route::Session(id) => format!("/c/{}", lib_tiles::encode_uri_component(id)),
+        Route::View(path) => path.clone(),
     }
 }
 

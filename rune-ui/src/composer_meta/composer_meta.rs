@@ -295,7 +295,7 @@ pub fn usage_pace_bar(pace: &LimitPace, t: &Tok) -> El {
 /// `s.meta.voice_recording` is true, keeps its 12 px height invisibly so the box does not jump.
 pub fn composer_meta(s: &State, cx: &mut Cx<State>) -> El {
     let session = match &s.route {
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
         Route::Session(id) => Some(id.as_str()),
     };
     let Some(meta) = resolve_composer_meta(s, session, now_ms()) else {
@@ -1200,7 +1200,7 @@ pub fn context_button_view(
 /// Stateful `ContextButton` mounted on the composer bar between the MCP button and the shield.
 pub fn context_button(s: &State, cx: &mut Cx<State>) -> El {
     let session = match &s.route {
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
         Route::Session(id) => Some(id.clone()),
     };
     let reading = session
@@ -1531,7 +1531,7 @@ pub fn approval_shield_view(
 /// Stateful `ApprovalShield` mounted left of the composer bar, after the context button.
 pub fn approval_shield(s: &State, cx: &mut Cx<State>) -> El {
     let session = match &s.route {
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
         Route::Session(id) => Some(id.clone()),
     };
     let sm = session.as_deref().and_then(|sid| s.meta.sessions.get(sid));

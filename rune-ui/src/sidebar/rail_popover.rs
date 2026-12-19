@@ -1251,7 +1251,7 @@ fn build_desk_popover(
     } else {
         let active_route_id = match &s.route {
             Route::Session(id) => Some(id.as_str()),
-            Route::NewChat => None,
+            Route::NewChat | Route::View(_) => None,
         };
         for st in streams.iter().take(POPOVER_CAP) {
             let is_active = active_route_id == Some(st.id.as_str());

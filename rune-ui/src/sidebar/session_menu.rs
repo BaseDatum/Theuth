@@ -635,7 +635,7 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
                 let target = crate::panes::lib_panes::active_pane_leaf(s)
                     .or_else(|| match &s.route {
                         crate::app::Route::Session(id) => Some(id.clone()),
-                        crate::app::Route::NewChat => None,
+                        crate::app::Route::NewChat | crate::app::Route::View(_) => None,
                     });
                 if let Some(target_leaf) = target {
                     if target_leaf != sid {

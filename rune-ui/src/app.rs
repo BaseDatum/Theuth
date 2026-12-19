@@ -50,6 +50,11 @@ pub struct State {
     pub panes: crate::panes::PanesState,
     pub session: crate::session::SessionState,
     pub status: crate::status::StatusState,
+    pub doc_sync: crate::doc_sync::DocSyncState,
+    pub library: crate::library::LibraryState,
+    pub viewers: crate::viewers::ViewersState,
+    pub whiteboard: crate::whiteboard::WhiteboardState,
+    pub deck: crate::deck::DeckState,
 }
 
 impl Default for State {
@@ -74,6 +79,11 @@ impl Default for State {
             panes: crate::panes::PanesState::default(),
             session: crate::session::SessionState::default(),
             status: crate::status::StatusState::default(),
+            doc_sync: crate::doc_sync::DocSyncState::default(),
+            library: crate::library::LibraryState::default(),
+            viewers: crate::viewers::ViewersState::default(),
+            whiteboard: crate::whiteboard::WhiteboardState::default(),
+            deck: crate::deck::DeckState::default(),
         };
         crate::sidebar::sync_header_flags(&mut state);
         state
@@ -86,6 +96,15 @@ pub enum Route {
     #[default]
     NewChat,
     Session(String),
+    /// Full-window library, vault, or viewer route path (e.g. `"/library"`, `"/secrets"`,
+    /// `"/notes/<id>"`, `"/whiteboards/<id>"`, `"/decks/<id>"`, `"/archives/<id>"`).
+    View(String),
+}
+
+/// Convenience helper: navigate the main window to a normalized view path (`Route::View`).
+pub fn navigate_view(s: &mut State, path: impl Into<String>, tx: &mut Tx) {
+    let norm = crate::panes::tiles::open::normalize_view_path(&path.into());
+    navigate(s, Route::View(norm), tx);
 }
 
 /// Navigate between routes, dismissing transient overlays, updating the window title, and telling
@@ -113,6 +132,13 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
             crate::session::ensure_loaded(s, id);
             tx.set_title(format!("{WINDOW_TITLE} — {id}"));
         }
+        Route::View(path) => {
+            s.rpc.focus_session(None);
+            let parsed = crate::library::router::parse_view_path(path);
+            crate::library::router::on_route_enter(s, &parsed, tx);
+            let title = crate::panes::tiles::open::view_title(path);
+            tx.set_title(format!("{title} — {WINDOW_TITLE}"));
+        }
     }
     s.route = to;
 }
@@ -130,6 +156,11 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
     crate::panes::on_event(s, ev, tx);
     crate::session::on_event(s, ev, tx);
     crate::status::on_event(s, ev, tx);
+    crate::doc_sync::on_event(s, ev, tx);
+    crate::library::on_event(s, ev, tx);
+    crate::viewers::on_event(s, ev, tx);
+    crate::whiteboard::on_event(s, ev, tx);
+    crate::deck::on_event(s, ev, tx);
     if let crate::wire::Event::ArtifactShown(art_ev) = ev {
         crate::typst_doc::preview::on_artifact_shown(&art_ev.session, &art_ev.artifact);
     }
@@ -148,6 +179,11 @@ pub fn start_lanes(s: &mut State) {
     crate::panes::start(s);
     crate::session::start(s);
     crate::status::start(s);
+    crate::doc_sync::start(s);
+    crate::library::start(s);
+    crate::viewers::start(s);
+    crate::whiteboard::start(s);
+    crate::deck::start(s);
     crate::typst_doc::preview::warm_raster_worker();
 }
 
@@ -192,7 +228,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     Some(crate::panes::DropEdge::Right),
                     tx,
                 );
-                if matches!(s.route, Route::NewChat) {
+                if matches!(s.route, Route::NewChat | Route::View(_)) {
                     s.route = Route::Session(host);
                 }
                 pane_req_changed = true;
@@ -201,6 +237,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let panes_changed = crate::panes::poll(s, now, tx);
     let status_changed = crate::status::poll(s, now, tx);
+    let doc_sync_changed = crate::doc_sync::poll(s, now, tx);
+    let library_changed = crate::library::poll(s, now, tx);
+    let viewers_changed = crate::viewers::poll(s, now, tx);
+    let whiteboard_changed = crate::whiteboard::poll(s, now, tx);
+    let deck_changed = crate::deck::poll(s, now, tx);
     let web_changed = crate::web::poll(s, now, tx);
     let term_changed = crate::term::poll(now, tx);
     let snapshot_changed = crate::snapshot::poll(s, now, tx);
@@ -215,6 +256,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || session_changed
         || pane_req_changed
         || status_changed
+        || doc_sync_changed
+        || library_changed
+        || viewers_changed
+        || whiteboard_changed
+        || deck_changed
         || web_changed
         || term_changed
         || snapshot_changed
@@ -224,9 +270,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || scroll_match_changed
 }
 
-/// Global keyboard shortcut preview: pane shortcuts run before sidebar shortcuts.
+/// Global keyboard shortcut preview: pane shortcuts run before sidebar and active-view shortcuts.
 fn on_key_preview(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    crate::panes::on_key(s, k, tx) || crate::sidebar::on_key(s, k, tx)
+    crate::panes::on_key(s, k, tx)
+        || crate::sidebar::on_key(s, k, tx)
+        || crate::library::on_key(s, k, tx)
+        || crate::viewers::on_key(s, k, tx)
+        || crate::whiteboard::on_key(s, k, tx)
+        || crate::deck::on_key(s, k, tx)
 }
 
 /// Root view: window background + native vibrancy underlay, desktop left sidebar / icon rail beside
@@ -269,6 +320,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 crate::session::view_live_session(s, cx, id, id, true, false)
             }
+        }
+        Route::View(path) => {
+            let parsed = crate::library::router::parse_view_path(path);
+            let host = crate::library::router::ViewHost::FullWindow;
+            crate::library::router::view_route(s, cx, &parsed, &host)
         }
     };
 

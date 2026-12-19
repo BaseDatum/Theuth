@@ -54,6 +54,21 @@ pub mod wake_keys {
     pub const SESSION_APPROVALS: WakeKey = WakeKey::new(24);
     pub const SESSION_JOB_TAIL: WakeKey = WakeKey::new(25);
     pub const SESSION_MEDIA_PLAYER: WakeKey = WakeKey::new(26);
+    // Surface 4 — Library, Viewers, Whiteboard, Deck
+    pub const LIBRARY_AGO: WakeKey = WakeKey::new(27);
+    pub const DOC_SYNC_RETRY: WakeKey = WakeKey::new(28);
+    pub const DOC_SYNC_FLUSH: WakeKey = WakeKey::new(29);
+    pub const SECRETS_REVEAL: WakeKey = WakeKey::new(30);
+    pub const VAULT_UNSEAL_POLL: WakeKey = WakeKey::new(31);
+    pub const KNOWLEDGE_SEARCH: WakeKey = WakeKey::new(32);
+    pub const TERMINAL_POLL: WakeKey = WakeKey::new(33);
+    pub const MEETING_TICK: WakeKey = WakeKey::new(34);
+    pub const WHITEBOARD_SHIMMER: WakeKey = WakeKey::new(35);
+    pub const WHITEBOARD_INK_IDLE: WakeKey = WakeKey::new(36);
+    pub const WHITEBOARD_AUTOSAVE: WakeKey = WakeKey::new(37);
+    pub const DECK_REFRESH: WakeKey = WakeKey::new(38);
+    pub const DECK_SNAP_TIMEOUT: WakeKey = WakeKey::new(39);
+    pub const EDITOR_FIND_DEBOUNCE: WakeKey = WakeKey::new(40);
 }
 
 /// Register the application's [`AppHandle<State>`] once during `app::build_app`.

@@ -34,6 +34,6 @@ pub fn active_host_session(s: &State) -> Option<&str> {
     }
     match &s.route {
         Route::Session(id) => Some(id.as_str()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     }
 }

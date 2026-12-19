@@ -415,7 +415,7 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
     // Keep the open chat and all its ancestors visible even when a branch is capped at `TREE_CAP`.
     let active_session = match &s.route {
         Route::Session(id) => Some(id.as_str()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     };
     let active_tree_row =
         active_session.map(|id| fold_parent_id(id, sessions, index, use_index));

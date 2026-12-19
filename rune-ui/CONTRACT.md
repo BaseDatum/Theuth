@@ -1908,3 +1908,486 @@ Record the following before/after metrics in `rune-ui/notes/integrator.md`:
 | `commit-over-budget` (`RUNE_COMMIT_BUDGET_MS=12`) during scroll & hover | **0 events** during scroll/hover; record p50/p95 commit ms before & after |
 | `ListSessions` (4,874 sessions) UI-thread update duration | **`< 8 ms`** (down from **2,283 ms**) |
 | Headless scenes (`36/36`) + `tools/overflow.py` | **36/36 pass**, **0 overflows**, **0 visual regressions** |
+
+
+---
+
+# Surface: library
+
+> **Scope**: The `/library` route and every component in `crates/desktop/ui/src/components/library/` (incl. `sources/` and `secrets/`), full parity audit of the sidebar `LibraryPopover` (`src/sidebar/{library_popover,create_terminal,decks,whiteboards}.rs`), AND every screen/viewer a library row opens at full desktop fidelity: **Artifacts**, **Web Archives**, **Notes & Boards** (Yjs-synced block editor + Board Reader with anchors/excerpts/tours/ask), **Knowledge**, **Notebooks + Sources**, **Tools / MCP / Builtins / Categories / Always-Ask**, **Skills**, **Terminals + Terminal History**, **Meetings + Briefs**, **Secrets Vault** (separate screen — strictly isolated from `/library`), **Whiteboard Canvas** (full pan/zoom, cards of every kind, links, frames, pencil ink, lasso, undo/redo, send-to-chat), and **Decks + Frontpage** (live runtime stream, Surface/HTML/OpenUI/Markdown sections, HTML bridge + headless snapshot responder, script runs, pin/schedule/frontpage settings). All viewers open as Trellis panes via `src/panes` (view payloads, splits, popouts) or as standalone `Route::View(path)` routes. Desktop only; mobile/touch sheet variants are out of scope.
+
+---
+
+## L.1 Invariants & Architectural Decisions
+
+1. **Secrets Isolation Invariant (Hard Rule)**:
+   - Secrets NEVER appear in `LibraryItemType`, `ALL_SOURCES`, type chips, counts, omnibox `type:` tokens, omnibox suggestions, or unified search results.
+   - Secrets live exclusively on `/secrets`, `/vault`, and `/vault/environments` (opened from the sidebar LibraryPopover "Secrets" link, explicit URL/navigation, or `ViewHost`).
+2. **Dual Hosting via `ViewHost` & `LibraryRoute`**:
+   - Every viewer and library screen renders identically whether hosted in a standalone main-window route (`Route::View(path)` -> `ViewHost::Route`) or inside a Trellis pane (`TileKind::View`, `TileKind::Note`, `TileKind::Whiteboard`, `TileKind::Deck`, `TileKind::Skill`, `TileKind::Terminals`, `TileKind::Archive`, `TileKind::Artifact` -> `ViewHost::Tile { tile_id }`).
+   - `crate::library::router::parse_route(path: &str) -> LibraryRoute` is the single canonical parser for all 24 library/viewer route patterns and query params (`?q=`, `?tab=`, `?from=`, `?section=`, `?anchor=`, `?path=`, `?node=`).
+   - `ViewTile` (`src/panes/tiles/kinds/view.rs`) maintains per-tile navigation history (`s.library.view_tile_history`) so in-tile back navigation (`originBack`), title syncing, and popout work identically to React's `ViewTile` + `MemoryRouter`.
+3. **Reuse Existing `rune-ui` & `rune-kit` Subsystems — Zero Re-Porting**:
+   - **Artifacts / Mermaid / Typst / 3D / Media**: call `crate::session::{artifact_card, mermaid_card, typst_card, model3d_card, diagram_frame, media_image, media_player}`, `crate::typst_doc`, `crate::three_d`, `crate::snapshot`.
+   - **Terminals / PTY**: call `crate::term` (`rune-ui/crates/ghostty-term`) for live PTY tiles and `rune_kit::ansi_log` for terminal history transcripts.
+   - **Inline Web / HTML Decks / Web Archive HTML**: call `crate::web` (`WebSurface` / `WKWebView` / native web view) and `crate::panes::web_frame`.
+   - **Surface / OpenUI / Markdown in Decks & Viewers**: call `crate::session::surface::{parse, catalog, registry, openui}`, `rune_kit::Markdown`, `rune_kit::CodeEditor`, `rune_kit::Table`, `rune_kit::Tree`, `rune_kit::syntax`, `rune_kit::diff::DiffView`.
+   - **Canvas & Pan/Zoom**: use `rune_kit::zoom_pan` and `rune_kit::node_graph` (enabled in `Cargo.toml`) + `rune::Canvas` for Whiteboard canvas, links, and pencil ink layers.
+   - **Menus & Reorder**: use `rune_kit::menu` and `rune_kit::sortable` (enabled in `Cargo.toml`) alongside `crate::ui` overlays.
+4. **Real Yjs CRDT Document Sync (`src/doc_sync/`)**:
+   - Uses `yrs = "=0.28.2"` (`features = ["sync"]`) + `base64 = "0.23"` in `rune-ui/Cargo.toml` to mirror `crates/document/src/mirror.rs` byte-for-byte.
+   - **Notes & Boards** operate on the `yrs::XmlFragment` named `"document-store"` (`doc.get_or_insert_xml_fragment("document-store")`).
+   - **Whiteboards** operate on 7 `yrs::Map` roots: `meta` (`schema = 1`), `cards`, `links`, `frames`, `ink`, `marks`, `aliases`.
+   - Sync protocol uses `methods::DocOpen`, `methods::DocUpdate`, `methods::DocJoin`, `methods::DocAwareness`, `methods::DocClose`, plus `Event::DocEvent` / `Event::DocumentChanged`. Local updates are queued and debounced (`WakeKey::DOC_SYNC_FLUSH`, 40 ms) with retry backoff (`WakeKey::DOC_SYNC_RETRY`).
+5. **Performance Compliance (Inherited from Perf Pass)**:
+   - Zero `on_hover` view-committing loops on list rows: use `hover_group` + `group_opacity` / `group_bg` for hover-revealed row actions in UnifiedLibrary, NotesList, VaultListPane, KnowledgeTree, DecksList, and WhiteboardsList.
+   - Virtualize long lists (`El::virtual_rows`) for UnifiedLibrary rows, VaultListPane, Artifacts list, Knowledge tree, Terminal history transcript/events, and Meeting transcripts.
+   - Never commit full view trees on pointer-move during Whiteboard pan/zoom, card drag, lasso, or ink drawing: use `Tx::live_only()` (`LiveValue` / `Canvas`) during drag and commit to `yrs::Doc` on pointer-up (and `WakeKey::WHITEBOARD_INK_IDLE` 1500 ms for ink strokes).
+   - Never run unconditional animations or polling timers when a surface is idle; arm `WakeKey` timers only when active (e.g., `LIBRARY_AGO` 60 s only when `/library` is mounted; `SECRETS_REVEAL` only while a revealed secret has a TTL; `MEETING_TICK` only while recording; `DECK_REFRESH` only when a deck has a live interval).
+
+---
+
+## L.2 Crates & `rune-kit` Features Added (`rune-ui/Cargo.toml`)
+
+Pre-edited by the contract skeleton:
+- `rune-kit`: added features `"node-graph"`, `"menu"`, `"sortable"` (to existing `"markdown"`, `"syntax"`, `"math"`, `"mermaid"`, `"code-editor"`, `"table"`, `"diff"`, `"chart"`, `"timeline"`, `"ansi-log"`, `"media-viewer"`, `"zoom-pan"`, `"tree"`).
+- `yrs = { version = "=0.28.2", features = ["sync"] }` — matches `crates/document` workspace version for exact Yjs v1 binary update & state-vector compatibility.
+- `base64 = "0.23"` — base64 encoding/decoding of Yjs state vectors, updates, awareness frames, whiteboard blobs, and artifact/image bytes.
+
+---
+
+## L.3 Shared-File Edits Manifest (Pre-Edited by Contract Skeleton)
+
+The following existing files outside the new Surface 4 directories were edited by the contract skeleton so all 32 lanes code against real, compiling-shaped seams:
+
+| File (`rune-ui/...`) | Exact Change |
+| --- | --- |
+| `Cargo.toml` | Enabled `rune-kit` features `node-graph`, `menu`, `sortable`; added `yrs = "=0.28.2"` (`sync`) and `base64 = "0.23"`. |
+| `src/bg.rs` | Reserved `WakeKey` constants `27..=40`: `LIBRARY_AGO`, `DOC_SYNC_RETRY`, `DOC_SYNC_FLUSH`, `SECRETS_REVEAL`, `VAULT_UNSEAL_POLL`, `KNOWLEDGE_SEARCH`, `TERMINAL_POLL`, `MEETING_TICK`, `WHITEBOARD_SHIMMER`, `WHITEBOARD_INK_IDLE`, `WHITEBOARD_AUTOSAVE`, `DECK_REFRESH`, `DECK_SNAP_TIMEOUT`, `EDITOR_FIND_DEBOUNCE`. |
+| `src/theme.rs` | Added 8 light & dark whiteboard palette tokens to `Tok`, `build_light()`, `build_dark()`: `wb_sticky_bg`, `wb_sticky_border`, `wb_sticky_fg`, `wb_blue`, `wb_green`, `wb_amber`, `wb_red`, `wb_violet`. |
+| `src/icons.rs` | Added 42 new `pub static` Lucide SVG definitions in `pub mod raw` and 45 `pub fn` wrappers (`bold`, `calendar_range`, `case_sensitive`, `clipboard`, `cloud_off`, `ellipsis`, `file_plus_2`, `focus`, `folder_git_2`, `frame`, `git_compare`, `grip_vertical`, `help_circle`, `highlighter`, `indent_decrease`, `indent_increase`, `italic`, `keyboard_off`, `lasso_select`, `link`, `list`, `list_tree`, `lock_keyhole_open`, `message_circle_question`, `message_square_more`, `mic_off`, `move_right`, `panel_left_close`, `panel_right_close`, `pen`, `pen_line`, `plug_zap`, `power`, `rectangle_horizontal`, `redo_2`, `replace`, `replace_all`, `scan`, `shapes`, `spline`, `strikethrough`, `table_of_contents`, `undo_2`, `whole_word`, `x_circle`). |
+| `tools/gen_icons.py` | Added all 15 Surface 4 React directories to `SCAN_TARGETS`. |
+| `src/main.rs` | Declared `mod deck; mod doc_sync; mod library; mod viewers; mod whiteboard;`. |
+| `src/app.rs` | Added `State` fields `doc_sync`, `library`, `viewers`, `whiteboard`, `deck`; added `Route::View(String)` + `pub fn navigate_view(s: &mut State, path: String, tx: &mut Tx)`; wired `navigate`, `on_event`, `start_lanes`, `poll`, `on_key_preview`, `view`. |
+| `src/scenes.rs` | Registered 30 Surface 4 headless scenes (15 surfaces × light & dark) in `SCENES` and `default_theme_for_scene`. |
+| 11 exhaustive `Route` matches | Added `Route::View(_) => ...` arms to `src/composer_meta/composer_meta.rs` (3), `src/panes/lib_layout_agent.rs` (1), `src/panes/tiles/host.rs` (1), `src/sidebar/{app_sidebar,agent_tree,chrome,desks,pinned_decks,rail_popover,session_list,session_menu}.rs`. |
+
+**Existing files owned by Surface 4 lanes (NOT pre-edited)**:
+- `sidebar-library-parity` owns: `src/sidebar/{library_popover,create_terminal,decks,whiteboards}.rs` (replacing `open_unported_notice` stubs with real pane/route/popout/drag wiring).
+- `library-panes-wiring` owns: `src/panes/tiles/registry.rs` and `src/panes/tiles/kinds/{view,note,whiteboard,skill,terminals,archive}.rs` (wiring real viewer rendering, `TileKind::Deck`, and `ViewTile` per-tile history).
+
+---
+
+## L.4 Module Layout
+
+```text
+rune-ui/src/
+  doc_sync/                         # [doc-sync] Shared Yjs (yrs) document sync engine for Notes, Boards, Whiteboards
+    mod.rs                          # DocSyncState, DocSession, ConnectionStatus, PeerPresence, ensure_open/close/apply_local
+    provider.rs                     # RPC handshake (DocOpen/DocUpdate/DocJoin/DocClose), base64 framing, Event::DocEvent reducer
+    queue.rs                        # Debounced outbound update queue (40 ms flush) & exponential retry backoff
+    awareness.rs                    # Cursor/selection/viewport awareness encoding & peer presence map
+
+  library/                          # /library unified surface, omnibox, 14 sources, Tools/MCP, Skills, Router
+    mod.rs                          # [contract] LibraryState, ViewTileHistory, route dispatch, event fan-out
+    router.rs                       # [library-core] LibraryRoute (24 variants), ViewHost, parse_route, open_in_pane_or_route
+    sources_registry.rs             # [library-core] LibraryItemType (14 kinds, NO secrets), LibraryRow, LibrarySource trait, ALL_SOURCES
+    filter.rs                       # [library-core] ParsedQuery, FilterToken (type:/project:/updated:/sub:), UpdatedWindow, SortOrder, apply_filter
+    items.rs                        # [library-core] LibraryItemsStore (cache per source, live counts, invalidation, loading/error states)
+    origin.rs                       # [library-core] OriginBack (from= query param, label, back navigation), moved-resource helpers, display names/requirements
+    grouping.rs                     # [library-core] Time-bucket & project grouping (Today, Yesterday, This week, Earlier / by project)
+    unified_library.rs              # [library-ui] UnifiedLibrary (virtualized dense list, type chips with live counts, project/updated/sort row, row menus, hover actions, keyboard nav)
+    omnibox.rs                      # [library-ui] LibraryOmnibox (removable token chips, free-text input, suggestion dropdown with keyboard nav)
+    scrollable_chip_row.rs          # [library-ui] ScrollableChipRow (horizontal chip strip with left/right fade masks + chevron buttons)
+    web_archive_grid.rs             # [library-ui] WebArchiveGrid (thumbnail card grid toggle for Web Archives)
+    overview.rs                     # [library-ui] Library Overview header/summary cards & empty/loading/error states
+    page.rs                         # [library-ui] /library page shell (header, New menu, view toggle, UnifiedLibrary vs WebArchiveGrid)
+    tools.rs                        # [library-tools] /tools page (MCP servers tab, Builtins tab, Categories tab, search, reload)
+    tool_categories.rs              # [library-tools] ToolCategories list, enable/disable toggles, per-category tool counts
+    builtins.rs                     # [library-tools] Builtins catalog (filterable list, descriptions, AlwaysAskSelect per tool)
+    add_mcp_dialog.rs               # [library-tools] AddMcpDialog (stdio / SSE / HTTP transport form, env vars, headers, test connection)
+    always_ask_select.rs            # [library-tools] AlwaysAskSelect dropdown (Default / Always Ask / Allow)
+    mcp_home.rs                     # [library-tools] MCP Home action strip (discover/install curated servers, repo management)
+    skills.rs                       # [library-skills] /skills & /skills/:name (skill list, search, sync, install/add repo, Markdown body viewer, copy/invoke)
+    scenes.rs                       # [library-scenes] All 30 headless scenes (light & dark) for Library and every viewer
+    sources/
+      mod.rs                        # [contract] Re-exports all 14 source adapters + helpers
+      helpers.rs                    # [library-sources-a] Shared row builders, time formatting, project lookup, row action helpers
+      artifacts.rs                  # [library-sources-a] Artifacts source (ListArtifacts -> LibraryRow)
+      web_archives.rs               # [library-sources-a] WebArchives source (WebArchiveList -> LibraryRow)
+      knowledge.rs                  # [library-sources-a] Knowledge source (KnowledgeList -> LibraryRow)
+      skills.rs                     # [library-sources-a] Skills source (ListSkills -> LibraryRow)
+      notes.rs                      # [library-sources-a] Notes source (DocList kind=note -> LibraryRow)
+      boards.rs                     # [library-sources-a] Boards source (DocList kind=board -> LibraryRow)
+      whiteboards.rs                # [library-sources-b] Whiteboards source (DocList kind=whiteboard -> LibraryRow)
+      decks.rs                      # [library-sources-b] Decks source (DeckList -> LibraryRow)
+      terminals.rs                  # [library-sources-b] Live Terminals source (TerminalsList -> LibraryRow)
+      terminal_history.rs           # [library-sources-b] Terminal History source (TerminalHistoryList -> LibraryRow)
+      notebooks.rs                  # [library-sources-b] Notebooks source (NotebookList -> LibraryRow)
+      asks.rs                       # [library-sources-b] Asks source (NotebookAskList / pending asks -> LibraryRow)
+      meetings.rs                   # [library-sources-b] Meetings source (MeetingList -> LibraryRow)
+      briefs.rs                     # [library-sources-b] Briefs source (BriefList -> LibraryRow)
+
+  viewers/                          # All non-whiteboard/non-deck viewer screens
+    mod.rs                          # [contract] ViewersState aggregating all 11 viewer states + lifecycle fan-out
+    secrets/                        # Secrets Vault (/secrets, /vault, /vault/environments) — strictly separate from /library
+      mod.rs                        # [contract] SecretsVaultState, VaultTab
+      vault_view.rs                 # [secrets-vault-list] Top-level Vault screen (locked/unseal host vs 2-pane split + Settings tab)
+      vault_list_pane.rs            # [secrets-vault-list] Left list pane (search, source/tag filters, virtualized rows, New Secret button)
+      vault_filter.rs               # [secrets-vault-list] Search + filter predicate (local vault, 1Password/Bitwarden external, sends)
+      labels.rs                     # [secrets-vault-list] Kind/source/status labels & icon mapping
+      types.rs                      # [secrets-vault-list] Unified VaultListItem enum (Local, External, Send)
+      sso.rs                        # [secrets-vault-list] External provider SSO/OAuth launch & poll banner
+      vault_detail_pane.rs          # [secrets-vault-detail] Right detail pane (fields, masked values, TOTP countdown, versions, notes, edit/delete)
+      reveal.rs                     # [secrets-vault-detail] Timed reveal/copy manager (`WakeKey::SECRETS_REVEAL`, auto-remask)
+      add_secret_modal.rs           # [secrets-vault-detail] Create/Edit secret modal (kv/login/env/note kinds, fields, destination)
+      send_dialog.rs                # [secrets-vault-detail] Secret Send dialog (create expiring share link, copy URL, revoke)
+      destination_picker.rs         # [secrets-vault-detail] Destination picker (Local Vault vs External connection folder)
+      add_connection.rs             # [secrets-vault-conn] Add External Secret Connection wizard (Bitwarden/Vaultwarden/1Password/AWS)
+      conn_settings.rs              # [secrets-vault-conn] Per-connection sync/test/login/remove settings
+      settings_tab.rs               # [secrets-vault-conn] Vault Settings tab (auto-lock, UX defaults, external connections, unlock devices)
+      unlock_card.rs                # [secrets-vault-conn] Vault unlock card (master password, Touch ID / device unlock, unseal requests)
+      unlock_host.rs                # [secrets-vault-conn] Locked/uninitialized/unsealing state switcher
+      vault_settings.rs             # [secrets-vault-conn] Vault seal/lock/change-password/backup actions
+      password_form.rs              # [secrets-vault-conn] Master password input + visibility toggle + strength meter
+      unseal.rs                     # [secrets-vault-conn] Unseal request polling (`WakeKey::VAULT_UNSEAL_POLL`) & device approval
+    artifacts/                      # [viewer-artifacts] /artifacts & /artifacts/:id
+      mod.rs, viewer.rs, archive_view.rs, session_label.rs
+    webarchive/                     # [viewer-webarchive] /archives/:id
+      mod.rs, viewer.rs, types.rs
+    notes/                          # [viewer-notes] /notes, /notes/:id, /boards
+      mod.rs, notes_list.rs, note_page.rs, note_outline.rs, note_chat.rs, chat_picker.rs,
+      export_menu.rs, move_note.rs, server_chip.rs, wide_layout.rs, stats.rs, groups.rs, create.rs
+    editor/                         # BlockNote-parity Yjs rich block editor (shared by Notes & Notebooks)
+      mod.rs                        # [contract] EditorState, BlockKind, BlockNode, Selection
+      document_page.rs, editor.rs, blocks.rs, code_block.rs, frontmatter_block.rs,
+      file_block.rs, image_block.rs, note_images.rs, note_links.rs, task_key_links.rs,
+      reveal.rs, shortcuts.rs       # [viewer-editor-core]
+      formatting_toolbar.rs, find_bar.rs, find_plugin.rs, image_lightbox.rs,
+      guest_attachments.rs          # [viewer-editor-chrome]
+    board/                          # [viewer-board] /boards/:id (read-first document board: sections, TOC, anchors, excerpts, ask, tour)
+      mod.rs, board_reader.rs, sections.rs, toc.rs, side_pane.rs, ask.rs, tour.rs,
+      reveal.rs, anchors.rs, blocks.rs, live.rs, units.rs
+    knowledge/                      # [viewer-knowledge] /knowledge & /knowledge/*
+      mod.rs, explorer.rs, tree.rs, document.rs, editor.rs, history.rs, backlinks.rs,
+      new_doc_dialog.rs, search_box.rs, frontmatter.rs, status.rs
+    notebooks/                      # [viewer-notebooks] /notebooks, /notebooks/:id, /notebooks/:id/asks/:askId
+      mod.rs, notebooks_list.rs, notebook_page.rs, notes_column.rs, chat_column.rs,
+      overviews_section.rs, ask_dialog.rs, ask_view.rs, note_pane.rs, notebook_guest.rs,
+      header_actions.rs, store.rs
+    sources/                        # [viewer-sources] /sources/:id & Notebook Sources column
+      mod.rs, sources_column.rs, source_card.rs, source_page.rs, add_source_menu.rs, origin.rs
+    terminals/                      # [viewer-terminals] /terminals, /terminals/:id, /terminal-history/:id
+      mod.rs, terminals_list.rs, terminal_history_viewer.rs, node_terminal.rs,
+      terminal_composer.rs, composer_model.rs, format.rs, store.rs
+    meetings/                       # [viewer-meetings] /meetings, /meetings/new, /meetings/:id, /briefs
+      mod.rs, meeting_list.rs, control_center.rs, review.rs, start_form.rs, brief_column.rs,
+      detection_banner.rs, enroll_dialog.rs, event_switcher.rs, actions.rs, bar.rs,
+      segment_menu.rs, project_chip.rs, brief_search.rs, brief_card.rs, brief_editor.rs, store.rs
+
+  whiteboard/                       # Infinite canvas whiteboard (/whiteboards, /whiteboards/:id)
+    mod.rs                          # [contract] WhiteboardState, OpenBoardState, re-exports model types
+    model.rs, ops.rs, store.rs, binding.rs, geom.rs, fit.rs, lod.rs, undo.rs, wire.rs  # [whiteboard-model]
+    canvas.rs, card_node.rs, frame_node.rs, link_edge.rs, overlays.rs, input.rs, lasso.rs  # [whiteboard-canvas]
+    cards/
+      mod.rs, bodies.rs, page_card.rs, task_card.rs, view_card.rs, web_card.rs, web_live.rs  # [whiteboard-cards]
+    ink.rs, ink_layer.rs, ink_pack.rs, ink_stroke.rs, pencil_gestures.rs, send.rs, send_budget.rs  # [whiteboard-ink-send]
+    whiteboard_view.rs, whiteboards_list.rs, cluster.rs, outline_view.rs, card_sheet.rs,
+    composer.rs, tasks_picker.rs, view_picker.rs, add_to_whiteboard.rs, bubble.rs  # [whiteboard-chrome]
+
+  deck/                             # Live Deck editor/runtime & Frontpage (/decks, /decks/:id, /frontpage)
+    mod.rs                          # [contract] DeckState, DeckLiveEntry
+    types.rs, store.rs, rpc.rs, bind.rs, format.rs, frontpage_rpc.rs, frontpage_ask.rs,
+    frontpage_opml.rs, render_client.rs  # [deck-runtime]
+    surface_section.rs, html_section.rs, html_bridge.rs, html_snapshot.rs, openui_section.rs,
+    openui_library.rs, openui_provider.rs, deck_markdown.rs, card_body.rs, app_host.rs  # [deck-sections]
+    deck_view.rs, decks_list.rs, bind_badge.rs, interval_picker.rs, pin_dialog.rs,
+    frontpage_settings.rs           # [deck-view]
+```
+
+---
+
+## L.5 Ownership Table (32 Disjoint Lanes — Zero Overlaps)
+
+Every new or modified file in Surface 4 belongs to **exactly one** lane.
+
+| # | Lane | Owned Files (`rune-ui/...`) | Files |
+| ---: | --- | --- | ---: |
+| — | `contract` (pre-edited) | `Cargo.toml`, `tools/gen_icons.py`, `src/{bg,theme,icons,main,app,scenes}.rs`, `src/library/mod.rs`, `src/library/sources/mod.rs`, `src/viewers/mod.rs`, `src/viewers/{secrets,editor}/mod.rs`, `src/whiteboard/mod.rs`, `src/deck/mod.rs`, plus 11 `Route::View(_)` arms in earlier surfaces | — |
+| 1 | `doc-sync` | `src/doc_sync/{mod,provider,queue,awareness}.rs` | 4 |
+| 2 | `library-core` | `src/library/{router,sources_registry,filter,items,origin,grouping}.rs` | 6 |
+| 3 | `library-sources-a` | `src/library/sources/{helpers,artifacts,web_archives,knowledge,skills,notes,boards}.rs` | 7 |
+| 4 | `library-sources-b` | `src/library/sources/{whiteboards,decks,terminals,terminal_history,notebooks,asks,meetings,briefs}.rs` | 8 |
+| 5 | `library-ui` | `src/library/{unified_library,omnibox,scrollable_chip_row,web_archive_grid,overview,page}.rs` | 6 |
+| 6 | `library-tools` | `src/library/{tools,tool_categories,builtins,add_mcp_dialog,always_ask_select,mcp_home}.rs` | 6 |
+| 7 | `library-skills` | `src/library/skills.rs` | 1 |
+| 8 | `sidebar-library-parity` | `src/sidebar/{library_popover,create_terminal,decks,whiteboards}.rs` | 4 |
+| 9 | `secrets-vault-list` | `src/viewers/secrets/{vault_view,vault_list_pane,vault_filter,labels,types,sso}.rs` | 6 |
+| 10 | `secrets-vault-detail` | `src/viewers/secrets/{vault_detail_pane,reveal,add_secret_modal,send_dialog,destination_picker}.rs` | 5 |
+| 11 | `secrets-vault-conn` | `src/viewers/secrets/{add_connection,conn_settings,settings_tab,unlock_card,unlock_host,vault_settings,password_form,unseal}.rs` | 8 |
+| 12 | `viewer-artifacts` | `src/viewers/artifacts/{mod,viewer,archive_view,session_label}.rs` | 4 |
+| 13 | `viewer-webarchive` | `src/viewers/webarchive/{mod,viewer,types}.rs` | 3 |
+| 14 | `viewer-notes` | `src/viewers/notes/{mod,notes_list,note_page,note_outline,note_chat,chat_picker,export_menu,move_note,server_chip,wide_layout,stats,groups,create}.rs` | 13 |
+| 15 | `viewer-editor-core` | `src/viewers/editor/{document_page,editor,blocks,code_block,frontmatter_block,file_block,image_block,note_images,note_links,task_key_links,reveal,shortcuts}.rs` | 12 |
+| 16 | `viewer-editor-chrome` | `src/viewers/editor/{formatting_toolbar,find_bar,find_plugin,image_lightbox,guest_attachments}.rs` | 5 |
+| 17 | `viewer-board` | `src/viewers/board/{mod,board_reader,sections,toc,side_pane,ask,tour,reveal,anchors,blocks,live,units}.rs` | 12 |
+| 18 | `viewer-knowledge` | `src/viewers/knowledge/{mod,explorer,tree,document,editor,history,backlinks,new_doc_dialog,search_box,frontmatter,status}.rs` | 11 |
+| 19 | `viewer-notebooks` | `src/viewers/notebooks/{mod,notebooks_list,notebook_page,notes_column,chat_column,overviews_section,ask_dialog,ask_view,note_pane,notebook_guest,header_actions,store}.rs` | 12 |
+| 20 | `viewer-sources` | `src/viewers/sources/{mod,sources_column,source_card,source_page,add_source_menu,origin}.rs` | 6 |
+| 21 | `viewer-terminals` | `src/viewers/terminals/{mod,terminals_list,terminal_history_viewer,node_terminal,terminal_composer,composer_model,format,store}.rs` | 8 |
+| 22 | `viewer-meetings` | `src/viewers/meetings/{mod,meeting_list,control_center,review,start_form,brief_column,detection_banner,enroll_dialog,event_switcher,actions,bar,segment_menu,project_chip,brief_search,brief_card,brief_editor,store}.rs` | 17 |
+| 23 | `whiteboard-model` | `src/whiteboard/{model,ops,store,binding,geom,fit,lod,undo,wire}.rs` | 9 |
+| 24 | `whiteboard-canvas` | `src/whiteboard/{canvas,card_node,frame_node,link_edge,overlays,input,lasso}.rs` | 7 |
+| 25 | `whiteboard-cards` | `src/whiteboard/cards/{mod,bodies,page_card,task_card,view_card,web_card,web_live}.rs` | 7 |
+| 26 | `whiteboard-ink-send` | `src/whiteboard/{ink,ink_layer,ink_pack,ink_stroke,pencil_gestures,send,send_budget}.rs` | 7 |
+| 27 | `whiteboard-chrome` | `src/whiteboard/{whiteboard_view,whiteboards_list,cluster,outline_view,card_sheet,composer,tasks_picker,view_picker,add_to_whiteboard,bubble}.rs` | 10 |
+| 28 | `deck-runtime` | `src/deck/{types,store,rpc,bind,format,frontpage_rpc,frontpage_ask,frontpage_opml,render_client}.rs` | 9 |
+| 29 | `deck-sections` | `src/deck/{surface_section,html_section,html_bridge,html_snapshot,openui_section,openui_library,openui_provider,deck_markdown,card_body,app_host}.rs` | 10 |
+| 30 | `deck-view` | `src/deck/{deck_view,decks_list,bind_badge,interval_picker,pin_dialog,frontpage_settings}.rs` | 6 |
+| 31 | `library-panes-wiring` | `src/panes/tiles/registry.rs`, `src/panes/tiles/kinds/{view,note,whiteboard,skill,terminals,archive}.rs` | 7 |
+| 32 | `library-scenes` | `src/library/scenes.rs` | 1 |
+
+---
+
+## L.6 Frozen Cross-Lane Seams
+
+Lanes MUST NOT change public types or signatures in `contract`-owned files or in the seam definitions below.
+
+### L.6.1 `src/doc_sync/mod.rs` (Yjs Document Engine)
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionStatus { #[default] Idle, Connecting, Synced, Reconnecting, Offline }
+
+#[derive(Clone, Debug)]
+pub struct PeerPresence {
+    pub client_id: u64,
+    pub name: String,
+    pub color: String,
+    pub is_agent: bool,
+    pub cursor_block: Option<String>,
+    pub viewport: Option<[f64; 3]>,
+}
+
+pub struct DocSession {
+    pub doc_id: String,
+    pub kind: String,                    // "note" | "board" | "whiteboard"
+    pub ydoc: yrs::Doc,
+    pub revision: u64,                   // incremented on every local/remote Yjs txn
+    pub status: ConnectionStatus,
+    pub dirty: bool,
+    pub pending_updates: Vec<Vec<u8>>,
+    pub peers: Vec<PeerPresence>,
+    pub ref_count: usize,
+    pub last_error: Option<String>,
+}
+
+pub fn ensure_open(s: &mut State, doc_id: &str, kind: &str, tx: &mut Tx);
+pub fn release(s: &mut State, doc_id: &str, tx: &mut Tx);
+pub fn apply_local_update(s: &mut State, doc_id: &str, update: Vec<u8>, tx: &mut Tx);
+pub fn send_awareness(s: &mut State, doc_id: &str, payload: serde_json::Value, tx: &mut Tx);
+pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx);
+pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool;
+```
+
+### L.6.2 `src/library/sources_registry.rs` & `src/library/router.rs`
+```rust
+/// 14 Library item types. Secrets are NEVER a variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LibraryItemType {
+    Artifact, WebArchive, Knowledge, Skill, Note, Board, Whiteboard,
+    Deck, Terminal, TerminalHistory, Notebook, Ask, Meeting, Brief,
+}
+
+#[derive(Clone, Debug)]
+pub struct LibraryRow {
+    pub id: String,
+    pub kind: LibraryItemType,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub project: Option<String>,
+    pub updated_at_ms: i64,
+    pub route_path: String,
+    pub tile_kind: Option<crate::panes::TileKind>,
+    pub tile_props: Option<serde_json::Value>,
+    pub badge: Option<String>,
+    pub sub_kind: Option<String>,
+    pub search_blob: String,
+    pub pinned: bool,
+    pub deletable: bool,
+    pub preview_url: Option<String>,
+}
+
+pub trait LibrarySource: Sync {
+    fn kind(&self) -> LibraryItemType;
+    fn token_name(&self) -> &'static str;
+    fn label_plural(&self) -> &'static str;
+    fn load(&self, s: &mut State);
+    fn rows(&self, s: &State) -> Vec<LibraryRow>;
+    fn is_loading(&self, s: &State) -> bool;
+    fn error(&self, s: &State) -> Option<String>;
+    fn open_row(&self, s: &mut State, row: &LibraryRow, host: ViewHost, split: bool, tx: &mut Tx);
+    fn delete_row(&self, s: &mut State, row: &LibraryRow, tx: &mut Tx);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewHost {
+    Route,
+    Tile { tile_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryRoute {
+    Library { query: Option<String>, tab: Option<String> },
+    Artifacts, ArtifactDetail { id: String },
+    WebArchiveDetail { id: String },
+    Notes, NoteDetail { id: String, anchor: Option<String> },
+    Boards, BoardDetail { id: String, section: Option<String>, anchor: Option<String> },
+    Whiteboards, WhiteboardDetail { id: String },
+    Decks, DeckDetail { id: String }, Frontpage,
+    Knowledge { path: Option<String> },
+    Notebooks, NotebookDetail { id: String }, NotebookAsk { notebook_id: String, ask_id: String },
+    SourceDetail { id: String },
+    Skills { name: Option<String> },
+    Tools { tab: Option<String> },
+    Terminals, TerminalLive { id: String, node: Option<String> }, TerminalHistory { id: String },
+    Meetings, MeetingNew, MeetingDetail { id: String }, Briefs,
+    Secrets { tab: Option<String> },
+    Unknown(String),
+}
+
+pub fn parse_route(path: &str) -> LibraryRoute;
+pub fn open_library_target(s: &mut State, path: &str, title: &str, host: ViewHost, split: bool, tx: &mut Tx);
+```
+
+### L.6.3 `src/library/mod.rs` & `src/viewers/mod.rs` Dispatch
+- `library::view_route(s: &State, cx: &mut Cx<State>, path: &str, host: ViewHost) -> El`: master dispatcher used by BOTH `app.rs` (`Route::View(path)`) AND `panes/tiles/kinds/view.rs` (`ViewTile`).
+- `library::navigate_tile(s: &mut State, tile_id: &str, path: String, title: String, tx: &mut Tx)` and `library::tile_go_back(s: &mut State, tile_id: &str, tx: &mut Tx)`: per-tile route stack in `s.library.view_tile_history`.
+- `viewers::start`, `viewers::on_event`, `viewers::poll`, `viewers::on_key`: fans out to all 11 viewer submodules.
+
+### L.6.4 `src/viewers/editor/mod.rs` (Block Editor Seam)
+- Used by BOTH `viewer-notes` (`note_page.rs`) and `viewer-notebooks` (`note_pane.rs`):
+  - `editor::editor::view(s: &State, cx: &mut Cx<State>, doc_id: &str, read_only: bool, host: ViewHost) -> El`
+  - `editor::document_page::view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: ViewHost) -> El`
+  - `editor::formatting_toolbar::view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El`
+  - `editor::find_bar::view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El`
+  - `editor::image_lightbox::view(s: &State, cx: &mut Cx<State>) -> El`
+
+### L.6.5 `src/whiteboard/mod.rs` (Whiteboard Cross-Lane Seam)
+- `whiteboard-model` owns `model`, `ops`, `store`, `binding`, `geom`, `fit`, `lod`, `undo`, `wire`.
+  - `OpenBoardState` holds `board: Board`, `viewport: Viewport`, `selection: BTreeSet<String>`, `editing_card: Option<String>`, `active_tool: InkTool`, `ink_colour: InkColour`, `ink_width: f64`, `undo: UndoHistory`, `outline_open: bool`, `card_sheet_id: Option<String>`, `sessions: Vec<WhiteboardSession>`, `yjs_revision: u64`.
+- `whiteboard-canvas` exposes `canvas::view(s, cx, doc_id, host) -> El` and `input::on_key(s, key, tx) -> bool`.
+- `whiteboard-cards` exposes `cards::view_card_body(s, cx, doc_id, card, lod) -> El`.
+- `whiteboard-ink-send` exposes `ink_layer::view(s, cx, doc_id, viewport) -> El`, `send::open_send_bar(...)`, and `send::send_selection_to_session(...)`.
+- `whiteboard-chrome` exposes `whiteboard_view::view(s, cx, doc_id, host) -> El`, `whiteboards_list::view(s, cx, host) -> El`, and `add_to_whiteboard::view_dialog(s, cx) -> El`.
+
+### L.6.6 `src/deck/mod.rs` (Deck Cross-Lane Seam)
+- `deck-runtime` exposes `store::{ensure_list_loaded, ensure_loaded, on_event, poll}`, `frontpage_rpc::ensure_loaded`, `render_client::{start, on_event, poll}`, and `rpc::*` helpers.
+- `deck-sections` exposes `surface_section::view`, `html_section::view`, `openui_section::view`, `deck_markdown::view`, `card_body::view_section(s, cx, deck_id, section, host) -> El`.
+- `deck-view` exposes `deck_view::view(s, cx, deck_id, host) -> El`, `deck_view::view_frontpage(s, cx, host) -> El`, `decks_list::view(s, cx, host) -> El`, and `deck_view::on_key(s, key, tx) -> bool`.
+
+---
+
+## L.7 Verified RPC Methods, Wire Types & Events
+
+Every `crate::wire::methods::*` struct, `crate::wire::types::*` type, and `crate::wire::Event::*` variant below was verified verbatim against `rune-ui/src/wire/{methods.rs,event.rs,types/*.rs}`. **Zero RPCs are missing.** (Note: Frontpage settings, feeds, OPML, and Ask operate via `FrontpageGet` / `FrontpageSearch` + `DeckInteract` / client-side OPML XML.)
+
+| Domain / Lanes | `crate::wire::methods::*` | Key `crate::wire::types::*` | `crate::wire::Event::*` |
+| --- | --- | --- | --- |
+| `doc-sync` | `DocOpen`, `DocUpdate`, `DocJoin`, `DocAwareness`, `DocSubscribe`, `DocUnsubscribe` | `DocOpen`, `DocEvent`, `Joined` | `DocumentChanged`, `DocumentSharing`, `RpcStream` |
+| `library-sources-a/b` | `ListArtifacts`, `WebArchiveList`, `KnowledgeList`, `ListSkills`, `DocList`, `DeckList`, `TerminalsList`, `TerminalHistoryList`, `NotebookList`, `NotebookAskList`, `MeetingList`, `BriefList` | `Artifact`, `WebArchiveListResult`, `Concept`, `SkillMeta`, `DocSummary`, `DeckSummary`, `TerminalInfo`, `TerminalRecord`, `Notebook`, `NotebookAsk`, `MeetingSummary`, `Brief` | `DocumentChanged`, `DecksChanged`, `KnowledgeChanged`, `MeetingEvents`, `MeetingBriefs`, `DocumentSources`, `AgentNotebookAsk` |
+| `library-tools` | `ListMcp`, `AddMcpServer`, `RemoveMcpServer`, `TestMcpServer`, `McpStart`, `McpStatus`, `McpLogin`, `McpLogout`, `SyncMcp`, `AddMcpRepo`, `SetMcpHome`, `SetMcpGate`, `SetMcpHidden`, `SetMcpCategory`, `ListBuiltins`, `SetBuiltinsDisabled`, `ListToolCategories`, `SetToolCategory`, `UpsertToolCategory`, `DeleteToolCategory`, `GetAlwaysAsk`, `SetAlwaysAsk` | `McpServer`, `McpToolInfo`, `McpTestResult`, `McpHomeAction`, `BuiltinTool`, `ToolCategoryInfo`, `AlwaysAskState` | `ToolsMcpProgress` |
+| `library-skills` | `ListSkills`, `LoadSkill`, `AddSkill`, `RemoveSkill`, `AddSkillRepo`, `RemoveSkillRepo`, `SyncSkills` | `SkillMeta`, `SkillBody` | — |
+| `secrets-vault-*` | `VaultStatus`, `VaultUnseal`, `VaultSeal`, `VaultAddPassword`, `VaultChangePassword`, `VaultUnlockDevices`, `VaultAddDevice`, `VaultRemoveMethod`, `VaultUnsealRequests`, `VaultAnswerUnseal`, `VaultSetAutoUnlock`, `ListSecrets`, `SetSecret`, `DeleteSecret`, `RestoreSecret`, `SecretShowReveal`, `SecretShowCard`, `ListSends`, `CreateSend`, `RevokeSend`, `CopySendLink`, `ListSecretConnections`, `AddSecretConnection`, `RemoveSecretConnection`, `ProbeSecretConnection`, `ListExternalSecrets`, `RevealExternalSecret`, `DeleteExternalSecret`, `RestoreExternalSecret`, `ImportExternalSecret`, `GetSecretUxSettings`, `SetSecretUxSetting`, `GetExternalSettings`, `SetExternalSetting` | `VaultStatus`, `SecretInfo`, `ConnInfo`, `SendRecord`, `UnlockDevice`, `UnsealRequestView`, `SecretShowReveal`, `SecretShowTotp`, `DestinationView`, `SecretUxSettings`, `ExternalSettings`, `ConnSettings` | `SecretsEvents` |
+| `viewer-artifacts` | `ListArtifacts`, `GetArtifact`, `GetArtifactListing`, `ArtifactBytes`, `ArtifactSearchMatch`, `ExportArtifact`, `ArtifactsStorageStats` | `Artifact`, `ArtifactManifest`, `ArtifactBytes`, `ArtifactSearchHit`, `ArchiveListing`, `ExportResult` | `ArtifactShown` |
+| `viewer-webarchive` | `WebArchiveList`, `WebArchiveGet`, `WebArchiveReadFormat`, `WebArchiveCapture`, `WebArchiveUpdate`, `WebArchiveDelete` | `WebArchiveDetail`, `WebArchiveFormatPayload`, `WebArchiveListResult`, `WebArchiveSnapshotRow` | — |
+| `viewer-notes` & `viewer-board` | `DocList`, `DocCreate`, `DocDelete`, `DocRename`, `DocSetName`, `DocSetProject`, `DocMoveHome`, `DocExport`, `DocMarkdown`, `DocSnapshots`, `DocSnapshotMarkdown`, `DocRestore`, `DocStats`, `DocGetAttachment`, `DocUndoAgent` | `DocSummary`, `DocMeta`, `DocStats`, `SnapshotInfo`, `DocumentSharing` | `DocumentChanged`, `DocumentSharing`, `ArtifactNoteViewOpened` |
+| `viewer-knowledge` | `KnowledgeList`, `KnowledgeGet`, `KnowledgePut`, `KnowledgeWrite`, `KnowledgeDelete`, `KnowledgeSearch`, `KnowledgeHistory`, `KnowledgeRevision`, `KnowledgeReadRevision`, `KnowledgeRestore`, `KnowledgeSync` | `Concept`, `Hit`, `Revision`, `History`, `KnowledgeSync` | `KnowledgeChanged` |
+| `viewer-notebooks` | `NotebookList`, `NotebookCreate`, `NotebookGet`, `NotebookUpdate`, `NotebookDelete`, `NotebookDeletePreview`, `NotebookItemAdd`, `NotebookItemRemove`, `NotebookItemsList`, `NotebookAsk`, `NotebookAskList`, `NotebookChats`, `NotebookOverviews`, `NotebookOverviewRun`, `NotebookContextEstimate`, `NotebookContextSet`, `NotebookContextSetAll`, `NotebookContextClear`, `NbSearch` | `Notebook`, `NotebookDetail`, `NotebookItem`, `NotebookAsk` | `DocumentChanged`, `DocumentSources`, `AgentNotebookAsk` |
+| `viewer-sources` | `SourceList`, `SourceGet`, `SourceAdd`, `SourceRefresh` | `RpcComposeSource`, `SharedSource`, `SourceAddArgs`, `SourceOrigin`, `SourceStatus` | `DocumentSources` |
+| `viewer-terminals` | `TerminalsList`, `ListTerminals`, `EngineTerminal`, `CloudTerminal`, `SandboxTerminal`, `EngineShell`, `ShellsList`, `ShellInput`, `ShellResize`, `ShellClose`, `SubscribeShell`, `UnsubscribeShell`, `PtyInput`, `PtyResize`, `PtyScreen`, `SubscribePty`, `UnsubscribePty`, `TerminalSend`, `TerminalScreen`, `TerminalCancel`, `TerminalHistoryList`, `TerminalHistoryGet`, `TerminalHistoryRead`, `TerminalHistoryCommands`, `TerminalHistoryEvents`, `TerminalHistoryPin`, `TerminalHistoryDelete` | `TerminalInfo`, `TerminalRecord`, `TerminalCommand`, `TerminalEvent`, `TerminalReadPage`, `TerminalHistoryEventsResp` | `ArtifactPtyViewOpened`, `RpcStream` |
+| `viewer-meetings` | `MeetingList`, `MeetingGet`, `MeetingStart`, `MeetingStop`, `MeetingPause`, `MeetingResume`, `MeetingDelete`, `MeetingStatus`, `MeetingTranscript`, `MeetingSpeakers`, `MeetingSuggestSpeakers`, `MeetingSpeakerEnroll`, `MeetingSpeakerDelete`, `MeetingSetSpeakers`, `MeetingSetProject`, `MeetingSetEvent`, `MeetingDetection`, `MeetingDetectionDismiss`, `MeetingDetectionSetEvent`, `MeetingBriefs`, `MeetingSummary`, `MeetingSummarize`, `MeetingEdit`, `BriefList`, `BriefGet`, `BriefPut`, `BriefDelete`, `BriefSearch`, `BriefTags` | `MeetingSummary`, `MeetingManifest`, `MeetingTranscript`, `MeetingStatus`, `SpeakerLabel`, `Segment`, `Brief`, `Detection` | `MeetingEvents`, `MeetingBriefs`, `MeetingCalendar` |
+| `whiteboard-*` | `DocList`, `WhiteboardCreate`, `DocDelete`, `DocRename`, `DocOpen`, `DocUpdate`, `DocSubscribe`, `DocUnsubscribe`, `WbBlobPut`, `WbBlobGet`, `WhiteboardSessions`, `WhiteboardSendContext`, `WhiteboardUndoTurn`, `WhiteboardTurn`, `WhiteboardBind`, `WhiteboardUnbind`, `SessionWhiteboards` | `DocSummary`, `WhiteboardSession`, `WbBlob`, `WbBlobData`, `WbUndoResult`, `WbTurnInfo`, `WhiteboardCreated` | `DocumentChanged`, `ArtifactWhiteboardViewOpened`, `RpcStream` |
+| `deck-*` | `DeckList`, `DeckCreate`, `DeckGet`, `DeckMoveHome`, `DeckSectionAdd`, `DeckSectionPatch`, `DeckSectionMove`, `DeckSectionArchive`, `DeckSectionDelete`, `DeckSectionHistory`, `DeckArchivedPurge`, `DeckFocus`, `DeckInteract`, `DeckRuntimeControl`, `DeckScheduleSet`, `DeckSubscribe`, `DeckUnsubscribe`, `DeckScriptRead`, `DeckScriptCheck`, `DeckScriptPropose`, `DeckScriptApprove`, `DeckScriptReject`, `DeckPinSet`, `DeckTrustSet`, `DeckSnapshots`, `DeckSnapshotGet`, `AnswerDeckRender`, `FrontpageGet`, `FrontpageSearch` | `DeckSummary`, `DeckDetail`, `DeckSection`, `DeckRuntimeStatus`, `DecksRuntimeState`, `DeckPin`, `DeckRenderRequested`, `DeckRenderAnswer`, `FrontpageGetResult`, `FrontpageSearchResult`, `FpStoryItem`, `FpFeedInfo`, `ScriptCheckResult`, `InteractResponse` | `DecksChanged`, `DecksRenderRequested`, `DecksRenderResolved`, `RpcStream` |
+
+---
+
+## L.8 Per-Component Visual & Behavioral Parity Notes
+
+1. **UnifiedLibrary & Page (`/library`)**:
+   - Outer container: max-width `1080px` centered (`px-6 py-5`, `gap-4`), background `t.bg`, title `Library` (`text-[18px] font-semibold text-fg`), right header cluster: `+ New` split button/popover (New note, New board, New whiteboard, New deck, New notebook, New terminal, Start meeting) + Grid/List view toggle (when Web Archives is active) + Refresh button.
+   - **LibraryOmnibox**: full-width `h-10` rounded-lg (`8px`) input container (`bg-surface`, `border border-border`, focus ring `accent/40`), search icon `14px` left, removable filter chips (`h-6 px-2 rounded-md text-[11px] font-medium bg-elev border border-border` with `×` close button), free-text `TextInput` flex-1, clear-all `×` button right. Typing `type:`, `project:`, `updated:`, `sub:` or pressing `/` opens a floating suggestion dropdown (`max-h-72 overflow-y-auto`, keyboard `↑`/`↓`/`Enter`/`Tab`/`Backspace` to pop last chip/`Escape`).
+   - **ScrollableChipRow**: 14 multi-select type filter chips (`All` + 14 `LibraryItemType`s — NEVER Secrets). Each chip `h-7 px-2.5 rounded-full text-[12px]`, inactive `bg-surface text-muted border-border`, active `bg-accent/15 text-accent border-accent/40`, with live numeric count pill (`text-[11px] tabular-nums opacity-75`). Left/right 24px gradient fade + scroll chevrons when overflowing.
+   - **Filter & Sort Row**: `h-8`, left: Project dropdown pill (`All projects` + workspace projects), Updated dropdown (`Any time`, `Today`, `Past 7 days`, `Past 30 days`), Grouping toggle (`Date` / `Project` / `None`); right: result count + Sort select (`Newest`, `Oldest`, `Title A–Z`, `Type`).
+   - **Unified Dense Row**: `h-[44px]` virtualized row (`px-3 rounded-lg hover:bg-surface-hover`), `hover_group` wraps row: left `16px` kind icon (kind-tinted), title (`text-[13px] font-medium text-fg truncate`), subtitle/project/sub-kind pill (`text-[11px] text-muted truncate`), right relative timestamp (`text-[11px] text-muted tabular-nums`, updates on 60 s `WakeKey::LIBRARY_AGO`), and hover-revealed actions (`group_opacity`): Open in split pane (`panel_right`), Popout window (`external_link`), More menu (`ellipsis`: Open, Open in split, Open in new window, Copy link, Delete with confirm). Click opens in current route/pane; `⌘+Click` or middle-click opens in split pane; `↑`/`↓`/`Enter` keyboard list nav.
+   - **Empty / Loading / Error states**: Skeleton shimmer rows during initial load; "No matching items" with `Clear filters` button when filtered empty; per-source inline error pill when one source fails without blocking the other 13 sources.
+2. **Sidebar `LibraryPopover` Parity (`sidebar-library-parity`)**:
+   - Popover width `260px` (`p-1.5 rounded-xl bg-elev border border-border shadow-lg`).
+   - Top quick-create row: `New note`, `New board`, `New whiteboard`, `New deck`, `New terminal` (each creates/opens immediately in active pane or split on `⌘+Click`).
+   - Navigation entries: `All Library` (`/library`), `Notes`, `Boards`, `Whiteboards`, `Decks`, `Notebooks`, `Knowledge`, `Artifacts`, `Terminals`, `Meetings`, `Tools & MCP`, `Skills`, divider, **`Secrets Vault`** (`lock` icon, navigates to `/secrets` — clearly separated below divider).
+   - **Recent** section (up to 6 most recently updated items across library sources): draggable onto Trellis panes via `crate::panes::start_sidebar_drag`, click opens in pane, right hover actions for split/popout.
+3. **Secrets Vault (`/secrets`, `/vault`, `/vault/environments`)**:
+   - When locked/uninitialized/unsealing: centered `UnlockHost` (`max-w-[420px]` card, `UnlockCard` with password form, Touch ID / device unlock trigger, pending `UnsealRequestView` approvals polling via `WakeKey::VAULT_UNSEAL_POLL`).
+   - When unlocked: top tab bar (`Secrets` | `External` | `Sends` | `Settings`) + `+ Add secret` primary button + `Lock vault` button.
+   - 2-pane split: left `300px` `VaultListPane` (search box, kind/destination filter chips, virtualized list rows with kind icon, title, subtitle/path, external provider badge); right flex-1 `VaultDetailPane` (field table with masked bullets `••••••••`, eye reveal button with timed auto-remask `WakeKey::SECRETS_REVEAL` 30 s, copy-to-clipboard button, TOTP 6-digit code with 30 s ring/bar countdown, version history collapsible, Send link button, Edit & Delete actions).
+4. **Notes Editor & Board Reader (`/notes/:id`, `/boards/:id`)**:
+   - **NotePage**: sticky header (`h-11 px-4 border-b border-border`): `OriginBack` chip if `?from=`, editable title (`text-[15px] font-semibold`), sync status dot (`Synced`/`Saving`/`Offline`), `ServerChip` (agent presence avatars), wide/narrow width toggle (`680px` vs `1040px`), Outline toggle (`220px` right rail), Chat toggle (`320px` right panel for linked session chat + `ChatPicker`), Export menu (Markdown / HTML / PDF / Copy), Move/Delete/Snapshots menu.
+   - **Block Editor**: Yjs-backed block list (`paragraph`, `heading` 1–3, `bulletListItem`, `numberedListItem`, `checkListItem`, `quote`, `codeBlock` via `rune_kit::CodeEditor`, `frontmatter`, `image` with lightbox, `file` attachment, `table`, `divider`). Slash command menu (`/`) on empty block or line start, floating `FormattingToolbar` (bold, italic, underline, strikethrough, code, link, heading, highlight), `⌘F` `FindBar` (match count, case-sensitive, whole-word, replace, replace-all, debounced via `WakeKey::EDITOR_FIND_DEBOUNCE`), `[[note]]` wiki-links, `TASK-123` links, drag handle (`grip_vertical`) for block reorder via `rune_kit::sortable`.
+   - **BoardReader (`/boards/:id`)**: Read-first editorial view of Yjs board document: left collapsible `TOC` (`220px`), centered prose/section cards with `SectionAnchor` pills & highlight reveal, right `SidePane` (Excerpts, Ask-about-board thread, Guided `Tour` step bar with Prev/Next/Exit, Live agent updates pulse).
+5. **Artifacts & Web Archives (`/artifacts/:id`, `/archives/:id`)**:
+   - **ArtifactViewer**: delegates content rendering directly to existing `crate::session::{artifact_card, mermaid_card, typst_card, model3d_card, media_image, media_player}` and `rune_kit::{Markdown, syntax, Table, diff}`; adds version picker, archive zip tree browser (`archive_view.rs`), source session jump (`session_label.rs`), Export & Delete.
+   - **WebArchiveViewer**: header with URL, capture date, snapshot selector dropdown, format tabs (`Reader` via `rune_kit::Markdown`, `Rendered HTML` via `crate::web::WebSurface`, `Screenshot` via `rune_kit::media_viewer`, `Links` / `Metadata` / `Raw`), search within capture, tag editor, open original URL.
+6. **Knowledge (`/knowledge`), Notebooks (`/notebooks/:id`), Sources (`/sources/:id`)**:
+   - **Knowledge**: 2-pane explorer: left `260px` directory `rune_kit::Tree` + `SearchBox` (`WakeKey::KNOWLEDGE_SEARCH`) + `+ New` dialog + Sync button; right document viewer (`frontmatter` badges, `rune_kit::Markdown` body, `Edit` toggle -> `rune_kit::CodeEditor` with save/cancel, `History` slide-over with revision diff + restore, `Backlinks` footer).
+   - **Notebooks**: 3-column desktop workspace (`SourcesColumn` `280px` | center `NotePane` or `NotesColumn` + `OverviewsSection` | right `ChatColumn` `360px` with `AskDialog` / `AskView` & context budget meter).
+   - **Sources**: standalone `/sources/:id` viewer + `SourcesColumn` cards (status dot, refresh, origin badge, `AddSourceMenu` for URL/File/Note/Paste/WebArchive).
+7. **Terminals (`/terminals`, `/terminals/:id`, `/terminal-history/:id`) & Meetings (`/meetings`, `/meetings/:id`, `/briefs`)**:
+   - **Terminals**: live PTY renders existing `crate::term::TerminalView` (`ghostty-term`) + bottom `TerminalComposer` (command input + send-to-PTY); `TerminalHistoryViewer` renders `rune_kit::ansi_log` transcript + `Commands` timeline tab + `Events` tab + search filter.
+   - **Meetings**: `DetectionBanner` (live audio app detected -> Start recording), `StartForm` (title, project chip, calendar `EventSwitcher`), live `ControlCenter` (audio meters, `WakeKey::MEETING_TICK` timer, Pause/Stop/Bookmark, live transcript stream, `BriefColumn` live notes), post-meeting `Review` (speaker `EnrollDialog`, segment action menu, transcript search, brief editor) & `/briefs` searchable brief library.
+8. **Whiteboard Canvas (`/whiteboards/:id`)**:
+   - Infinite canvas (`rune_kit::zoom_pan` + `rune::Canvas`) with dot grid background, LOD switching (`lod.rs`: Full `>= 0.55`, Compact `0.25..0.55`, Schematic `< 0.25`), `FrameNode` coloured containers (`wb_blue`, `wb_green`, `wb_amber`, `wb_red`, `wb_violet`), `CardNode` with 8-handle resize & 4 port connectors (`N`/`E`/`S`/`W`), Bezier `LinkEdge` with arrowheads & labels, sticky note cards (`wb_sticky_bg`/`border`/`fg`) + `PageCard` (inline markdown/note preview) + `TaskCard` + `ViewCard` (embedded viewer preview) + `WebCard` (snapshot or live `crate::web` toggle).
+   - **Tools & Interactions**: bottom floating toolbar (`Select`, `Hand/Pan`, `Pen`, `Highlighter`, `Eraser`, `Lasso`, `Add Card`, `Add Frame`, `Add Link`, `Undo`/`Redo`, `Fit to view`, zoom %, `Outline` toggle). Ink strokes captured on `Canvas` at pointer cadence via `Tx::live_only()`, Douglas-Peucker simplified + packed (`ink_pack.rs`), committed to Yjs `ink` map on idle (`WakeKey::WHITEBOARD_INK_IDLE`).
+   - **Send-to-Chat**: `Composer` floating bar (`send.rs`, `send_budget.rs`) lets user select cards/frames/ink region, shows token/image budget bar, attaches rendered canvas crop + card excerpts, and dispatches via `WbSendToSession` to an existing or new session.
+9. **Decks & Frontpage (`/decks/:id`, `/frontpage`)**:
+   - **DeckView**: top header (title, `BindBadge` data freshness/trust status, `IntervalPicker`, manual Refresh, `PinDialog`, Script editor/run drawer, Archive drawer, `+ Section`), responsive multi-column section grid (`card_body.rs`) dispatching by `SectionKind`:
+     - `Surface` -> `crate::session::surface::registry`
+     - `OpenUI` -> `crate::session::surface::openui` + `openui_library`
+     - `Markdown` -> `rune_kit::Markdown`
+     - `Html` -> `crate::web::WebSurface` with `html_bridge.rs` (`postMessage` RPC bridge for `DeckInteract`) and `html_snapshot.rs` (`DeckRenderRequested` -> `DeckRenderAnswer` headless snapshot responder with `WakeKey::DECK_SNAP_TIMEOUT`).
+   - **Frontpage (`/frontpage`)**: daily briefing/news edition header, story feed cards with citations/sources, search bar (`FrontpageSearch`), Ask Frontpage (`frontpage_ask.rs`), `FrontpageSettings` modal (feeds, schedule, OPML import/export via `frontpage_opml.rs`).
+
+---
+
+## L.9 Rune Layout & Performance Traps (Surface 4 Specific)
+
+1. **`El::pin` vs `flex_1` order**: Always apply `.flex_1().min_w_0().min_h_0()` BEFORE child scroll containers or `El::virtual_rows` inside split panes (`VaultView`, `KnowledgeExplorer`, `NotebookPage`, `DeckView`, `WhiteboardView`), otherwise Taffy expands the flex child to intrinsic content size and clips off-screen.
+2. **`.items_start()` on horizontal rows with wrapping text**: Any row with a fixed icon + multi-line subtitle (e.g., `MeetingReview` segments, `BriefCard`, `SourceCard`, `ArtifactArchiveView`) MUST set `.items_start()` so icons align to line 1 rather than vertical center.
+3. **Hover-revealed row buttons**: NEVER store `hovered_row: Option<String>` in state to show split/popout/menu buttons. Wrap each row in `.hover_group("lib-row")` and put `.group_opacity("lib-row", 0.0, 1.0)` on the trailing action cluster.
+4. **Block Editor focus & cursor**: Use Rune's single active `TextInput` / `TextArea` per focused block (not 500 live `TextArea` widgets at once). Render unfocused blocks as lightweight styled `Text` / `Markdown` elements and swap the single focused block into an editable `TextArea` on click/keyboard nav (`↑`/`↓` at boundary moves focus to prev/next block).
+5. **Whiteboard drag / pan / ink FPS**: Store live pointer drag deltas (`pan_delta`, `drag_offset`, `live_stroke_points`, `lasso_rect`) in `LiveValue` / transient canvas overlay updated with `Tx::live_only()`. Commit the final transform/stroke to `yrs::Doc` ONLY on pointer-up or `WakeKey::WHITEBOARD_INK_IDLE`.
+6. **WKWebView (`crate::web`) lifecycle in Deck HTML sections, Web Archive HTML, and Whiteboard WebCard**: Key each native web surface by stable `(host_id, section_id_or_card_id)` and release it when the pane/route unmounts or switches tabs; never recreate a `WebSurface` on unrelated state mutations.
+7. **Yjs revision memoization**: Key derived view models (`Board`, parsed `BlockNode` vec, outline headings) on `doc_session.revision: u64` so `view()` never walks `yrs::XmlFragment` or `yrs::Map` on every frame.
+8. **Zero duplicate widget keys**: Every list row, chip, card, frame, link, section, and tree node MUST carry a deterministic unique `.key(...)` (e.g., `format!("lib-row:{}:{}", row.kind as u8, row.id)`).
+
+---
+
+## L.10 Headless Scenes (30 Scenes — Light & Dark)
+
+Registered in `src/scenes.rs`, implemented by lane `library-scenes` in `src/library/scenes.rs`:
+1. `library-home` / `library-home-dark` (UnifiedLibrary dense list + omnibox + type chips with live counts + project/updated/sort row)
+2. `library-omnibox` (Omnibox open with removable `type:` / `project:` / `updated:` chips and suggestion dropdown)
+3. `library-archive-grid` (WebArchiveGrid thumbnail card view)
+4. `library-tools` / `library-tools-dark` (MCP servers + Builtins + Categories + AlwaysAsk)
+5. `library-skills` / `library-skills-dark` (Skills explorer + Markdown detail)
+6. `viewer-secrets` / `viewer-secrets-dark` (Secrets Vault 2-pane split + masked fields + TOTP + UnlockCard fixture)
+7. `viewer-artifact` / `viewer-artifact-dark` (Artifact viewer + archive tree + version selector)
+8. `viewer-webarchive` / `viewer-webarchive-dark` (Web Archive reader + snapshot picker + format tabs)
+9. `viewer-note` / `viewer-note-dark` (Block editor + outline + formatting toolbar + find bar)
+10. `viewer-board` / `viewer-board-dark` (Board reader + TOC + prose sections + anchors + tour bar + side pane)
+11. `viewer-knowledge` / `viewer-knowledge-dark` (Knowledge explorer + directory tree + frontmatter + markdown + backlinks)
+12. `viewer-notebook` / `viewer-notebook-dark` (Notebook 3-column Sources | Note | Chat workspace)
+13. `viewer-terminals` / `viewer-terminals-dark` (Terminals list + ANSI history viewer)
+14. `viewer-meetings` / `viewer-meetings-dark` (Meeting control center / review + transcript + briefs)
+15. `viewer-whiteboard` / `viewer-whiteboard-dark` (Whiteboard canvas with frames, sticky/page/task/web cards, Bezier links, ink strokes, toolbar, send bar)
+16. `viewer-deck` / `viewer-deck-dark` (Live Deck view with Surface, Markdown, OpenUI, and HTML sections + BindBadge + header)
+
+*(All 30 scenes populate deterministic fixture state without a live engine and must pass `tools/overflow.py` with 0 overflows.)*

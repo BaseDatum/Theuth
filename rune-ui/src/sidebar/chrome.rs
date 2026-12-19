@@ -184,7 +184,7 @@ pub(crate) fn sidebar_row_actions_at(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let host = match &s.route {
                 Route::Session(id) => id.clone(),
-                Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+                Route::NewChat | Route::View(_) => s.panes.focused.clone().unwrap_or_default(),
             };
             crate::panes::open_tile(
                 s,
@@ -227,7 +227,7 @@ pub(crate) fn sidebar_row_actions_at(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let host = match &s.route {
                 Route::Session(id) => id.clone(),
-                Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+                Route::NewChat | Route::View(_) => s.panes.focused.clone().unwrap_or_default(),
             };
             let tile_id = crate::panes::lib_tiles::tile_id(
                 crate::panes::TileKind::View,

@@ -1,0 +1,13 @@
+//! Board Ask-about-excerpt Q&A panel.
+//!
+//! Owned by lane `viewer-board`.
+
+#![allow(dead_code, unused_imports, unused_variables)]
+
+use rune::{Cx, El};
+
+use crate::app::State;
+
+pub fn view(_s: &State, _cx: &mut Cx<State>, _doc_id: &str) -> El {
+    todo!("lane viewer-board: Ask")
+}

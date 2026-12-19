@@ -345,6 +345,48 @@ pub mod raw {
     pub static ZAP: Icon = Icon { name: "lucide-zap", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></g>"# };
     pub static ZOOM_IN: Icon = Icon { name: "lucide-zoom-in", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="11" x2="11" y1="8" y2="14"/><line x1="8" x2="14" y1="11" y2="11"/></g>"# };
     pub static ZOOM_OUT: Icon = Icon { name: "lucide-zoom-out", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="8" x2="14" y1="11" y2="11"/></g>"# };
+    pub static BOLD: Icon = Icon { name: "lucide-bold", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></g>"# };
+    pub static CALENDAR_RANGE: Icon = Icon { name: "lucide-calendar-range", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M16 2v3"/><path d="M3 9h18"/><path d="M8 2v3"/><path d="M17 13h-6"/><path d="M13 17H7"/><path d="M7 13h.01"/><path d="M17 17h.01"/></g>"# };
+    pub static CASE_SENSITIVE: Icon = Icon { name: "lucide-case-sensitive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/></g>"# };
+    pub static CLIPBOARD: Icon = Icon { name: "lucide-clipboard", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></g>"# };
+    pub static CLOUD_OFF: Icon = Icon { name: "lucide-cloud-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057"/><path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78"/><path d="m2 2 20 20"/></g>"# };
+    pub static FILE_PLUS_CORNER: Icon = Icon { name: "lucide-file-plus-corner", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M14 19h6"/><path d="M17 16v6"/></g>"# };
+    pub static FOCUS: Icon = Icon { name: "lucide-focus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></g>"# };
+    pub static FOLDER_GIT_2: Icon = Icon { name: "lucide-folder-git-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></g>"# };
+    pub static FRAME: Icon = Icon { name: "lucide-frame", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="2" y1="6" y2="6"/><line x1="22" x2="2" y1="18" y2="18"/><line x1="6" x2="6" y1="2" y2="22"/><line x1="18" x2="18" y1="2" y2="22"/></g>"# };
+    pub static GIT_COMPARE: Icon = Icon { name: "lucide-git-compare", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></g>"# };
+    pub static GRIP_VERTICAL: Icon = Icon { name: "lucide-grip-vertical", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></g>"# };
+    pub static HIGHLIGHTER: Icon = Icon { name: "lucide-highlighter", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></g>"# };
+    pub static LIST_INDENT_DECREASE: Icon = Icon { name: "lucide-list-indent-decrease", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m7 8-4 4 4 4"/></g>"# };
+    pub static LIST_INDENT_INCREASE: Icon = Icon { name: "lucide-list-indent-increase", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m3 8 4 4-4 4"/></g>"# };
+    pub static ITALIC: Icon = Icon { name: "lucide-italic", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></g>"# };
+    pub static KEYBOARD_OFF: Icon = Icon { name: "lucide-keyboard-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M 20 4 A2 2 0 0 1 22 6"/><path d="M 22 6 L 22 16.41"/><path d="M 7 16 L 16 16"/><path d="M 9.69 4 L 20 4"/><path d="M14 8h.01"/><path d="M18 8h.01"/><path d="m2 2 20 20"/><path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/><path d="M6 8h.01"/><path d="M8 12h.01"/></g>"# };
+    pub static LASSO_SELECT: Icon = Icon { name: "lucide-lasso-select", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M7 16.93c.96.43 1.96.74 2.99.91"/><path d="M3.34 14A6.8 6.8 0 0 1 2 10c0-4.42 4.48-8 10-8s10 3.58 10 8a7.19 7.19 0 0 1-.33 2"/><path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/><path d="M14.33 22h-.09a.35.35 0 0 1-.24-.32v-10a.34.34 0 0 1 .33-.34c.08 0 .15.03.21.08l7.34 6a.33.33 0 0 1-.21.59h-4.49l-2.57 3.85a.35.35 0 0 1-.28.14z"/></g>"# };
+    pub static LINK: Icon = Icon { name: "lucide-link", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></g>"# };
+    pub static LIST: Icon = Icon { name: "lucide-list", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></g>"# };
+    pub static LIST_TREE: Icon = Icon { name: "lucide-list-tree", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5h13"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="M3 10a2 2 0 0 0 2 2h3"/><path d="M3 5v12a2 2 0 0 0 2 2h3"/></g>"# };
+    pub static LOCK_KEYHOLE_OPEN: Icon = Icon { name: "lucide-lock-keyhole-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="16" r="1"/><rect width="18" height="12" x="3" y="10" rx="2"/><path d="M7 10V7a5 5 0 0 1 9.33-2.5"/></g>"# };
+    pub static MESSAGE_CIRCLE_QUESTION_MARK: Icon = Icon { name: "lucide-message-circle-question-mark", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>"# };
+    pub static MESSAGE_SQUARE_MORE: Icon = Icon { name: "lucide-message-square-more", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 11h.01"/><path d="M16 11h.01"/><path d="M8 11h.01"/></g>"# };
+    pub static MIC_OFF: Icon = Icon { name: "lucide-mic-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/></g>"# };
+    pub static MOVE_RIGHT: Icon = Icon { name: "lucide-move-right", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8L22 12L18 16"/><path d="M2 12H22"/></g>"# };
+    pub static PANEL_LEFT_CLOSE: Icon = Icon { name: "lucide-panel-left-close", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></g>"# };
+    pub static PANEL_RIGHT_CLOSE: Icon = Icon { name: "lucide-panel-right-close", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></g>"# };
+    pub static PEN: Icon = Icon { name: "lucide-pen", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></g>"# };
+    pub static PEN_LINE: Icon = Icon { name: "lucide-pen-line", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></g>"# };
+    pub static PLUG_ZAP: Icon = Icon { name: "lucide-plug-zap", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="m2 22 3-3"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m18 3-4 4h6l-4 4"/></g>"# };
+    pub static POWER: Icon = Icon { name: "lucide-power", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></g>"# };
+    pub static RECTANGLE_HORIZONTAL: Icon = Icon { name: "lucide-rectangle-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="12" x="2" y="6" rx="2"/></g>"# };
+    pub static REDO_2: Icon = Icon { name: "lucide-redo-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></g>"# };
+    pub static REPLACE: Icon = Icon { name: "lucide-replace", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4a1 1 0 0 1 1-1"/><path d="M15 10a1 1 0 0 1-1-1"/><path d="M21 4a1 1 0 0 0-1-1"/><path d="M21 9a1 1 0 0 1-1 1"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a2 2 0 0 1 2-2h2"/><rect x="3" y="14" width="7" height="7" rx="1"/></g>"# };
+    pub static REPLACE_ALL: Icon = Icon { name: "lucide-replace-all", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1"/><path d="M14 4a1 1 0 0 1 1-1"/><path d="M15 10a1 1 0 0 1-1-1"/><path d="M19 14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1"/><path d="M21 4a1 1 0 0 0-1-1"/><path d="M21 9a1 1 0 0 1-1 1"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a2 2 0 0 1 2-2h2"/><rect x="3" y="14" width="7" height="7" rx="1"/></g>"# };
+    pub static SCAN: Icon = Icon { name: "lucide-scan", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></g>"# };
+    pub static SHAPES: Icon = Icon { name: "lucide-shapes", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></g>"# };
+    pub static SPLINE: Icon = Icon { name: "lucide-spline", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M5 17A12 12 0 0 1 17 5"/></g>"# };
+    pub static STRIKETHROUGH: Icon = Icon { name: "lucide-strikethrough", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/></g>"# };
+    pub static TABLE_OF_CONTENTS: Icon = Icon { name: "lucide-table-of-contents", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5H3"/><path d="M16 12H3"/><path d="M16 19H3"/><path d="M21 5h.01"/><path d="M21 12h.01"/><path d="M21 19h.01"/></g>"# };
+    pub static UNDO_2: Icon = Icon { name: "lucide-undo-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></g>"# };
+    pub static WHOLE_WORD: Icon = Icon { name: "lucide-whole-word", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="12" r="3"/><path d="M10 9v6"/><circle cx="17" cy="12" r="3"/><path d="M14 7v8"/><path d="M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1"/></g>"# };
     pub static THETA_GLYPH: Icon = Icon { name: "theuth-theta-glyph", view: 24.0, body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2.5 12a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0-19 0Z M4.75 12a8.35 8.35 0 1 0 16.7 0a8.35 8.35 0 1 0-16.7 0Z"/><path fill="currentColor" fill-opacity="0.55" d="M3.6 11.1H18.4L21.8 12L18.4 12.9H3.6Z"/>"# };
 }
 
@@ -2368,6 +2410,276 @@ pub fn zoom_in(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn zoom_out(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ZOOM_OUT, size, color)
+}
+
+/// Lucide `Bold` (`bold`).
+#[inline]
+pub fn bold(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BOLD, size, color)
+}
+
+/// Lucide `CalendarRange` (`calendar-range`).
+#[inline]
+pub fn calendar_range(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CALENDAR_RANGE, size, color)
+}
+
+/// Lucide `CaseSensitive` (`case-sensitive`).
+#[inline]
+pub fn case_sensitive(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CASE_SENSITIVE, size, color)
+}
+
+/// Lucide `Clipboard` (`clipboard`).
+#[inline]
+pub fn clipboard(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CLIPBOARD, size, color)
+}
+
+/// Lucide `CloudOff` (`cloud-off`).
+#[inline]
+pub fn cloud_off(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CLOUD_OFF, size, color)
+}
+
+/// Lucide `Ellipsis` (`ellipsis`).
+#[inline]
+pub fn ellipsis(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ELLIPSIS, size, color)
+}
+
+/// Lucide `FilePlus2` (`file-plus-corner`).
+#[inline]
+pub fn file_plus_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FILE_PLUS_CORNER, size, color)
+}
+
+/// Lucide `Focus` (`focus`).
+#[inline]
+pub fn focus(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FOCUS, size, color)
+}
+
+/// Lucide `FolderGit2` (`folder-git-2`).
+#[inline]
+pub fn folder_git_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FOLDER_GIT_2, size, color)
+}
+
+/// Lucide `Frame` (`frame`).
+#[inline]
+pub fn frame(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FRAME, size, color)
+}
+
+/// Lucide `GitCompare` (`git-compare`).
+#[inline]
+pub fn git_compare(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GIT_COMPARE, size, color)
+}
+
+/// Lucide `GripVertical` (`grip-vertical`).
+#[inline]
+pub fn grip_vertical(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GRIP_VERTICAL, size, color)
+}
+
+/// Lucide `HelpCircle` (`circle-question-mark`).
+#[inline]
+pub fn help_circle(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CIRCLE_QUESTION_MARK, size, color)
+}
+
+/// Lucide `Highlighter` (`highlighter`).
+#[inline]
+pub fn highlighter(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HIGHLIGHTER, size, color)
+}
+
+/// Lucide `IndentDecrease` (`list-indent-decrease`).
+#[inline]
+pub fn indent_decrease(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST_INDENT_DECREASE, size, color)
+}
+
+/// Lucide `IndentIncrease` (`list-indent-increase`).
+#[inline]
+pub fn indent_increase(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST_INDENT_INCREASE, size, color)
+}
+
+/// Lucide `Italic` (`italic`).
+#[inline]
+pub fn italic(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ITALIC, size, color)
+}
+
+/// Lucide `KeyboardOff` (`keyboard-off`).
+#[inline]
+pub fn keyboard_off(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::KEYBOARD_OFF, size, color)
+}
+
+/// Lucide `LassoSelect` (`lasso-select`).
+#[inline]
+pub fn lasso_select(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LASSO_SELECT, size, color)
+}
+
+/// Lucide `Link` (`link`).
+#[inline]
+pub fn link(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LINK, size, color)
+}
+
+/// Lucide `List` (`list`).
+#[inline]
+pub fn list(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST, size, color)
+}
+
+/// Lucide `ListTree` (`list-tree`).
+#[inline]
+pub fn list_tree(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST_TREE, size, color)
+}
+
+/// Lucide `LockKeyholeOpen` (`lock-keyhole-open`).
+#[inline]
+pub fn lock_keyhole_open(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LOCK_KEYHOLE_OPEN, size, color)
+}
+
+/// Lucide `MessageCircleQuestion` (`message-circle-question-mark`).
+#[inline]
+pub fn message_circle_question(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MESSAGE_CIRCLE_QUESTION_MARK, size, color)
+}
+
+/// Lucide `MessageSquareMore` (`message-square-more`).
+#[inline]
+pub fn message_square_more(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MESSAGE_SQUARE_MORE, size, color)
+}
+
+/// Lucide `MicOff` (`mic-off`).
+#[inline]
+pub fn mic_off(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MIC_OFF, size, color)
+}
+
+/// Lucide `MoveRight` (`move-right`).
+#[inline]
+pub fn move_right(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MOVE_RIGHT, size, color)
+}
+
+/// Lucide `PanelLeftClose` (`panel-left-close`).
+#[inline]
+pub fn panel_left_close(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PANEL_LEFT_CLOSE, size, color)
+}
+
+/// Lucide `PanelRightClose` (`panel-right-close`).
+#[inline]
+pub fn panel_right_close(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PANEL_RIGHT_CLOSE, size, color)
+}
+
+/// Lucide `Pen` (`pen`).
+#[inline]
+pub fn pen(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PEN, size, color)
+}
+
+/// Lucide `PenLine` (`pen-line`).
+#[inline]
+pub fn pen_line(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PEN_LINE, size, color)
+}
+
+/// Lucide `PlugZap` (`plug-zap`).
+#[inline]
+pub fn plug_zap(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PLUG_ZAP, size, color)
+}
+
+/// Lucide `Power` (`power`).
+#[inline]
+pub fn power(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::POWER, size, color)
+}
+
+/// Lucide `RectangleHorizontal` (`rectangle-horizontal`).
+#[inline]
+pub fn rectangle_horizontal(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::RECTANGLE_HORIZONTAL, size, color)
+}
+
+/// Lucide `Redo2` (`redo-2`).
+#[inline]
+pub fn redo_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::REDO_2, size, color)
+}
+
+/// Lucide `Replace` (`replace`).
+#[inline]
+pub fn replace(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::REPLACE, size, color)
+}
+
+/// Lucide `ReplaceAll` (`replace-all`).
+#[inline]
+pub fn replace_all(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::REPLACE_ALL, size, color)
+}
+
+/// Lucide `Scan` (`scan`).
+#[inline]
+pub fn scan(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SCAN, size, color)
+}
+
+/// Lucide `Shapes` (`shapes`).
+#[inline]
+pub fn shapes(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SHAPES, size, color)
+}
+
+/// Lucide `Spline` (`spline`).
+#[inline]
+pub fn spline(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SPLINE, size, color)
+}
+
+/// Lucide `Strikethrough` (`strikethrough`).
+#[inline]
+pub fn strikethrough(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::STRIKETHROUGH, size, color)
+}
+
+/// Lucide `TableOfContents` (`table-of-contents`).
+#[inline]
+pub fn table_of_contents(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TABLE_OF_CONTENTS, size, color)
+}
+
+/// Lucide `Undo2` (`undo-2`).
+#[inline]
+pub fn undo_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::UNDO_2, size, color)
+}
+
+/// Lucide `WholeWord` (`whole-word`).
+#[inline]
+pub fn whole_word(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WHOLE_WORD, size, color)
+}
+
+/// Lucide `XCircle` (`circle-x`).
+#[inline]
+pub fn x_circle(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CIRCLE_X, size, color)
 }
 
 /// One-colour theuth crescent + reed-pen icon on the 24-unit grid (`components/Mark.tsx` `ThetaGlyph`, static pose).

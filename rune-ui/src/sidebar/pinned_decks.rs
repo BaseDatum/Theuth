@@ -156,7 +156,9 @@ fn open_deck_stub(s: &mut State, deck_id: String, label: String, tx: &mut Tx) {
     s.sidebar.shell.active_nav_stub = Some(format!("deck:{deck_id}"));
     let host = match &s.route {
         crate::app::Route::Session(id) => id.clone(),
-        crate::app::Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+        crate::app::Route::NewChat | crate::app::Route::View(_) => {
+            s.panes.focused.clone().unwrap_or_default()
+        }
     };
     crate::panes::open_tile(
         s,
@@ -265,7 +267,9 @@ fn pinned_deck_menu_entries(
             s.sidebar.desks.deck_menu_id = None;
             let host = match &s.route {
                 crate::app::Route::Session(id) => id.clone(),
-                crate::app::Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+                crate::app::Route::NewChat | crate::app::Route::View(_) => {
+                    s.panes.focused.clone().unwrap_or_default()
+                }
             };
             let tile_id = crate::panes::lib_tiles::tile_id(
                 crate::panes::TileKind::Deck,

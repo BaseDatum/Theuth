@@ -675,6 +675,10 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
             1u8.hash(&mut h);
             id.hash(&mut h);
         }
+        Route::View(path) => {
+            2u8.hash(&mut h);
+            path.hash(&mut h);
+        }
     }
     std::mem::discriminant(&s.conn).hash(&mut h);
     s.new_chat.can_popout.hash(&mut h);
@@ -1229,6 +1233,10 @@ fn collapsed_rail_memo_version(s: &State, cx: &Cx<State>) -> u64 {
         Route::Session(id) => {
             1u8.hash(&mut h);
             id.hash(&mut h);
+        }
+        Route::View(path) => {
+            2u8.hash(&mut h);
+            path.hash(&mut h);
         }
     }
     std::mem::discriminant(&s.conn).hash(&mut h);

@@ -144,6 +144,37 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         "gaps-typst-present",
         crate::gaps_scenes::scene_gaps_typst_present,
     ),
+    // Surface 4 — Library & Viewers (light & dark)
+    ("library-home", crate::library::scenes::scene_library_home),
+    ("library-home-dark", crate::library::scenes::scene_library_home_dark),
+    ("library-omnibox", crate::library::scenes::scene_library_omnibox),
+    ("library-archive-grid", crate::library::scenes::scene_library_archive_grid),
+    ("library-tools", crate::library::scenes::scene_library_tools),
+    ("library-tools-dark", crate::library::scenes::scene_library_tools_dark),
+    ("library-skills", crate::library::scenes::scene_library_skills),
+    ("library-skills-dark", crate::library::scenes::scene_library_skills_dark),
+    ("viewer-secrets", crate::library::scenes::scene_viewer_secrets),
+    ("viewer-secrets-dark", crate::library::scenes::scene_viewer_secrets_dark),
+    ("viewer-artifact", crate::library::scenes::scene_viewer_artifact),
+    ("viewer-artifact-dark", crate::library::scenes::scene_viewer_artifact_dark),
+    ("viewer-webarchive", crate::library::scenes::scene_viewer_webarchive),
+    ("viewer-webarchive-dark", crate::library::scenes::scene_viewer_webarchive_dark),
+    ("viewer-note", crate::library::scenes::scene_viewer_note),
+    ("viewer-note-dark", crate::library::scenes::scene_viewer_note_dark),
+    ("viewer-board", crate::library::scenes::scene_viewer_board),
+    ("viewer-board-dark", crate::library::scenes::scene_viewer_board_dark),
+    ("viewer-knowledge", crate::library::scenes::scene_viewer_knowledge),
+    ("viewer-knowledge-dark", crate::library::scenes::scene_viewer_knowledge_dark),
+    ("viewer-notebook", crate::library::scenes::scene_viewer_notebook),
+    ("viewer-notebook-dark", crate::library::scenes::scene_viewer_notebook_dark),
+    ("viewer-terminals", crate::library::scenes::scene_viewer_terminals),
+    ("viewer-terminals-dark", crate::library::scenes::scene_viewer_terminals_dark),
+    ("viewer-meetings", crate::library::scenes::scene_viewer_meetings),
+    ("viewer-meetings-dark", crate::library::scenes::scene_viewer_meetings_dark),
+    ("viewer-whiteboard", crate::library::scenes::scene_viewer_whiteboard),
+    ("viewer-whiteboard-dark", crate::library::scenes::scene_viewer_whiteboard_dark),
+    ("viewer-deck", crate::library::scenes::scene_viewer_deck),
+    ("viewer-deck-dark", crate::library::scenes::scene_viewer_deck_dark),
 ];
 
 /// Default colour polarity for each scene when `--theme` is not passed on the command line.
@@ -159,7 +190,21 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "session-kitchen-sink-dark"
         | "panes-split-2x2-dark"
         | "status-bar-dark"
-        | "gaps-typst-present" => Some("dark"),
+        | "gaps-typst-present"
+        | "library-home-dark"
+        | "library-tools-dark"
+        | "library-skills-dark"
+        | "viewer-secrets-dark"
+        | "viewer-artifact-dark"
+        | "viewer-webarchive-dark"
+        | "viewer-note-dark"
+        | "viewer-board-dark"
+        | "viewer-knowledge-dark"
+        | "viewer-notebook-dark"
+        | "viewer-terminals-dark"
+        | "viewer-meetings-dark"
+        | "viewer-whiteboard-dark"
+        | "viewer-deck-dark" => Some("dark"),
         "new-chat"
         | "new-chat-typing"
         | "new-chat-offline"
@@ -194,7 +239,23 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "gaps-3d-stl"
         | "gaps-3d-scene3d"
         | "gaps-typst-edit"
-        | "gaps-typst-error" => Some("light"),
+        | "gaps-typst-error"
+        | "library-home"
+        | "library-omnibox"
+        | "library-archive-grid"
+        | "library-tools"
+        | "library-skills"
+        | "viewer-secrets"
+        | "viewer-artifact"
+        | "viewer-webarchive"
+        | "viewer-note"
+        | "viewer-board"
+        | "viewer-knowledge"
+        | "viewer-notebook"
+        | "viewer-terminals"
+        | "viewer-meetings"
+        | "viewer-whiteboard"
+        | "viewer-deck" => Some("light"),
         _ => None,
     }
 }

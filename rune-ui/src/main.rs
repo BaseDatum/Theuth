@@ -12,8 +12,11 @@ mod app;
 mod bg;
 mod composer;
 mod composer_meta;
+mod deck;
+mod doc_sync;
 mod gaps_scenes;
 mod icons;
+mod library;
 mod live_check;
 mod new_chat;
 mod panes;
@@ -29,7 +32,9 @@ mod theme_kit;
 mod three_d;
 mod typst_doc;
 mod ui;
+mod viewers;
 mod web;
+mod whiteboard;
 mod wire;
 
 fn main() {

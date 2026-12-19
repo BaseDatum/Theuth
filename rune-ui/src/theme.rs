@@ -415,6 +415,22 @@ pub struct Tok {
     pub lg_tooltip_bg: rune::Color,
     /// `--lg-tooltip-fg: light=#e8dcc8 / dark=#e8dcc8`
     pub lg_tooltip_fg: rune::Color,
+    /// Whiteboard sticky note background (`canvas.css`: light=#fff6b8 / dark=#4a3f12)
+    pub wb_sticky_bg: rune::Color,
+    /// Whiteboard sticky note border (`canvas.css`: light=#eadc85 / dark=#6b5a1a)
+    pub wb_sticky_border: rune::Color,
+    /// Whiteboard sticky note ink (`canvas.css`: light=#4a4224 / dark=#f3e7b0)
+    pub wb_sticky_fg: rune::Color,
+    /// Whiteboard frame/ink blue (`canvas.css`: light=#1f6feb / dark=#6ea8ff)
+    pub wb_blue: rune::Color,
+    /// Whiteboard frame/ink green (`canvas.css`: light=#2a8e3d / dark=#5fd27a)
+    pub wb_green: rune::Color,
+    /// Whiteboard frame/ink amber (`canvas.css`: light=#aa701d / dark=#f2c14e)
+    pub wb_amber: rune::Color,
+    /// Whiteboard frame/ink red (`canvas.css`: light=#8f2f1f / dark=#d95038)
+    pub wb_red: rune::Color,
+    /// Whiteboard frame/ink violet (`canvas.css`: light=#7048e8 / dark=#a78bfa)
+    pub wb_violet: rune::Color,
 }
 
 fn build_light() -> Tok {
@@ -556,6 +572,14 @@ fn build_light() -> Tok {
         lg_scrim: rune::Color::srgb_u8(26, 22, 18).alpha(0.2),
         lg_tooltip_bg: rune::Color::srgb(0x1C1915).alpha(0.88),
         lg_tooltip_fg: rune::Color::srgb(0xE8DCC8),
+        wb_sticky_bg: rune::Color::srgb(0xFFF6B8),
+        wb_sticky_border: rune::Color::srgb(0xEADC85),
+        wb_sticky_fg: rune::Color::srgb(0x4A4224),
+        wb_blue: rune::Color::srgb(0x1F6FEB),
+        wb_green: rune::Color::srgb(0x2A8E3D),
+        wb_amber: rune::Color::srgb(0xAA701D),
+        wb_red: rune::Color::srgb(0x8F2F1F),
+        wb_violet: rune::Color::srgb(0x7048E8),
     }
 }
 
@@ -698,6 +722,14 @@ fn build_dark() -> Tok {
         lg_scrim: rune::Color::srgb_u8(6, 5, 4).alpha(0.32),
         lg_tooltip_bg: rune::Color::srgb(0x211D18).alpha(0.9),
         lg_tooltip_fg: rune::Color::srgb(0xE8DCC8),
+        wb_sticky_bg: rune::Color::srgb(0x4A3F12),
+        wb_sticky_border: rune::Color::srgb(0x6B5A1A),
+        wb_sticky_fg: rune::Color::srgb(0xF3E7B0),
+        wb_blue: rune::Color::srgb(0x6EA8FF),
+        wb_green: rune::Color::srgb(0x5FD27A),
+        wb_amber: rune::Color::srgb(0xF2C14E),
+        wb_red: rune::Color::srgb(0xD95038),
+        wb_violet: rune::Color::srgb(0xA78BFA),
     }
 }
 

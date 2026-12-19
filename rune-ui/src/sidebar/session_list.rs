@@ -581,7 +581,7 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
         let rows_version = s.sidebar.store.rows_version;
         let active_route_id = match &s.route {
             crate::app::Route::Session(id) => Some(id.as_str()),
-            crate::app::Route::NewChat => None,
+            crate::app::Route::NewChat | crate::app::Route::View(_) => None,
         };
         let mut sel_hash = 0u64;
         for id in &s.sidebar.list.selected_ids {

@@ -286,7 +286,7 @@ pub fn desks_section(s: &State, cx: &mut Cx<State>) -> Option<El> {
 
     let active_session = match &s.route {
         Route::Session(id) => Some(id.as_str()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     };
 
     // Match `Desks.tsx`: the desk the open session belongs to (itself or a subagent of it);
