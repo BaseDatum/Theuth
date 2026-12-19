@@ -1,0 +1,377 @@
+# Partial publish for a Release run whose Linux builds failed (or are not wanted).
+#
+# Manually dispatched. Downloads the `dist-*` and `ios-ipa` artifacts of an earlier `Release` run
+# (`run_id`) and performs the same publish steps as `publish` and `publish-ios` in release.yml, with
+# the Linux platform switched off (THEUTH_RELEASE_LINUX=skip): the updater manifest (latest.json) lists
+# only the platforms present in the artifacts, Linux assets are left out of S3 and the GitHub Release,
+# and the Homebrew tap is NOT bumped by default (a Linux-less formula would drop on_linux for
+# Linux brew users; set bump_tap=true to override).
+#
+# KEEP IN SYNC with `publish` / `publish-ios` in .github/workflows/release.yml: the steps below are a
+# deliberate copy (so the tag-triggered path is untouched). Same repository secrets/variables as
+# release.yml (see the list at the top of that file). Never creates tags: `tag` must already exist.
+#
+# Platform handling (scripts/release-s3.sh): macOS aarch64 is required. windows-x86_64 and
+# windows-aarch64 ship when their artifacts are present (the script WARNs and omits the keys otherwise).
+# Any Linux artifacts present in the source run are deleted from dist/ before publishing so they
+# cannot leak into the GitHub Release.
+
+name: Publish partial
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id of the source Release run whose artifacts are published'
+        type: string
+        required: true
+      tag:
+        description: 'Release tag (must already exist, e.g. v2.50.2)'
+        type: string
+        required: true
+      include_ios:
+        description: 'Also upload the ios-ipa artifact of the source run to TestFlight'
+        type: boolean
+        default: true
+      skip_s3:
+        description: 'Skip S3 upload (sign locally and publish the GitHub Release only)'
+        type: boolean
+        default: false
+      skip_wasabi:
+        description: 'Skip Wasabi S3 release mirror upload'
+        type: boolean
+        default: false
+      bump_tap:
+        description: 'Bump the Homebrew tap (formula would have no Linux block; off by default)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-partial-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: Resolve tag and version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: Verify tag, version and updater pubkey consistency
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG}"
+          [[ "$TAG" == v* ]] || TAG="v${TAG}"
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          TAURI_VER="$(jq -r '.version' crates/desktop/tauri.conf.json)"
+          if [[ "$VERSION" != "$TAURI_VER" ]]; then
+            echo "::error::Version mismatch: Cargo.toml ($VERSION) != crates/desktop/tauri.conf.json ($TAURI_VER)"
+            exit 1
+          fi
+          if [[ "$TAG" != "v${VERSION}" && "$TAG" != "v${VERSION}-"* ]]; then
+            echo "::error::Tag ($TAG) does not match Cargo.toml version (v${VERSION})"
+            exit 1
+          fi
+          PRERELEASE="false"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          PUBKEY_TXT="$(head -n1 crates/update/pubkey.txt)"
+          PUBKEY_CONF="$(jq -r '.plugins.updater.pubkey // empty' crates/desktop/tauri.conf.json)"
+          if [[ -z "$PUBKEY_TXT" || "$PUBKEY_TXT" != "$PUBKEY_CONF" ]]; then
+            echo "::error::Updater pubkey mismatch between crates/update/pubkey.txt and crates/desktop/tauri.conf.json"
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Partial publish: version=$VERSION tag=$TAG prerelease=$PRERELEASE source_run=${{ inputs.run_id }}"
+
+  # Copy of `publish` in release.yml (Linux off, tap off unless bump_tap).
+  publish:
+    name: Sign, Publish S3 and GitHub Release (no Linux)
+    needs: [meta]
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.meta.outputs.tag }}
+
+      - name: Download platform release artifacts of the source run
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: target/release/dist
+          run-id: ${{ inputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+
+      - name: Check which platforms are present (Linux is dropped)
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ls -lh target/release/dist
+          for f in target/release/dist/theuth_"${VERSION}"_*linux-*; do
+            echo "dropping Linux artifact $f (partial publish)"
+            rm -f "$f"
+          done
+          D="target/release/dist"
+          for f in "theuth_${VERSION}_macos-aarch64.app.tar.gz" "theuth_${VERSION}_macos-aarch64.tar.gz" "theuth_${VERSION}_macos-aarch64.dmg"; do
+            test -s "$D/$f" || { echo "::error::required macOS artifact $f missing from run ${{ inputs.run_id }}"; exit 1; }
+          done
+          for a in x86_64 aarch64; do
+            for f in "theuth_${VERSION}_windows-${a}-setup.exe" "theuth_${VERSION}_windows-${a}.zip"; do
+              if test -s "$D/$f"; then echo "present: $f"; else echo "::warning::absent: $f (its latest.json key will be omitted)"; fi
+            done
+          done
+
+      - name: Unpack macOS app bundle for release-s3.sh gates 1-3
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/release/bundle/macos
+          tar -xzf "target/release/dist/theuth_${VERSION}_macos-aarch64.app.tar.gz" -C target/release/bundle/macos
+          test -d target/release/bundle/macos/theuth.app
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-tauri
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.13.1
+
+      - name: Install awscli, jq, and minisign
+        run: brew install awscli jq minisign
+
+      - name: Configure Homebrew tap credentials
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          BUMP_TAP: ${{ inputs.bump_tap }}
+          SKIP_S3: ${{ inputs.skip_s3 }}
+          IS_PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUMP_TAP" != "true" || "$SKIP_S3" == "true" || "$IS_PRERELEASE" == "true" ]]; then
+            echo "TAP_REPO_EFFECTIVE=" >> "$GITHUB_ENV"
+            echo "Homebrew tap bump skipped (bump_tap=$BUMP_TAP, skip_s3=$SKIP_S3, prerelease=$IS_PRERELEASE)"
+          elif [[ -n "$HOMEBREW_TAP_TOKEN" ]]; then
+            AUTH_B64="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+            git config --global "http.https://github.com/BaseDatum/homebrew-tap.git.extraheader" "AUTHORIZATION: basic ${AUTH_B64}"
+            echo "TAP_REPO_EFFECTIVE=https://github.com/BaseDatum/homebrew-tap.git" >> "$GITHUB_ENV"
+            git config --global user.name "theuth-release[bot]"
+            git config --global user.email "release@theuth.io"
+          elif [[ -n "$HOMEBREW_TAP_SSH_KEY" ]]; then
+            KEY_PATH="$RUNNER_TEMP/homebrew_tap_key"
+            KNOWN_HOSTS="$RUNNER_TEMP/known_hosts"
+            printf '%s\n' "$HOMEBREW_TAP_SSH_KEY" > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+            ssh-keyscan -t ed25519,rsa github.com > "$KNOWN_HOSTS" 2>/dev/null
+            echo "GIT_SSH_COMMAND=ssh -i $KEY_PATH -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS" >> "$GITHUB_ENV"
+            echo "TAP_REPO_EFFECTIVE=git@github.com:BaseDatum/homebrew-tap.git" >> "$GITHUB_ENV"
+            git config --global user.name "theuth-release[bot]"
+            git config --global user.email "release@theuth.io"
+          else
+            echo "::warning::Neither HOMEBREW_TAP_TOKEN nor HOMEBREW_TAP_SSH_KEY is set; skipping Homebrew tap bump"
+            echo "TAP_REPO_EFFECTIVE=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Sign payloads, upload to S3, verify, and bump Homebrew tap
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          THEUTH_S3_ENDPOINT: ${{ vars.THEUTH_S3_ENDPOINT || 'https://s3.rwx.dev' }}
+          THEUTH_S3_BUCKET: ${{ vars.THEUTH_S3_BUCKET || 'theuth' }}
+          THEUTH_S3_PREFIX: ${{ vars.THEUTH_S3_PREFIX || 'releases' }}
+          THEUTH_S3_PUBLIC_BASE_URL: ${{ vars.THEUTH_S3_PUBLIC_BASE_URL || 'https://s3.rwx.dev/theuth/releases' }}
+          THEUTH_UPDATE_KEY: ${{ secrets.THEUTH_UPDATE_KEY }}
+          THEUTH_UPDATE_KEY_PASSWORD: ${{ secrets.THEUTH_UPDATE_KEY_PASSWORD }}
+          PQSIG_RELEASE_SEED: ${{ secrets.PQSIG_RELEASE_SEED }}
+          THEUTH_TAP_REPO: ${{ env.TAP_REPO_EFFECTIVE }}
+          # Differs from `publish`: Linux is off; Windows arm64 is "present" (omitted with a WARN if absent).
+          THEUTH_RELEASE_LINUX: skip
+          THEUTH_RELEASE_WINDOWS_ARM64: present
+          THEUTH_SKIP_LINUX_SMOKE: '1'
+          THEUTH_RELEASE_PRERELEASE: ${{ needs.meta.outputs.prerelease == 'true' && '1' || '0' }}
+          THEUTH_SKIP_S3: ${{ inputs.skip_s3 && '1' || '0' }}
+          THEUTH_SKIP_WASABI: '1'
+        run: ./scripts/release-s3.sh
+
+      - name: Mirror release to Wasabi S3
+        if: inputs.skip_wasabi != true && inputs.skip_s3 != true
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_S3_BUCKET: ${{ vars.WASABI_S3_BUCKET || 'theuth-releases' }}
+          WASABI_S3_PUBLIC_BASE_URL: ${{ vars.WASABI_S3_PUBLIC_BASE_URL || 'https://s3.us-central-1.wasabisys.com/theuth-releases' }}
+          THEUTH_VERSION: ${{ needs.meta.outputs.version }}
+          THEUTH_RELEASE_PRERELEASE: ${{ needs.meta.outputs.prerelease == 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WASABI_ACCESS_KEY_ID" || -z "$WASABI_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; skipping Wasabi mirror"
+            exit 0
+          fi
+          ./scripts/mirror-wasabi.sh
+
+      - name: Generate GitHub Releases latest.json
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          THEUTH_S3_PUBLIC_BASE_URL: ${{ vars.THEUTH_S3_PUBLIC_BASE_URL || 'https://s3.rwx.dev/theuth/releases' }}
+        run: |
+          set -euo pipefail
+          MANIFEST_NAME="latest.json"
+          [[ "$IS_PRERELEASE" == "true" ]] && MANIFEST_NAME="latest-prerelease.json"
+          SRC="target/release/dist/${MANIFEST_NAME}"
+          test -s "$SRC"
+
+          S3_PREFIX_URL="${THEUTH_S3_PUBLIC_BASE_URL%/}/${VERSION}/"
+          GH_PREFIX_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/"
+          mkdir -p "$RUNNER_TEMP/gh-release"
+          DST="$RUNNER_TEMP/gh-release/latest.json"
+
+          jq --arg from "$S3_PREFIX_URL" --arg to "$GH_PREFIX_URL" \
+            '.platforms |= with_entries(.value.url |= (if startswith($from) then $to + ltrimstr($from) else . end))' \
+            "$SRC" > "$DST"
+
+          # Verify every platform URL was rewritten to the GitHub Release asset URL.
+          BAD="$(jq -r --arg p "$GH_PREFIX_URL" '.platforms | to_entries[] | select(.value.url | startswith($p) | not) | .key' "$DST")"
+          if [[ -n "$BAD" ]]; then
+            echo "::error::Failed to rewrite latest.json URLs for platforms: $BAD"
+            exit 1
+          fi
+          jq . "$DST"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(target/release/dist/theuth_"${VERSION}"_*)
+          ASSETS+=(
+            target/release/dist/SHA256SUMS
+            "$RUNNER_TEMP/gh-release/latest.json"
+            LICENSE
+            NOTICE
+            THIRD-PARTY-NOTICES
+          )
+          echo "Uploading ${#ASSETS[@]} release assets to $TAG:"
+          printf '  %s\n' "${ASSETS[@]}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              gh release edit "$TAG" --prerelease
+            else
+              gh release edit "$TAG" --prerelease=false
+            fi
+          else
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              gh release create "$TAG" "${ASSETS[@]}" \
+                --title "theuth ${TAG}" \
+                --generate-notes \
+                --prerelease
+            else
+              gh release create "$TAG" "${ASSETS[@]}" \
+                --title "theuth ${TAG}" \
+                --generate-notes
+            fi
+          fi
+
+      - name: Clean up Homebrew tap credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/homebrew_tap_key" "$RUNNER_TEMP/known_hosts"
+          git config --global --unset-all "http.https://github.com/BaseDatum/homebrew-tap.git.extraheader" 2>/dev/null || true
+
+  # Copy of `publish-ios` in release.yml (the IPA comes from the source run's `ios-ipa` artifact).
+  publish-ios:
+    name: Publish iOS (TestFlight)
+    needs: [meta]
+    if: inputs.include_ios == true
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.meta.outputs.tag }}
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-ipa
+          path: crates/desktop/gen/apple/build/arm64
+          run-id: ${{ inputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+
+      - name: Configure App Store Connect API key
+        env:
+          # A `secrets.A || secrets.B` expression is blanked by Actions. Pick in bash.
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          KEY_P8="${APPLE_API_KEY_P8:-$APPLE_NOTARY_KEY_P8}"
+          KEY_ID="${APPLE_API_KEY_ID:-$APPLE_NOTARY_KEY_ID}"
+          ISSUER_ID="${APPLE_API_ISSUER:-$APPLE_NOTARY_ISSUER_ID}"
+          if [[ -z "$KEY_P8" || -z "$KEY_ID" || -z "$ISSUER_ID" ]]; then
+            echo "::error::App Store Connect API key secrets are required (APPLE_API_KEY_P8/_ID/APPLE_API_ISSUER or APPLE_NOTARY_KEY_P8/_ID/_ISSUER_ID)"
+            exit 1
+          fi
+          ASC_DIR="$HOME/.appstoreconnect/private_keys"
+          KEY_PATH="$ASC_DIR/AuthKey_${KEY_ID}.p8"
+          mkdir -p "$ASC_DIR"
+          printf '%s' "$KEY_P8" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          {
+            echo "APPLE_API_KEY=${KEY_ID}"
+            echo "APPLE_API_KEY_ID=${KEY_ID}"
+            echo "APPLE_API_ISSUER=${ISSUER_ID}"
+            echo "APPLE_API_KEY_PATH=${KEY_PATH}"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload iOS IPA to TestFlight
+        run: ./scripts/upload-testflight.sh
+
+      - name: Clean up App Store Connect API key
+        if: always()
+        run: rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_"*.p8
