@@ -9,6 +9,7 @@ import libdemo from './__fixtures__/libdemo-x64_so.json'
 import { type Captured, fakeEngine } from './__fixtures__/engine'
 import type { CallTool } from './api'
 import { DisasmView, type DisasmViewProps } from './DisasmView'
+import { installBackspaceGuard } from '@/lib/backspace-guard'
 
 let unmount = async () => {}
 // jsdom lays nothing out; the virtualised lists measure their scroll box with `offset*`: give it a tile's size.
@@ -55,8 +56,21 @@ describe('DisasmView over captured formats-binary replies', () => {
     const link = [...js.querySelectorAll('button')].find((b) => b.textContent?.includes('classify+0x29'))!
     await act(async () => link.click())
     expect(selected(host)).toBe('0x1399')
-    await key(host, 'Backspace')
-    expect(selected(host)).toBe('0x1372')
+    // Backspace is the viewer's own binding: with the focus outside it (the body, as after a click elsewhere) it does
+    // nothing here, and the app-wide guard (main.tsx) cancels WebKit's history-back default.
+    const uninstall = installBackspaceGuard(window)
+    try {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      const outside = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+      await act(async () => void document.body.dispatchEvent(outside))
+      expect(selected(host)).toBe('0x1399')
+      expect(outside.defaultPrevented).toBe(true)
+      // Inside the viewer, the guard leaves it alone and Back still works.
+      await key(host, 'Backspace')
+      expect(selected(host)).toBe('0x1372')
+    } finally {
+      uninstall()
+    }
     // Every page asked for no more than the engine returns before truncating.
     for (const c of eng.calls.filter((x) => x.name === 'file_query')) {
       const a = c.args.args

@@ -10,6 +10,7 @@ import { isGuest } from '@/link/guest'
 import { notify } from '@/lib/notify'
 import { installIosZoomGuard } from '@/lib/ios-zoom-guard'
 import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
+import { installBackspaceGuard } from '@/lib/backspace-guard'
 import { initHardwareKeyboard } from '@/lib/mobile'
 import { container, isDesktop, isIos, markContainer } from '@/lib/platform'
 import { connection, isOverlay, isTauri } from '@/lib/tauri'
@@ -29,6 +30,8 @@ trackViewport()
 markContainer()
 initHardwareKeyboard()
 installMacStrayKeyGuard()
+// WebKit's default for Backspace on a non-editable target is history back (= a route back): cancel it app-wide.
+installBackspaceGuard()
 installIosZoomGuard()
 // The webview has no popup handler, so `window.open` (Streamdown's link-safety modal, etc.) is a silent no-op: route it
 // through the link router, so an http(s) address follows "Open links in theuth's browser" and the rest is the system's.
