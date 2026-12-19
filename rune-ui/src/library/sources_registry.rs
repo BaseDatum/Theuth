@@ -1,11 +1,14 @@
 //! Unified Library source registry trait & normalized row model.
 //!
-//! Ports `crates/desktop/ui/src/components/library/librarySources.ts`.
+//! Ports `crates/desktop/ui/src/components/library/librarySources.ts` and
+//! `crates/desktop/ui/src/components/library/requirements.ts`.
 //!
 //! INVARIANT: Secrets NEVER appear in `LibraryItemType`, the registry, type chips, counts,
 //! omnibox tokens, or suggestions. Secrets live exclusively on `/secrets` & `/vault`.
 //!
 //! Owned by lane `library-core`.
+
+use std::collections::BTreeSet;
 
 use rune::{Color, Tx};
 
@@ -13,7 +16,45 @@ use crate::app::State;
 use crate::panes::{DragPayload, DropEdge, TileKind};
 use crate::theme::Tok;
 
-/// All 12 first-class unified library item types (strictly excluding secrets).
+/// Explicitly rejected type and sub-type names — secrets stay strictly isolated on `/secrets`.
+const FORBIDDEN_TYPES: &[&str] = &["secret", "secrets"];
+
+/// Capability requirements mirrored from `crates/desktop/ui/src/components/library/requirements.ts`.
+pub mod requirements {
+    pub const SKILLS_METHODS: &[&str] = &[
+        "add_skill",
+        "list_skills",
+        "load_session",
+        "load_skill",
+        "remove_skill",
+    ];
+    pub const SKILLS_TOPICS: &[&str] = &["agent.events@1"];
+
+    pub const SECRETS_METHODS: &[&str] = &[
+        "delete_secret",
+        "list_secrets",
+        "restore_secret",
+        "set_secret",
+    ];
+    pub const SECRETS_TOPICS: &[&str] = &["secrets.events@1"];
+
+    pub const TOOLS_METHODS: &[&str] = &[
+        "add_mcp_server",
+        "list_mcp",
+        "mcp_login",
+        "mcp_logout",
+        "mcp_status",
+        "remove_mcp_server",
+        "set_mcp_gate",
+        "set_mcp_hidden",
+        "set_mcp_home",
+    ];
+    pub const TOOLS_TOPICS: &[&str] = &["tools.mcp-progress@1"];
+}
+
+/// All 13 canonical unified library item types across the 14 registered sources (strictly excluding
+/// secrets; live terminals and terminal history both share `LibraryItemType::Terminal` with distinct
+/// `sub_type` values, matching `librarySources.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LibraryItemType {
     Artifact,
@@ -119,6 +160,14 @@ impl LibraryItemType {
             Self::Brief => t.project_sand,
         }
     }
+
+    /// Canonical registration sort index matching `LibraryItemType::ALL`.
+    pub fn sort_index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&t| t == self)
+            .unwrap_or(usize::MAX)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,7 +258,178 @@ pub fn all_sources() -> &'static [&'static dyn LibrarySource] {
     crate::library::sources::ALL_SOURCES
 }
 
+/// Stable globally unique key for a [`LibraryRow`] (mirrors `rowKey` in `librarySources.ts`).
+pub fn row_key(row: &LibraryRow) -> String {
+    if !row.key.is_empty() {
+        return row.key.clone();
+    }
+    match row.sub_type.as_deref().filter(|s| !s.is_empty()) {
+        Some(sub) => format!("{}:{sub}:{}", row.item_type.token(), row.id),
+        None => format!("{}:{}", row.item_type.token(), row.id),
+    }
+}
+
+/// Look up a registered [`LibrarySource`] by its `source_id`.
+pub fn source_by_id(source_id: &str) -> Option<&'static dyn LibrarySource> {
+    all_sources()
+        .iter()
+        .copied()
+        .find(|src| src.source_id() == source_id)
+}
+
+/// True if `raw` is a forbidden type/sub-type name (`secret` / `secrets`, case-insensitive).
+pub fn is_forbidden_type_name(raw: &str) -> bool {
+    let key = raw.trim().to_ascii_lowercase();
+    FORBIDDEN_TYPES.iter().any(|&f| f == key)
+}
+
 /// Resolve a `type:` token or alias (case-insensitive) to a [`LibraryItemType`].
-pub fn resolve_type_alias(_token: &str) -> Option<LibraryItemType> {
-    todo!("lane library-core: resolve type token & aliases across all_sources()")
+///
+/// Matches canonical token, plural label, singular label, and every alias registered across
+/// `all_sources()` in registration order. Explicitly rejects `"secret"` and `"secrets"`.
+pub fn resolve_type_alias(token: &str) -> Option<LibraryItemType> {
+    let key = token.trim().to_ascii_lowercase();
+    if key.is_empty() || FORBIDDEN_TYPES.iter().any(|&f| f == key) {
+        return None;
+    }
+
+    for &src in all_sources() {
+        let item_type = src.item_type();
+        if item_type.token() == key
+            || item_type.plural().eq_ignore_ascii_case(&key)
+            || item_type.singular().eq_ignore_ascii_case(&key)
+        {
+            return Some(item_type);
+        }
+        for &alias in src.aliases() {
+            let a = alias.trim();
+            if a.is_empty() || is_forbidden_type_name(a) {
+                continue;
+            }
+            if a.eq_ignore_ascii_case(&key) {
+                return Some(item_type);
+            }
+        }
+    }
+
+    for &item_type in LibraryItemType::ALL {
+        if item_type.token() == key
+            || item_type.plural().eq_ignore_ascii_case(&key)
+            || item_type.singular().eq_ignore_ascii_case(&key)
+        {
+            return Some(item_type);
+        }
+    }
+
+    None
+}
+
+/// Collect merged, deduplicated sub-types declared by all sources contributing to `item_type`
+/// in registration order (excluding any forbidden type names).
+pub fn sub_types_for_type(item_type: LibraryItemType) -> Vec<LibrarySubType> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for &src in all_sources() {
+        if src.item_type() != item_type {
+            continue;
+        }
+        for &st in src.sub_types() {
+            let val = st.value.trim().to_ascii_lowercase();
+            if val.is_empty() || is_forbidden_type_name(&val) || !seen.insert(val) {
+                continue;
+            }
+            out.push(st);
+        }
+    }
+    out
+}
+
+/// Collect merged, deduplicated sub-types for a slice of [`LibraryItemType`]s in order.
+pub fn sub_types_for_types(types: &[LibraryItemType]) -> Vec<LibrarySubType> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for &ty in types {
+        for st in sub_types_for_type(ty) {
+            let val = st.value.trim().to_ascii_lowercase();
+            if seen.insert(val) {
+                out.push(st);
+            }
+        }
+    }
+    out
+}
+
+/// Collect all deduplicated sub-types across every registered source in registration order.
+pub fn all_sub_types() -> Vec<LibrarySubType> {
+    sub_types_for_types(LibraryItemType::ALL)
+}
+
+/// Normalize a raw `sub:` token value (matching either `value` or `label`, case-insensitive)
+/// against registered source `sub_types`. Returns `None` if unknown or forbidden.
+pub fn resolve_sub_type(raw: &str) -> Option<String> {
+    let key = raw.trim().to_ascii_lowercase();
+    if key.is_empty() || FORBIDDEN_TYPES.iter().any(|&f| f == key) {
+        return None;
+    }
+    let all = all_sub_types();
+    if let Some(st) = all.iter().find(|st| st.value.eq_ignore_ascii_case(&key)) {
+        return Some(st.value.to_ascii_lowercase());
+    }
+    all.iter()
+        .find(|st| st.label.eq_ignore_ascii_case(&key))
+        .map(|st| st.value.to_ascii_lowercase())
+}
+
+/// True when `row` belongs to a global source (e.g. `skills` or live/node `terminals`) so active
+/// Space-lens project filtering keeps it unless an explicit `project:` filter token is applied.
+pub fn is_row_global(row: &LibraryRow) -> bool {
+    let sub_lower = row.sub_type.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let mut matched_any = false;
+    let mut all_matching_global = true;
+
+    for &src in all_sources() {
+        if src.item_type() != row.item_type {
+            continue;
+        }
+        let subs = src.sub_types();
+        if let Some(ref sub) = sub_lower
+            && !subs.is_empty()
+        {
+            if subs.iter().any(|st| st.value.eq_ignore_ascii_case(sub)) {
+                return src.is_global();
+            }
+            continue;
+        }
+        matched_any = true;
+        if !src.is_global() {
+            all_matching_global = false;
+        }
+    }
+
+    matched_any && all_matching_global
+}
+
+/// Dispatch a [`RowAction`] on `row` to its owning [`LibrarySource`].
+pub fn execute_row_action(s: &mut State, row: &LibraryRow, action: RowAction, tx: &mut Tx) {
+    let sub_lower = row.sub_type.as_deref().map(|v| v.trim().to_ascii_lowercase());
+    // Prefer a source matching both `item_type` and `sub_type` (e.g. live terminal vs history).
+    if let Some(ref sub) = sub_lower
+        && let Some(&src) = all_sources().iter().find(|src| {
+            src.item_type() == row.item_type
+                && src
+                    .sub_types()
+                    .iter()
+                    .any(|st| st.value.eq_ignore_ascii_case(sub))
+        })
+    {
+        src.execute_action(s, row, action, tx);
+        return;
+    }
+
+    if let Some(&src) = all_sources()
+        .iter()
+        .find(|src| src.item_type() == row.item_type)
+    {
+        src.execute_action(s, row, action, tx);
+    }
 }

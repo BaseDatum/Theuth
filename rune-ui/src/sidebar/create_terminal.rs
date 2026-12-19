@@ -1,14 +1,16 @@
-//! Node-picker sub-view inside `LibraryPopover` for spawning a shell terminal on local or peer nodes.
+//! Inline terminal launcher sub-view inside `LibraryPopover` for spawning a shell terminal
+//! with working directory / project / shell / local or cloud mesh node selection.
 //!
-//! Ports `components/sidebar/CreateTerminal.tsx`.
-//! Owned by the `sidebar-library` lane.
+//! Ports `components/sidebar/CreateTerminal.tsx` + Surface 4 Library parity (`CONTRACT.md` §L.8).
+//! Owned by the `sidebar-library-parity` lane.
 
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{
-    Color, Cursor, Cx, El, Key, KeyEvent, LoopSpec, Mods, ScrollSpec, Tx, col, el, row, text,
+    Color, Cursor, Cx, El, Key, KeyEvent, LoopSpec, Mods, ScrollSpec, TextEdit, Tx, col, el, row,
+    text, text_input,
 };
 
 use crate::app::State;
@@ -16,13 +18,17 @@ use crate::composer_meta::money::{ago, now_ms};
 use crate::icons;
 use crate::new_chat::pickers::age;
 use crate::sidebar::library_popover::{
-    LibraryItemKind, LibrarySubView, OpenMode, UserTerminalItem, open_unported_notice,
+    DropPlacement, LibraryItemKind, LibrarySubView, OpenMode, UserTerminalItem,
+    attach_deferred_create_drag, attach_payload_drag, default_project_for_new, open_library_target,
+    terminal_target,
 };
 use crate::theme::{self, radius, tok, weight};
 use crate::wire::methods;
 use crate::wire::types::{MeshStatus, PeerPath};
 
 static SHELL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const DEFAULT_SHELL_CHOICES: &[&str] = &["zsh", "bash", "fish"];
 
 /// A selectable engine node in the terminal launcher (`CreateTerminal.tsx`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +44,46 @@ pub struct TerminalNode {
     pub path: PeerPath,
     pub last_seen_ms: u64,
     pub status: String,
+}
+
+/// Switch `LibraryPopover` into the `CreateTerminal` launcher, seeding active project and fetching
+/// available shells once if not yet loaded.
+pub(crate) fn open_terminal_launcher(s: &mut State) {
+    s.sidebar.library.subview = LibrarySubView::CreateTerminal;
+    s.sidebar.library.error = None;
+    s.sidebar.library.set_open_row_menu(None);
+    if s.sidebar.library.terminal_project().is_none() {
+        let default_proj = default_project_for_new(s);
+        if let Some(ref proj_name) = default_proj
+            && s.sidebar.library.terminal_cwd().text.trim().is_empty()
+            && let Some(dir) = project_cwd(s, proj_name)
+        {
+            s.sidebar.library.terminal_cwd_mut().replace_text(&dir);
+        }
+        s.sidebar.library.set_terminal_project(default_proj);
+    }
+    if !s.sidebar.library.shells_loaded() {
+        s.rpc.call::<methods::ShellsList>((None,), |s, res, _tx| {
+            if let Ok(shells) = res {
+                s.sidebar.library.set_available_shells(shells);
+            }
+        });
+    }
+}
+
+fn project_cwd(s: &State, project_name: &str) -> Option<String> {
+    s.pickers
+        .projects
+        .iter()
+        .find(|p| p.name == project_name)
+        .and_then(|p| {
+            p.metadata
+                .get("cwd")
+                .or_else(|| p.metadata.get("root"))
+                .or_else(|| p.metadata.get("path"))
+                .cloned()
+        })
+        .filter(|d| !d.trim().is_empty())
 }
 
 /// Build the ordered list of terminal target nodes (`CreateTerminal.tsx` `useNodes`):
@@ -158,8 +204,29 @@ pub fn format_terminal_error(raw: &str) -> String {
     }
 }
 
+/// Map JSON-RPC error code + message into user-facing copy, matching `CreateTerminal.tsx`'s
+/// `-32015` / `-32601` older-peer check.
+pub fn format_terminal_error_with_code(code: i64, raw: &str, machine: &str) -> String {
+    let lower = raw.to_lowercase();
+    if code == -32015
+        || code == -32601
+        || lower.contains("method not found")
+        || lower.contains("unknown method")
+    {
+        let label = if machine.trim().is_empty() {
+            "This machine"
+        } else {
+            machine.trim()
+        };
+        return format!(
+            "{label} is running an older engine that does not support opening a terminal."
+        );
+    }
+    format_terminal_error(raw)
+}
+
 /// Spawn a new shell on the chosen engine (`None` = local) via `methods::EngineShell`, record it
-/// in `s.sidebar.library.user_terminals`, close the popover, and surface a stub notice.
+/// in `s.sidebar.library.user_terminals`, and open `TileKind::Terminals`.
 pub fn create_user_terminal(
     s: &mut State,
     node_id: Option<String>,
@@ -167,6 +234,21 @@ pub fn create_user_terminal(
     node_name: String,
     is_local: bool,
     mode: OpenMode,
+    tx: &mut Tx,
+) {
+    create_user_terminal_with_placement(s, node_id, node_key, node_name, is_local, mode, None, tx);
+}
+
+/// Spawn a new shell with explicit [`OpenMode`] or drag [`DropPlacement`].
+#[allow(clippy::too_many_arguments)]
+pub fn create_user_terminal_with_placement(
+    s: &mut State,
+    node_id: Option<String>,
+    node_key: String,
+    node_name: String,
+    is_local: bool,
+    mode: OpenMode,
+    placement: Option<DropPlacement>,
     _tx: &mut Tx,
 ) {
     if s.sidebar.library.creating {
@@ -179,6 +261,17 @@ pub fn create_user_terminal(
         node_id.filter(|id| !id.is_empty())
     };
     let display_name = terminal_name(&node_name, is_local, &s.sidebar.library.user_terminals);
+    let cwd = {
+        let raw = s.sidebar.library.terminal_cwd().text.trim();
+        if raw.is_empty() {
+            None
+        } else {
+            Some(raw.to_owned())
+        }
+    };
+    let project = s.sidebar.library.terminal_project().map(str::to_owned);
+    let shell_program = s.sidebar.library.terminal_shell().map(str::to_owned);
+    let machine_label = node_name.clone();
 
     s.sidebar.library.creating = true;
     s.sidebar.library.error = None;
@@ -189,7 +282,7 @@ pub fn create_user_terminal(
 
     s.rpc.call::<methods::EngineShell>(
         (engine_param, Some(shell_id), None, None),
-        move |s, res, _tx| {
+        move |s, res, tx| {
             s.sidebar.library.creating = false;
             s.sidebar.library.set_pending_new(None);
             s.sidebar.library.set_pending_terminal_node(None);
@@ -203,29 +296,97 @@ pub fn create_user_terminal(
                         created_ms: now_ms(),
                     };
                     s.sidebar.library.user_terminals.push(item);
-                    s.sidebar.library.close_reset();
-                    let target_id = if shell.engine.is_empty() {
-                        shell.shell.clone()
-                    } else {
-                        format!("{}/{}", shell.engine, shell.shell)
-                    };
-                    open_unported_notice(s, "terminal", &target_id, Some(&display_name), mode);
+                    let target = terminal_target(
+                        &shell.engine,
+                        &shell.shell,
+                        &display_name,
+                        cwd.as_deref(),
+                        project.as_deref(),
+                        shell_program.as_deref(),
+                    );
+                    open_library_target(s, target, mode, placement.clone(), tx);
                 }
                 Err(err) => {
-                    s.sidebar.library.error = Some(format_terminal_error(&err.message));
+                    s.sidebar.library.error = Some(format_terminal_error_with_code(
+                        err.code,
+                        &err.message,
+                        &machine_label,
+                    ));
                 }
             }
         },
     );
 }
 
-/// Render the `CreateTerminal` node list sub-view inside `LibraryPopover`.
+/// Compact pill selector chip used for Project and Shell options inside `CreateTerminal`.
+fn selector_pill(
+    cx: &Cx<State>,
+    key: String,
+    label: String,
+    selected: bool,
+    disabled: bool,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let t = tok(cx);
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .px(7.0)
+        .py(3.0)
+        .radius(radius::FULL)
+        .cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .disabled(disabled)
+        .focusable(!disabled)
+        .press_on_return()
+        .fill(if selected {
+            t.sidebar_accent
+        } else {
+            t.muted.alpha(0.5)
+        })
+        .border(
+            1.0,
+            if selected {
+                t.sidebar_ring.alpha(0.5)
+            } else {
+                t.border_subtle
+            },
+        )
+        .hover_fill(t.sidebar_accent.alpha(0.8))
+        .child(
+            text(label)
+                .font(theme::text_px(
+                    11.0,
+                    14.0,
+                    if selected {
+                        weight::MEDIUM
+                    } else {
+                        weight::NORMAL
+                    },
+                ))
+                .color(if selected {
+                    t.sidebar_accent_foreground
+                } else {
+                    t.fg_secondary
+                })
+                .truncate(),
+        )
+        .on_press(on_press)
+}
+
+/// Render the `CreateTerminal` inline launcher sub-view inside `LibraryPopover`:
+/// working directory, project selector, shell selector, and local/cloud node picker.
 pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let now = now_ms();
     let nodes = terminal_nodes(s.pickers.mesh.as_ref(), now);
     let creating = s.sidebar.library.creating;
     let pending_node = s.sidebar.library.pending_terminal_node();
+    let can_popout = crate::panes::lib_popout::can_popout() || s.new_chat.can_popout;
+    let dragging = s.panes.sidebar_drag.is_some();
 
     let back_header = row()
         .key("sidebar/lib/term/header")
@@ -260,19 +421,183 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                 }),
         );
 
+    // Inline working directory input.
+    let cwd_row = col()
+        .key("sidebar/lib/term/cwd-section")
+        .w_full()
+        .gap(3.0)
+        .px(6.0)
+        .pt(4.0)
+        .child(
+            text("Working directory")
+                .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                .color(t.fg_tertiary),
+        )
+        .child(
+            row()
+                .key("sidebar/lib/term/cwd-box")
+                .w_full()
+                .h(28.0)
+                .items_center()
+                .gap(6.0)
+                .px(7.0)
+                .radius(radius::SM)
+                .fill(t.muted.alpha(0.45))
+                .border(1.0, t.border_subtle)
+                .child(icons::folder(12.0, t.fg_tertiary))
+                .child(
+                    text_input(
+                        s.sidebar.library.terminal_cwd(),
+                        theme::text_px(12.0, 16.0, weight::NORMAL),
+                    )
+                    .key("sidebar/lib/term/cwd-input")
+                    .single_line()
+                    .label("Working directory")
+                    .placeholder("Default (~ or project root)", t.fg_tertiary)
+                    .color(t.fg_primary)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_edit(|s: &mut State| -> &mut TextEdit {
+                        s.sidebar.library.terminal_cwd_mut()
+                    }),
+                ),
+        );
+
+    // Project selector pills (active non-archived projects).
+    let active_projects: Vec<String> = s
+        .pickers
+        .projects
+        .iter()
+        .filter(|p| p.status != "archived")
+        .map(|p| p.name.clone())
+        .collect();
+    let selected_project = s.sidebar.library.terminal_project();
+
+    let project_section = if !active_projects.is_empty() {
+        let mut pills = row()
+            .key("sidebar/lib/term/project-pills")
+            .w_full()
+            .flex_wrap()
+            .gap(4.0)
+            .child(selector_pill(
+                cx,
+                "sidebar/lib/term/proj/none".to_owned(),
+                "None".to_owned(),
+                selected_project.is_none(),
+                creating,
+                |s: &mut State, _tx: &mut Tx| {
+                    s.sidebar.library.set_terminal_project(None);
+                },
+            ));
+        for (idx, proj) in active_projects.iter().take(6).enumerate() {
+            let is_sel = selected_project == Some(proj.as_str());
+            let proj_clone = proj.clone();
+            pills = pills.child(selector_pill(
+                cx,
+                format!("sidebar/lib/term/proj/{idx}/{proj}"),
+                proj.clone(),
+                is_sel,
+                creating,
+                move |s: &mut State, _tx: &mut Tx| {
+                    s.sidebar.library.set_terminal_project(Some(proj_clone.clone()));
+                    if let Some(dir) = project_cwd(s, &proj_clone) {
+                        s.sidebar.library.terminal_cwd_mut().replace_text(&dir);
+                    }
+                },
+            ));
+        }
+        Some(
+            col()
+                .key("sidebar/lib/term/project-section")
+                .w_full()
+                .gap(4.0)
+                .px(6.0)
+                .pt(4.0)
+                .child(
+                    text("Project")
+                        .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                        .color(t.fg_tertiary),
+                )
+                .child(pills),
+        )
+    } else {
+        None
+    };
+
+    // Shell selector pills (`Default` + `zsh` / `bash` / `fish` or `ShellsList` entries).
+    let selected_shell = s.sidebar.library.terminal_shell();
+    let shell_choices: Vec<String> = {
+        let mut seen = Vec::new();
+        for sh in s.sidebar.library.available_shells() {
+            let trimmed = sh.trim();
+            if !trimmed.is_empty() && !seen.iter().any(|x| x == trimmed) {
+                seen.push(trimmed.to_owned());
+            }
+        }
+        if seen.is_empty() {
+            for &sh in DEFAULT_SHELL_CHOICES {
+                seen.push(sh.to_owned());
+            }
+        }
+        seen
+    };
+    let mut shell_pills = row()
+        .key("sidebar/lib/term/shell-pills")
+        .w_full()
+        .flex_wrap()
+        .gap(4.0)
+        .child(selector_pill(
+            cx,
+            "sidebar/lib/term/shell/default".to_owned(),
+            "Default".to_owned(),
+            selected_shell.is_none(),
+            creating,
+            |s: &mut State, _tx: &mut Tx| {
+                s.sidebar.library.set_terminal_shell(None);
+            },
+        ));
+    for (idx, sh) in shell_choices.iter().take(5).enumerate() {
+        let is_sel = selected_shell == Some(sh.as_str());
+        let sh_clone = sh.clone();
+        shell_pills = shell_pills.child(selector_pill(
+            cx,
+            format!("sidebar/lib/term/shell/{idx}/{sh}"),
+            sh.clone(),
+            is_sel,
+            creating,
+            move |s: &mut State, _tx: &mut Tx| {
+                s.sidebar.library.set_terminal_shell(Some(sh_clone.clone()));
+            },
+        ));
+    }
+
+    let shell_section = col()
+        .key("sidebar/lib/term/shell-section")
+        .w_full()
+        .gap(4.0)
+        .px(6.0)
+        .pt(4.0)
+        .child(
+            text("Shell")
+                .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                .color(t.fg_tertiary),
+        )
+        .child(shell_pills);
+
     let section_label = text("Choose a machine")
         .key("sidebar/lib/term/section-label")
         .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
         .color(t.fg_tertiary)
         .px(8.0)
         .pt(6.0)
-        .pb(3.0);
+        .pb(2.0);
 
     let mut list_col = col()
         .key("sidebar/lib/term/list")
         .role("list")
         .w_full()
-        .max_h(320.0)
+        .max_h(220.0)
+        .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -313,6 +638,7 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                 .py(1.0)
                 .radius(radius::FULL)
                 .fill(t.accent)
+                .group_opacity(1.0, 0.0)
                 .child(
                     text("via relay")
                         .font(theme::text_px(10.5, 14.0, weight::MEDIUM))
@@ -323,6 +649,7 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                 .key(format!("sidebar/lib/term/node/{idx}/status"))
                 .font(theme::text_px(11.0, 14.0, weight::NORMAL).features("'tnum' 1"))
                 .color(t.fg_tertiary)
+                .group_opacity(1.0, 0.0)
         } else {
             el().key(format!("sidebar/lib/term/node/{idx}/status-empty"))
         };
@@ -336,6 +663,11 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
         let key_cmd = node.key_id.clone();
         let name_cmd = node.name.clone();
         let local_cmd = node.is_local;
+
+        let id_ctrl = node.id.clone();
+        let key_ctrl = node.key_id.clone();
+        let name_ctrl = node.name.clone();
+        let local_ctrl = node.is_local;
 
         let id_alt = node.id.clone();
         let key_alt = node.key_id.clone();
@@ -352,37 +684,32 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
         let name_mid = node.name.clone();
         let local_mid = node.is_local;
 
-        let mut node_row = row()
-            .key(format!("sidebar/lib/term/node/{idx}/{}", node.key_id))
+        let id_drag = node.id.clone();
+        let key_drag = node.key_id.clone();
+        let name_drag = node.name.clone();
+        let local_drag = node.is_local;
+
+        let mut main_btn = row()
+            .key(format!("sidebar/lib/term/node/{idx}/main"))
             .role("button")
             .label(format!("New terminal on {}", node.name))
-            .w_full()
-            .min_h(34.0)
+            .grow(1.0)
+            .min_w(0.0)
             .items_center()
             .gap(8.0)
-            .px(8.0)
-            .py(6.0)
-            .radius(radius::SM)
             .cursor(if is_disabled {
                 Cursor::Default
             } else {
                 Cursor::Pointer
             })
             .disabled(is_disabled)
-            .dim(if !node.reachable {
-                0.55
-            } else if creating && !is_pending {
-                0.6
-            } else {
-                1.0
-            })
             .focusable(!is_disabled)
             .press_on_return()
             .child(dot_el)
             .child(
                 text(node.name.clone())
                     .key(format!("sidebar/lib/term/node/{idx}/name"))
-                    .font(theme::text_px(13.0, 18.0, weight::NORMAL))
+                    .font(theme::text_px(12.5, 18.0, weight::NORMAL))
                     .color(if node.reachable {
                         t.fg_primary
                     } else {
@@ -392,12 +719,10 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .help_when_truncated(node.name.clone()),
-            )
-            .child(status_el);
+            );
 
         if !is_disabled {
-            node_row = node_row
-                .hover_fill(t.sidebar_accent.alpha(0.6))
+            main_btn = main_btn
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     create_user_terminal(
                         s,
@@ -416,7 +741,18 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                         key_cmd.clone(),
                         name_cmd.clone(),
                         local_cmd,
-                        OpenMode::Replace,
+                        OpenMode::Pane,
+                        tx,
+                    );
+                })
+                .on_press_with(Mods::CTRL, move |s: &mut State, tx: &mut Tx| {
+                    create_user_terminal(
+                        s,
+                        Some(id_ctrl.clone()),
+                        key_ctrl.clone(),
+                        name_ctrl.clone(),
+                        local_ctrl,
+                        OpenMode::Pane,
                         tx,
                     );
                 })
@@ -449,10 +785,118 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                         key_mid.clone(),
                         name_mid.clone(),
                         local_mid,
-                        OpenMode::Tab,
+                        OpenMode::Pane,
                         tx,
                     );
                 });
+            let drag_label = format!("New terminal ({})", node.name);
+            main_btn = attach_deferred_create_drag(main_btn, drag_label, move |s, placement, tx| {
+                create_user_terminal_with_placement(
+                    s,
+                    Some(id_drag.clone()),
+                    key_drag.clone(),
+                    name_drag.clone(),
+                    local_drag,
+                    OpenMode::Tab,
+                    Some(placement),
+                    tx,
+                );
+            });
+        }
+
+        let mut node_row = row()
+            .key(format!("sidebar/lib/term/node/{idx}/{}", node.key_id))
+            .hover_group()
+            .w_full()
+            .min_h(32.0)
+            .items_center()
+            .gap(4.0)
+            .px(8.0)
+            .py(5.0)
+            .radius(radius::SM)
+            .dim(if !node.reachable {
+                0.55
+            } else if creating && !is_pending {
+                0.6
+            } else {
+                1.0
+            })
+            .child(main_btn)
+            .child(status_el);
+
+        if !is_disabled {
+            let id_split = node.id.clone();
+            let key_split = node.key_id.clone();
+            let name_split = node.name.clone();
+            let local_split = node.is_local;
+
+            let id_win = node.id.clone();
+            let key_win = node.key_id.clone();
+            let name_win = node.name.clone();
+            let local_win = node.is_local;
+
+            let mut hover_btns = row()
+                .key(format!("sidebar/lib/term/node/{idx}/hover-btns"))
+                .items_center()
+                .gap(2.0)
+                .group_opacity(0.0, 1.0)
+                .child(
+                    el().key(format!("sidebar/lib/term/node/{idx}/split"))
+                        .role("button")
+                        .label(format!("Open terminal on {} in split pane", node.name))
+                        .help("Open in split pane (⌘ click)")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(5.0)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .hover_fill(t.sidebar_accent)
+                        .child(icons::columns_2(12.0, t.fg_secondary))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            create_user_terminal(
+                                s,
+                                Some(id_split.clone()),
+                                key_split.clone(),
+                                name_split.clone(),
+                                local_split,
+                                OpenMode::Pane,
+                                tx,
+                            );
+                        }),
+                );
+
+            if can_popout {
+                hover_btns = hover_btns.child(
+                    el().key(format!("sidebar/lib/term/node/{idx}/win"))
+                        .role("button")
+                        .label(format!("Open terminal on {} in new window", node.name))
+                        .help("Open in new window (⇧ click)")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(5.0)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .hover_fill(t.sidebar_accent)
+                        .child(icons::app_window(12.0, t.fg_secondary))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            create_user_terminal(
+                                s,
+                                Some(id_win.clone()),
+                                key_win.clone(),
+                                name_win.clone(),
+                                local_win,
+                                OpenMode::Window,
+                                tx,
+                            );
+                        }),
+                );
+            }
+
+            node_row = node_row
+                .hover_fill(t.sidebar_accent.alpha(0.6))
+                .child(hover_btns);
         }
 
         list_col = list_col.child(node_row);
@@ -462,8 +906,9 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
         .key("sidebar/lib/term/root")
         .w_full()
         .gap(2.0)
+        .dim(if dragging { 0.0 } else { 1.0 })
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| -> bool {
-            if ev.key == Key::Left && ev.mods.is_empty() {
+            if (ev.key == Key::Left && ev.mods.is_empty()) || ev.key == Key::Escape {
                 s.sidebar.library.subview = LibrarySubView::Main;
                 s.sidebar.library.error = None;
                 return true;
@@ -475,6 +920,21 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
             el().key("sidebar/lib/term/sep")
                 .w_full()
                 .h(1.0)
+                .fill(t.border_subtle),
+        )
+        .child(cwd_row);
+
+    if let Some(proj_sec) = project_section {
+        root = root.child(proj_sec);
+    }
+
+    root = root
+        .child(shell_section)
+        .child(
+            el().key("sidebar/lib/term/sep-nodes")
+                .w_full()
+                .h(1.0)
+                .mt(4.0)
                 .fill(t.border_subtle),
         )
         .child(section_label)
@@ -508,6 +968,7 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
 pub fn create_terminal_menu(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let now = now_ms();
+    let can_popout = crate::panes::lib_popout::can_popout() || s.new_chat.can_popout;
     let mut root = col()
         .key("sidebar/lib/term/menu")
         .w_full()
@@ -530,51 +991,123 @@ pub fn create_terminal_menu(s: &State, cx: &mut Cx<State>) -> El {
             );
 
         for (idx, item) in s.sidebar.library.user_terminals.iter().rev().enumerate() {
-            let target_id = if item.engine.is_empty() {
-                item.shell.clone()
-            } else {
-                format!("{}/{}", item.engine, item.shell)
-            };
-            let title = item.name.clone();
+            let target = terminal_target(&item.engine, &item.shell, &item.name, None, None, None);
             let rel = ago(item.created_ms, now);
-            recent = recent.child(
+
+            let t_tab = target.clone();
+            let t_cmd = target.clone();
+            let t_ctrl = target.clone();
+            let t_alt = target.clone();
+            let t_shift = target.clone();
+            let t_mid = target.clone();
+            let t_split = target.clone();
+            let t_win = target.clone();
+
+            let main_btn = attach_payload_drag(
                 row()
-                    .key(format!("sidebar/lib/term/recent/{idx}/{}", item.shell))
+                    .key(format!("sidebar/lib/term/recent/{idx}/main"))
                     .role("button")
-                    .w_full()
+                    .label(item.name.clone())
+                    .grow(1.0)
+                    .min_w(0.0)
                     .items_center()
                     .gap(8.0)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(radius::SM)
                     .cursor(Cursor::Pointer)
                     .focusable(true)
                     .press_on_return()
-                    .hover_fill(t.sidebar_accent.alpha(0.6))
                     .child(icons::terminal(14.0, t.fg_tertiary))
                     .child(
                         text(item.name.clone())
-                            .font(theme::text_px(13.0, 18.0, weight::NORMAL))
+                            .font(theme::text_px(12.5, 18.0, weight::NORMAL))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
                             .min_w(0.0),
                     )
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_tab.clone(), OpenMode::Tab, None, tx);
+                    })
+                    .on_press_with(Mods::CMD, move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_cmd.clone(), OpenMode::Pane, None, tx);
+                    })
+                    .on_press_with(Mods::CTRL, move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_ctrl.clone(), OpenMode::Pane, None, tx);
+                    })
+                    .on_press_with(Mods::ALT, move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_alt.clone(), OpenMode::Pane, None, tx);
+                    })
+                    .on_press_with(Mods::SHIFT, move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_shift.clone(), OpenMode::Window, None, tx);
+                    })
+                    .on_middle_press(move |s: &mut State, tx: &mut Tx| {
+                        open_library_target(s, t_mid.clone(), OpenMode::Pane, None, tx);
+                    }),
+                target.payload.clone(),
+                item.name.clone(),
+            );
+
+            let mut hover_btns = row()
+                .key(format!("sidebar/lib/term/recent/{idx}/hover-btns"))
+                .items_center()
+                .gap(2.0)
+                .group_opacity(0.0, 1.0)
+                .child(
+                    el().key(format!("sidebar/lib/term/recent/{idx}/split"))
+                        .role("button")
+                        .label("Open in split pane")
+                        .help("Open in split pane")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(5.0)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .hover_fill(t.sidebar_accent)
+                        .child(icons::columns_2(12.0, t.fg_secondary))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            open_library_target(s, t_split.clone(), OpenMode::Pane, None, tx);
+                        }),
+                );
+
+            if can_popout {
+                hover_btns = hover_btns.child(
+                    el().key(format!("sidebar/lib/term/recent/{idx}/win"))
+                        .role("button")
+                        .label("Open in new window")
+                        .help("Open in new window")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(5.0)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .hover_fill(t.sidebar_accent)
+                        .child(icons::app_window(12.0, t.fg_secondary))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            open_library_target(s, t_win.clone(), OpenMode::Window, None, tx);
+                        }),
+                );
+            }
+
+            recent = recent.child(
+                row()
+                    .key(format!("sidebar/lib/term/recent/{idx}/{}", item.shell))
+                    .hover_group()
+                    .w_full()
+                    .items_center()
+                    .gap(4.0)
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(radius::SM)
+                    .hover_fill(t.sidebar_accent.alpha(0.6))
+                    .child(main_btn)
                     .child(
                         text(rel)
                             .font(theme::text_px(11.0, 14.0, weight::NORMAL).features("'tnum' 1"))
-                            .color(t.fg_tertiary),
+                            .color(t.fg_tertiary)
+                            .group_opacity(1.0, 0.0),
                     )
-                    .on_press(move |s: &mut State, _tx: &mut Tx| {
-                        s.sidebar.library.close_reset();
-                        open_unported_notice(
-                            s,
-                            "terminal",
-                            &target_id,
-                            Some(&title),
-                            OpenMode::Tab,
-                        );
-                    }),
+                    .child(hover_btns),
             );
         }
 

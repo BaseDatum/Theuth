@@ -1,11 +1,393 @@
-//! Note attachment image upload & byte cache (`DocAttach` / `DocReadAttachment`).
+//! Attachment resolution, off-thread image rasterization (`Pixels` cache), upload via
+//! `PutAttachment`, and URL/HTML paste helpers for document image & file blocks.
 //!
-//! Owned by lane `viewer-editor-core`.
+//! Ports `crates/desktop/ui/src/components/editor/noteImages.ts`.
 
-#![allow(dead_code, unused_imports, unused_variables)]
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use base64::Engine as _;
+use rune::{ImageLimits, Pixels, SvgRasterOptions, Tx};
 
 use crate::app::State;
+use crate::wire::methods;
 
-pub fn ensure_image(_s: &mut State, _doc_id: &str, _attachment_id: &str) {
-    todo!("lane viewer-editor-core: noteImages")
+/// Fetch & decode status of an image/file attachment.
+#[derive(Clone)]
+pub enum ImageLoadState {
+    Loading,
+    Ready {
+        pixels: Pixels,
+        natural_w: u32,
+        natural_h: u32,
+        byte_len: usize,
+    },
+    Error(String),
+}
+
+thread_local! {
+    static IMAGE_CACHE: RefCell<HashMap<String, ImageLoadState>> = RefCell::new(HashMap::new());
+    static FILE_BYTES_CACHE: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+}
+
+fn cache_key(doc_id: &str, url: &str) -> String {
+    if is_attachment_path(url) {
+        format!("{doc_id}::{url}")
+    } else {
+        url.to_owned()
+    }
+}
+
+/// Sanitize a file extension to `[a-z0-9]{1,12}`, returning `fallback` if invalid
+/// (`sanitizeExt` in `noteImages.ts`).
+pub fn sanitize_ext(ext: &str, fallback: &str) -> String {
+    let cleaned: String = ext
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(12)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Infer file extension from MIME type and/or filename (`fileExtFor`).
+pub fn file_ext_for(mime: &str, filename: &str) -> String {
+    if let Some((_, ext)) = filename.rsplit_once('.') {
+        let s = sanitize_ext(ext, "");
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png".to_owned(),
+        "image/jpeg" | "image/jpg" => "jpg".to_owned(),
+        "image/gif" => "gif".to_owned(),
+        "image/webp" => "webp".to_owned(),
+        "image/svg+xml" => "svg".to_owned(),
+        "image/avif" => "avif".to_owned(),
+        "application/pdf" => "pdf".to_owned(),
+        "text/plain" => "txt".to_owned(),
+        "text/markdown" => "md".to_owned(),
+        "application/json" => "json".to_owned(),
+        "text/csv" => "csv".to_owned(),
+        "application/zip" => "zip".to_owned(),
+        _ => "bin".to_owned(),
+    }
+}
+
+/// Infer image extension from MIME type and/or filename (`imageExtFor`).
+pub fn image_ext_for(mime: &str, filename: &str) -> String {
+    let ext = file_ext_for(mime, filename);
+    if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico"
+    ) {
+        ext
+    } else {
+        "png".to_owned()
+    }
+}
+
+/// Whether a URL points to a workspace/document attachment (`attachments/<id>`).
+pub fn is_attachment_path(url: &str) -> bool {
+    let t = url.trim();
+    t.starts_with("attachments/")
+        || t.starts_with("./attachments/")
+        || (!t.contains("://") && !t.starts_with("data:") && !t.is_empty())
+}
+
+/// Whether a filename has a recognized image extension (`isImageFilename`).
+pub fn is_image_filename(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico" | "tif" | "tiff"
+    )
+}
+
+/// Parse a pasted string as a single bare `http://` or `https://` URL (`parseSingleBareUrl`).
+pub fn parse_single_bare_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let rest = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))?;
+        if rest.contains('.') || rest.starts_with("localhost") {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+/// Check whether clipboard HTML carries semantic formatting beyond plain text (`hasMeaningfulHtml`).
+pub fn has_meaningful_html(html: &str) -> bool {
+    let lc = html.to_ascii_lowercase();
+    for tag in [
+        "<a ", "<strong", "<b", "<em", "<i", "<u", "<code", "<pre", "<ul", "<ol", "<li", "<h1",
+        "<h2", "<h3", "<blockquote", "<table", "<img",
+    ] {
+        if lc.contains(tag) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read current load status for `(doc_id, url)`.
+pub fn get_image_state(doc_id: &str, url: &str) -> Option<ImageLoadState> {
+    let key = cache_key(doc_id, url);
+    IMAGE_CACHE.with(|c| c.borrow().get(&key).cloned())
+}
+
+/// Clear a failed entry so the user can retry loading an image.
+pub fn retry_image(s: &mut State, doc_id: &str, url: &str) {
+    let key = cache_key(doc_id, url);
+    IMAGE_CACHE.with(|c| {
+        c.borrow_mut().remove(&key);
+    });
+    ensure_image(s, doc_id, url);
+}
+
+/// Frozen seam (`CONTRACT.md`): fetch and rasterize an image attachment (or `data:` URL) for
+/// `doc_id` if not already cached or in flight.
+///
+/// Uses `methods::DocGetAttachment` (falling back to `methods::GetAttachment`) and decodes
+/// off-thread via `crate::bg::spawn_then` into `rune::Pixels`.
+pub fn ensure_image(s: &mut State, doc_id: &str, attachment_id: &str) {
+    let trimmed = attachment_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = cache_key(doc_id, trimmed);
+    let already = IMAGE_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.contains_key(&key) {
+            true
+        } else {
+            map.insert(key.clone(), ImageLoadState::Loading);
+            false
+        }
+    });
+    if already {
+        return;
+    }
+
+    // Handle inline data: URLs directly without an RPC round-trip.
+    if let Some(after_data) = trimmed.strip_prefix("data:") {
+        if let Some((meta, payload)) = after_data.split_once(',') {
+            let is_b64 = meta.contains(";base64");
+            let is_svg = meta.contains("image/svg");
+            let bytes = if is_b64 {
+                base64::engine::general_purpose::STANDARD
+                    .decode(payload.trim())
+                    .ok()
+            } else {
+                Some(payload.as_bytes().to_vec())
+            };
+            if let Some(raw) = bytes {
+                dispatch_rasterize(s, key, raw, is_svg);
+                return;
+            }
+        }
+        IMAGE_CACHE.with(|c| {
+            c.borrow_mut()
+                .insert(key, ImageLoadState::Error("Invalid data URL".to_owned()));
+        });
+        return;
+    }
+
+    // External http(s) URLs: fetch bytes on background thread if not an attachment path.
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        // Remote URLs cannot be fetched synchronously without an HTTP client here; mark clearly
+        // or allow opening externally.
+        IMAGE_CACHE.with(|c| {
+            c.borrow_mut().insert(
+                key,
+                ImageLoadState::Error("External image preview unavailable — click to open".to_owned()),
+            );
+        });
+        return;
+    }
+
+    // Engine attachment: call DocGetAttachment first, fallback to GetAttachment on error.
+    let rel_path = trimmed.trim_start_matches("./").to_owned();
+    let is_svg = rel_path.to_ascii_lowercase().ends_with(".svg");
+    let key_primary = key.clone();
+    let rel_fallback = rel_path.clone();
+
+    s.rpc.call::<methods::DocGetAttachment>(
+        (doc_id.to_owned(), rel_path),
+        move |s2, res, tx2| match res {
+            Ok(b64) => decode_b64_and_rasterize(s2, key_primary, b64, is_svg, tx2),
+            Err(_) => {
+                let key_fb = key_primary.clone();
+                s2.rpc.call::<methods::GetAttachment>(
+                    (rel_fallback.clone(), None),
+                    move |s3, res2, tx3| match res2 {
+                        Ok(b64) => decode_b64_and_rasterize(s3, key_fb, b64, is_svg, tx3),
+                        Err(err) => {
+                            IMAGE_CACHE.with(|c| {
+                                c.borrow_mut()
+                                    .insert(key_fb, ImageLoadState::Error(err.to_string()));
+                            });
+                            bump_image_rev(s3, tx3);
+                        }
+                    },
+                );
+            }
+        },
+    );
+}
+
+fn decode_b64_and_rasterize(
+    s: &mut State,
+    key: String,
+    b64: String,
+    is_svg: bool,
+    tx: &mut Tx,
+) {
+    let trimmed = b64.trim();
+    match base64::engine::general_purpose::STANDARD.decode(trimmed) {
+        Ok(bytes) => {
+            tx.live_only();
+            dispatch_rasterize(s, key, bytes, is_svg);
+        }
+        Err(e) => {
+            IMAGE_CACHE.with(|c| {
+                c.borrow_mut()
+                    .insert(key, ImageLoadState::Error(format!("Base64 decode failed: {e}")));
+            });
+            bump_image_rev(s, tx);
+        }
+    }
+}
+
+fn dispatch_rasterize(s: &mut State, key: String, bytes: Vec<u8>, is_svg: bool) {
+    let byte_len = bytes.len();
+    if crate::bg::handle().is_some() {
+        let key_apply = key.clone();
+        crate::bg::spawn_then(
+            "theuth-editor-image",
+            move || rasterize_image_bytes(&bytes, is_svg),
+            move |s2, result, tx2| {
+                apply_raster_result(&key_apply, byte_len, result);
+                bump_image_rev(s2, tx2);
+            },
+        );
+    } else {
+        let result = rasterize_image_bytes(&bytes, is_svg);
+        apply_raster_result(&key, byte_len, result);
+        let rev = s.ui.highlighted_index("editor-image-rev");
+        s.ui.set_highlighted_index("editor-image-rev", rev.wrapping_add(1));
+    }
+}
+
+fn rasterize_image_bytes(bytes: &[u8], is_svg: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    let looks_svg = is_svg
+        || bytes
+            .iter()
+            .take(256)
+            .copied()
+            .collect::<Vec<_>>()
+            .windows(4)
+            .any(|w| w.eq_ignore_ascii_case(b"<svg"));
+
+    if looks_svg {
+        rune::svg_rgba_with_options(bytes, &SvgRasterOptions::new(1600))
+            .map_err(|e| format!("SVG raster failed: {e:?}"))
+    } else {
+        rune::raster_rgba_contain(bytes, 2048, 2048, ImageLimits::new())
+            .map_err(|e| format!("Image decode failed: {e:?}"))
+    }
+}
+
+fn apply_raster_result(key: &str, byte_len: usize, result: Result<(u32, u32, Vec<u8>), String>) {
+    let state = match result {
+        Ok((w, h, rgba)) => ImageLoadState::Ready {
+            pixels: Pixels::from_rgba(w, h, rgba),
+            natural_w: w,
+            natural_h: h,
+            byte_len,
+        },
+        Err(msg) => ImageLoadState::Error(msg),
+    };
+    IMAGE_CACHE.with(|c| {
+        c.borrow_mut().insert(key.to_owned(), state);
+    });
+}
+
+fn bump_image_rev(s: &mut State, tx: &mut Tx) {
+    let rev = s.ui.highlighted_index("editor-image-rev");
+    s.ui.set_highlighted_index("editor-image-rev", rev.wrapping_add(1));
+    tx.instant();
+}
+
+/// Upload raw file/image bytes to the engine via `methods::PutAttachment` and invoke `on_done`
+/// with the returned attachment path (e.g. `"attachments/<hash>.<ext>"`).
+pub fn upload_attachment_bytes(
+    s: &mut State,
+    bytes: &[u8],
+    ext: &str,
+    on_done: impl FnOnce(&mut State, Result<String, String>, &mut Tx) + 'static,
+) {
+    let clean_ext = sanitize_ext(ext, "bin");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    s.rpc
+        .call::<methods::PutAttachment>((b64, clean_ext), move |s2, res, tx2| {
+            let mapped = res.map_err(|e| e.to_string());
+            on_done(s2, mapped, tx2);
+        });
+}
+
+/// Download a file attachment's raw bytes via `DocGetAttachment` / `GetAttachment` and invoke `on_done`.
+pub fn fetch_file_bytes(
+    s: &mut State,
+    doc_id: &str,
+    url: &str,
+    on_done: impl FnOnce(&mut State, Result<Vec<u8>, String>, &mut Tx) + 'static,
+) {
+    let key = cache_key(doc_id, url);
+    if let Some(cached) = FILE_BYTES_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        // Defer via bg if needed, or return directly through an immediate callback path.
+        let mut dummy_done = Some(on_done);
+        if let Some(cb) = dummy_done.take() {
+            if crate::bg::handle().is_some() {
+                crate::bg::spawn_then(
+                    "theuth-file-cache-hit",
+                    move || cached,
+                    move |s2, bytes, tx2| cb(s2, Ok(bytes), tx2),
+                );
+            }
+        }
+        return;
+    }
+
+    let rel_path = url.trim().trim_start_matches("./").to_owned();
+    let key_store = key.clone();
+    s.rpc.call::<methods::DocGetAttachment>(
+        (doc_id.to_owned(), rel_path),
+        move |s2, res, tx2| match res {
+            Ok(b64) => match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                Ok(bytes) => {
+                    FILE_BYTES_CACHE.with(|c| {
+                        c.borrow_mut().insert(key_store, bytes.clone());
+                    });
+                    on_done(s2, Ok(bytes), tx2);
+                }
+                Err(e) => on_done(s2, Err(format!("Base64 decode failed: {e}")), tx2),
+            },
+            Err(err) => on_done(s2, Err(err.to_string()), tx2),
+        },
+    );
 }
