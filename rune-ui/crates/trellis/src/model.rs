@@ -31,6 +31,31 @@ impl Rect {
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
     }
+
+    #[inline]
+    pub fn right(&self) -> f64 {
+        self.x + self.w
+    }
+
+    #[inline]
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
+
+    #[inline]
+    pub fn area(&self) -> f64 {
+        self.w * self.h
+    }
+
+    #[inline]
+    pub fn center(&self) -> Point {
+        Point { x: self.x + self.w * 0.5, y: self.y + self.h * 0.5 }
+    }
+
+    #[inline]
+    pub fn is_finite(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.w.is_finite() && self.h.is_finite()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,7 +95,9 @@ pub struct SplitNode {
     pub id: String,
     pub axis: Axis,
     /// Relative sizes, normalized to sum to 1.0.
+    #[serde(default)]
     pub weights: Vec<f64>,
+    #[serde(default)]
     pub children: Vec<LayoutNode>,
 }
 
@@ -78,7 +105,9 @@ pub struct SplitNode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PanelNode {
     pub id: String,
+    #[serde(default)]
     pub views: Vec<String>,
+    #[serde(default)]
     pub selected: String,
 }
 
@@ -107,6 +136,21 @@ impl LayoutNode {
             Self::Stage(st) => &st.id,
         }
     }
+
+    #[inline]
+    pub fn is_panel(&self) -> bool {
+        matches!(self, Self::Panel(_))
+    }
+
+    #[inline]
+    pub fn is_split(&self) -> bool {
+        matches!(self, Self::Split(_))
+    }
+
+    #[inline]
+    pub fn is_stage(&self) -> bool {
+        matches!(self, Self::Stage(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,12 +161,85 @@ pub enum FloatingLayer {
     Overlay,
 }
 
+/// Ensures standalone `PanelNode` fields inside `FloatingPanel` / `HiddenPanel` serialize with
+/// `"kind": "panel"` for 1:1 wire compatibility with `@danfessler/trellis` 0.3.0, while accepting
+/// inputs with or without `"kind"` on deserialization.
+mod panel_node_tagged {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::PanelNode;
+
+    #[derive(Serialize)]
+    struct TaggedPanelRef<'a> {
+        kind: &'static str,
+        id: &'a str,
+        views: &'a [String],
+        selected: &'a str,
+    }
+
+    #[derive(Deserialize)]
+    struct TaggedPanelOwned {
+        #[serde(default)]
+        kind: Option<String>,
+        id: String,
+        #[serde(default)]
+        views: Vec<String>,
+        #[serde(default)]
+        selected: String,
+    }
+
+    pub fn serialize<S: Serializer>(panel: &PanelNode, serializer: S) -> Result<S::Ok, S::Error> {
+        TaggedPanelRef {
+            kind: "panel",
+            id: &panel.id,
+            views: &panel.views,
+            selected: &panel.selected,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PanelNode, D::Error> {
+        let raw = TaggedPanelOwned::deserialize(deserializer)?;
+        if raw.kind.as_deref().is_some_and(|kind| kind != "panel") {
+            return Ok(PanelNode {
+                id: raw.id,
+                views: Vec::new(),
+                selected: String::new(),
+            });
+        }
+        Ok(PanelNode {
+            id: raw.id,
+            views: raw.views,
+            selected: raw.selected,
+        })
+    }
+}
+
+fn default_float_rect() -> Rect {
+    Rect { x: 0.2, y: 0.2, w: 0.4, h: 0.4 }
+}
+
+fn default_float_z() -> u32 {
+    1
+}
+
+fn default_restore_target() -> RestoreTarget {
+    RestoreTarget::Floating {
+        rect: Rect { x: 0.2, y: 0.2, w: 0.5, h: 0.5 },
+        layer: FloatingLayer::Overlay,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloatingPanel {
+    #[serde(with = "panel_node_tagged")]
     pub panel: PanelNode,
     /// Fractions of the stage (`FloatingLayer::Stage`) or of the workspace (`FloatingLayer::Overlay`).
+    #[serde(default = "default_float_rect")]
     pub rect: Rect,
+    #[serde(default = "default_float_z")]
     pub z: u32,
+    #[serde(default)]
     pub layer: FloatingLayer,
 }
 
@@ -145,7 +262,9 @@ pub enum RestoreTarget {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HiddenPanel {
+    #[serde(with = "panel_node_tagged")]
     pub panel: PanelNode,
+    #[serde(default = "default_restore_target")]
     pub restore: RestoreTarget,
 }
 
@@ -180,6 +299,7 @@ pub struct LayoutDocument {
     pub schema: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<serde_json::Value>,
+    #[serde(default)]
     pub root: Option<LayoutNode>,
     #[serde(default)]
     pub floating: Vec<FloatingPanel>,
@@ -239,6 +359,20 @@ impl Default for ViewAllow {
     }
 }
 
+impl ViewAllow {
+    pub const ALL: Self = Self { stage: true, side: true, floating: true };
+    pub const NONE: Self = Self { stage: false, side: false, floating: false };
+
+    #[inline]
+    pub fn allows(&self, region: Region) -> bool {
+        match region {
+            Region::Stage => self.stage,
+            Region::Side => self.side,
+            Region::Floating => self.floating,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewScaling {
     #[default]
@@ -264,7 +398,7 @@ pub enum ViewGestures {
     Exclusive,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ViewRules {
     pub placement: Option<Placement>,
     pub allow: ViewAllow,
@@ -273,6 +407,20 @@ pub struct ViewRules {
     pub min_size: Option<Size>,
     pub scaling: ViewScaling,
     pub tabbar: TabbarMode,
+}
+
+impl Default for ViewRules {
+    fn default() -> Self {
+        Self {
+            placement: None,
+            allow: ViewAllow::default(),
+            singleton: false,
+            closable: true,
+            min_size: None,
+            scaling: ViewScaling::default(),
+            tabbar: TabbarMode::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -290,11 +438,36 @@ impl ViewTypeDefinition {
         Self {
             id: id.into(),
             title: None,
-            rules: ViewRules { closable: true, ..ViewRules::default() },
+            rules: ViewRules::default(),
             gestures: ViewGestures::Content,
             class_name: None,
             menu: Vec::new(),
         }
+    }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn with_rules(mut self, rules: ViewRules) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    pub fn with_gestures(mut self, gestures: ViewGestures) -> Self {
+        self.gestures = gestures;
+        self
+    }
+
+    pub fn with_class_name(mut self, class_name: impl Into<String>) -> Self {
+        self.class_name = Some(class_name.into());
+        self
+    }
+
+    pub fn with_menu(mut self, menu: Vec<MenuEntry>) -> Self {
+        self.menu = menu;
+        self
     }
 }
 
@@ -346,7 +519,7 @@ pub struct ViewInfo {
     pub selected: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReusePolicy {
     #[default]
     None,

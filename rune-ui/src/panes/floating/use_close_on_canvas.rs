@@ -1,9 +1,13 @@
 //! Port of `crates/desktop/ui/src/components/chat/floating/useCloseOnCanvas.ts`:
-//! collapses the floating composer dock when the user clicks outside onto an underlying canvas.
-//! Owned by lane `panes-adapter-tiles`.
+//! collapses the floating composer dock and dismisses its popovers when the user presses
+//! outside onto an underlying canvas (whiteboard, notes, deck).
 
 use crate::app::State;
 
+/// Collapse the floating composer dock and close its session-picker popover on an outside canvas press.
 pub fn close_on_canvas_press(s: &mut State) {
-    todo!("panes-adapter-tiles: use_close_on_canvas::close_on_canvas_press")
+    s.ui.close("floating/session-chip");
+    if s.panes.floating_dock.open && !s.panes.floating_dock.minimized {
+        s.panes.floating_dock.minimized = true;
+    }
 }

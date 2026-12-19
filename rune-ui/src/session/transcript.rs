@@ -1,13 +1,542 @@
-//! Virtualized transcript (`El::virtual_rows`), stick-to-bottom, jump-to-latest, load-earlier, fork divider, NextSteps, PendingNoteBubble, live activity bar.
-//! Lane: `session-transcript`. React source: `crates/desktop/ui/src/components/chat/Transcript.tsx`, `NextSteps.tsx`, `PendingNote.tsx`.
+//! Virtualized session transcript (`Transcript.tsx`):
+//! - `El::virtual_rows` with `virtual_rows_version`, `virtual_rows_append_only()`,
+//!   `virtual_rows_prefix_version`, and `ScrollSpec::stick_bottom()`.
+//! - Uses `Cx::retype::<State>()` so every row builder passes `&mut Cx<State>` to peer cards.
+//! - Handles all 8 `Row` variants (`Entry`, `Run`, `Activity`, `Prompt`, `Batch`, `Group`,
+//!   `Form`, `Gap`), fork divider (`Forked from s0 · seq N`), `.paper-enter` entrance transition
+//!   (`0.38 s` ease-out, skipped headless), load-earlier pagination via `Tx::read_anchors` +
+//!   `store::load_earlier`, upward user scroll immediately releasing `stick_bottom`, centered
+//!   column cap (`max_w(768.0)` normal / `max_w(1229.0)` wide), tail widgets (`PendingNote`,
+//!   `NextSteps`, live activity spinner line), right-edge `Ruler`, and floating circular
+//!   Jump-to-Latest button (`bottom-3`, centered) when unstuck.
+//!
+//! Lane: `session-transcript-messages`.
+//! React source: `crates/desktop/ui/src/components/chat/Transcript.tsx`.
 
 #![allow(dead_code, unused_variables)]
 
-use rune::{Cx, El};
+use std::borrow::Cow;
+
+use rune::{
+    Curve, Cursor, Cx, Easing, El, LoopSpec, ScrollPos, ScrollSource, ScrollSpec, Shadow,
+    Transition, Tx, col, el, row, text,
+};
 
 use crate::app::State;
-use crate::session::CardCtx;
+use crate::icons;
+use crate::session::{
+    CardCtx, Row, SessionActivity, SessionSlice, activity_group_card, approval_group_card,
+    batch_approval_card, chrome, element_form_card, message, ruler, store, tool_run_card,
+};
+use crate::theme::{radius, text_px, text_sm, text_xs, tok, weight};
 
+const ESTIMATED_ROW_HEIGHT: f32 = 84.0;
+const NEAR_TOP_THRESHOLD_PX: f32 = 200.0;
+const NORMAL_MAX_W: f32 = 768.0;
+const WIDE_MAX_W: f32 = 1229.0;
+
+fn row_key(r: &Row) -> &str {
+    match r {
+        Row::Entry { key, .. }
+        | Row::Run { key, .. }
+        | Row::Activity { key, .. }
+        | Row::Prompt { key, .. }
+        | Row::Batch { key, .. }
+        | Row::Group { key, .. }
+        | Row::Form { key, .. }
+        | Row::Gap { key, .. } => key.as_str(),
+    }
+}
+
+/// First row index whose entry `seq > fork_seq`, where the `Forked from …` divider belongs.
+fn fork_divider_row_index(slice: &SessionSlice) -> Option<usize> {
+    let fork_seq = slice.fork_seq?;
+    for (idx, r) in slice.rows.iter().enumerate() {
+        let seq = match r {
+            Row::Entry { entry_idx, .. } => slice.entries.get(*entry_idx).and_then(|e| e.seq),
+            Row::Run { entry_indices, .. } => entry_indices
+                .first()
+                .and_then(|&i| slice.entries.get(i))
+                .and_then(|e| e.seq),
+            _ => None,
+        };
+        if let Some(sq) = seq
+            && sq > fork_seq
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Renders the virtualized scrollable transcript, tail items, right-edge `Ruler`, and floating
+/// Jump-to-Latest button.
 pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
-    todo!("session-transcript: render virtualized Transcript with Ruler and Jump-to-Latest")
+    let t = tok(cx);
+    let session_id = ctx.session_id;
+    let scroll_key = format!("session/{session_id}/transcript/scroll");
+    let list_key = format!("session/{session_id}/transcript/list");
+
+    let Some(slice) = s.session.slices.get(session_id) else {
+        return col()
+            .key(format!("session/{session_id}/transcript/loading"))
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .center()
+            .gap(8.0)
+            .child(if rune::is_headless() {
+                icons::loader_2(18.0, t.fg_tertiary)
+            } else {
+                icons::loader_2(18.0, t.fg_tertiary)
+                    .looping(LoopSpec::rotation(1.0).essential(true))
+            })
+            .child(
+                text("Loading session…")
+                    .font(text_xs(weight::NORMAL))
+                    .color(t.fg_tertiary),
+            );
+    };
+
+    let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
+    let pad_x = if ctx.compact { 8.0 } else { 16.0 };
+    let row_count = slice.rows.len();
+    let fork_at = fork_divider_row_index(slice);
+    let fork_seq = slice.fork_seq;
+    let parent_label = s
+        .sidebar
+        .store
+        .sessions
+        .iter()
+        .find(|sess| sess.id == session_id)
+        .and_then(|sess| sess.parent.clone())
+        .unwrap_or_else(|| "s0".to_string());
+
+    // Capture a lightweight retyped `Cx` handle so the `virtual_rows` builder closure can pass
+    // `&mut Cx<State>` to every peer card renderer.
+    let base_cx = cx.retype::<State>();
+    let sid_key = session_id.to_string();
+    let sid_build = session_id.to_string();
+    let pane_leaf_owned = ctx.pane_leaf.to_string();
+    let read_only = ctx.read_only;
+    let compact = ctx.compact;
+    let wide = ctx.wide;
+    let pane_width = ctx.pane_width;
+    let parent_for_rows = parent_label.clone();
+
+    let v_version = (
+        slice.rows_version,
+        slice.expanded_keys.len(),
+        slice.search_open,
+        slice.search_query.as_str(),
+        slice.search_match_idx,
+        slice.scroll.flash_key.as_deref(),
+        wide,
+        compact,
+        read_only,
+        pane_width.round() as i32,
+        s.session.approvals.len(),
+        s.session.asks.len(),
+        s.session.secrets.len(),
+        s.session.forms.len(),
+    );
+
+    let virtual_list = col()
+        .key(list_key.clone())
+        .w_full()
+        .min_w(0.0)
+        .max_w(col_max_w)
+        .self_center()
+        .px(pad_x)
+        .gap(6.0)
+        .virtual_rows::<State>(
+            row_count,
+            ESTIMATED_ROW_HEIGHT,
+            move |st: &State, i: usize| {
+                st.session
+                    .slices
+                    .get(&sid_key)
+                    .and_then(|sl| sl.rows.get(i))
+                    .map(|r| Cow::Borrowed(row_key(r)))
+                    .unwrap_or_else(|| Cow::Owned(format!("missing-row-{i}")))
+            },
+            move |st: &State, i: usize| {
+                let mut row_cx = base_cx.retype::<State>();
+                let Some(sl) = st.session.slices.get(&sid_build) else {
+                    return el().key(format!("session/{sid_build}/row-missing/{i}"));
+                };
+                let Some(row_item) = sl.rows.get(i) else {
+                    return el().key(format!("session/{sid_build}/row-oob/{i}"));
+                };
+
+                let row_ctx = CardCtx {
+                    session_id: &sid_build,
+                    pane_leaf: &pane_leaf_owned,
+                    read_only,
+                    compact,
+                    wide,
+                    pane_width,
+                };
+
+                let rendered = render_row(st, &mut row_cx, &row_ctx, sl, row_item);
+                let rkey = row_key(row_item);
+                let is_flashing = sl.scroll.flash_key.as_deref() == Some(rkey);
+                let is_entering = sl.scroll.entering_keys.contains(rkey);
+
+                let t_row = tok(&row_cx);
+                let mut row_box = el()
+                    .key(rkey.to_string())
+                    .w_full()
+                    .min_w(0.0);
+
+                if is_flashing {
+                    row_box = row_box
+                        .p(4.0)
+                        .radius(radius::MD)
+                        .fill(t_row.fg_accent.alpha(0.12))
+                        .border(1.0, t_row.fg_accent.alpha(0.45));
+                }
+
+                if is_entering && !rune::is_headless() {
+                    row_box = row_box
+                        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
+                        .transition_motion(
+                            Curve::tween(0.38, Easing::EASE_OUT),
+                            Curve::tween(0.0, Easing::LINEAR),
+                        );
+                }
+
+                row_box = row_box.child(rendered);
+
+                if fork_at == Some(i)
+                    && let Some(fseq) = fork_seq
+                {
+                    return col()
+                        .key(format!("session/{sid_build}/fork-row/{i}"))
+                        .w_full()
+                        .min_w(0.0)
+                        .child(chrome::view_fork_divider(
+                            &mut row_cx,
+                            &sid_build,
+                            &parent_for_rows,
+                            fseq,
+                        ))
+                        .child(row_box);
+                }
+
+                row_box
+            },
+        )
+        .virtual_rows_version(v_version)
+        .virtual_rows_append_only()
+        .virtual_rows_prefix_version(slice.prefix_version);
+
+    // Top load-earlier banner/indicator
+    let top_header = if slice.loading_older {
+        row()
+            .key(format!("session/{session_id}/loading-older"))
+            .w_full()
+            .max_w(col_max_w)
+            .self_center()
+            .justify_center()
+            .items_center()
+            .gap(6.0)
+            .py(10.0)
+            .child(if rune::is_headless() {
+                icons::loader_2(13.0, t.fg_tertiary)
+            } else {
+                icons::loader_2(13.0, t.fg_tertiary)
+                    .looping(LoopSpec::rotation(1.0).essential(true))
+            })
+            .child(
+                text("Loading earlier messages…")
+                    .font(text_xs(weight::NORMAL))
+                    .color(t.fg_tertiary),
+            )
+    } else if slice.has_more {
+        let sid_load = session_id.to_string();
+        let lkey_load = list_key.clone();
+        row()
+            .key(format!("session/{session_id}/load-earlier-wrap"))
+            .w_full()
+            .max_w(col_max_w)
+            .self_center()
+            .justify_center()
+            .py(8.0)
+            .child(
+                row()
+                    .key(format!("session/{session_id}/load-earlier-btn"))
+                    .role("button")
+                    .label("Load earlier messages")
+                    .items_center()
+                    .gap(6.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .radius(radius::FULL)
+                    .fill(t.bg_layer_1)
+                    .hover_fill(t.bg_layer_2)
+                    .border(1.0, t.border_subtle)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .press_on_return()
+                    .child(
+                        text("Load earlier messages")
+                            .font(text_xs(weight::MEDIUM))
+                            .color(t.fg_secondary),
+                    )
+                    .on_press(move |st: &mut State, tx: &mut Tx| {
+                        trigger_load_earlier(st, &sid_load, &lkey_load, tx);
+                    }),
+            )
+    } else {
+        el().key(format!("session/{session_id}/top-pad")).h(12.0)
+    };
+
+    // Tail widgets inside scroll column: optimistic queued notes, NextSteps, live activity line
+    let mut tail = col()
+        .key(format!("session/{session_id}/transcript-tail"))
+        .w_full()
+        .min_w(0.0)
+        .max_w(col_max_w)
+        .self_center()
+        .px(pad_x)
+        .pb(24.0)
+        .gap(6.0);
+
+    // Optimistic queued messages for this session
+    if let Some(tray) = s.status.trays.get(session_id) {
+        for (idx, held) in tray.held.iter().enumerate() {
+            tail = tail.child(chrome::view_pending_note(cx, session_id, idx, &held.preview));
+        }
+    }
+
+    // Live activity spinner line while the session is running
+    if slice.running || slice.activity != SessionActivity::Idle {
+        tail = tail.child(chrome::view_activity_line(
+            cx,
+            session_id,
+            slice.activity,
+            slice.status_text.as_deref(),
+        ));
+    } else if !slice.next_steps.is_empty() {
+        tail = tail.child(chrome::view_next_steps(
+            cx,
+            session_id,
+            &slice.next_steps,
+            ctx.read_only,
+        ));
+    }
+
+    // Empty session state
+    let empty_state = if row_count == 0 && slice.loaded && !slice.running {
+        Some(
+            col()
+                .key(format!("session/{session_id}/transcript-empty"))
+                .w_full()
+                .max_w(col_max_w)
+                .self_center()
+                .py(48.0)
+                .center()
+                .gap(6.0)
+                .child(icons::message_square(22.0, t.fg_tertiary.alpha(0.5)))
+                .child(
+                    text("No messages yet")
+                        .font(text_sm(weight::MEDIUM))
+                        .color(t.fg_tertiary),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let sid_bot = session_id.to_string();
+    let sid_off = session_id.to_string();
+    let skey_off = scroll_key.clone();
+    let lkey_off = list_key.clone();
+
+    let mut scroller = col()
+        .key(scroll_key.clone())
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .grow(1.0)
+        .scroll(ScrollSpec::stick_bottom())
+        .on_at_bottom::<State>(move |st: &mut State, at_bottom: bool| {
+            if let Some(sl) = st.session.slices.get_mut(&sid_bot) {
+                sl.scroll.pinned_bottom = at_bottom;
+            }
+        })
+        .on_scroll_offset_state::<State>(move |st: &mut State, pos: ScrollPos, tx: &mut Tx| {
+            let near_bottom = pos.max[1] <= 0.0 || (pos.max[1] - pos.offset[1]) <= 24.0;
+
+            // Upward user scroll immediately releases stick-bottom so we never yank the user down.
+            if pos.source == ScrollSource::Direct && !near_bottom {
+                tx.release_stick_bottom(&skey_off);
+                if let Some(sl) = st.session.slices.get_mut(&sid_off) {
+                    sl.scroll.pinned_bottom = false;
+                }
+            }
+
+            // Approximate active row for the right-edge turn ruler.
+            if let Some(sl) = st.session.slices.get_mut(&sid_off)
+                && !sl.rows.is_empty()
+                && pos.max[1] > 0.0
+            {
+                let frac = (pos.offset[1] / pos.max[1]).clamp(0.0, 1.0);
+                sl.scroll.active_row = ((sl.rows.len() - 1) as f32 * frac).round() as usize;
+            }
+
+            // Near top (< 200 px): capture scroll anchors and load earlier page if available.
+            let should_load = pos.offset[1] < NEAR_TOP_THRESHOLD_PX
+                && st
+                    .session
+                    .slices
+                    .get(&sid_off)
+                    .is_some_and(|sl| sl.has_more && !sl.loading_older && sl.loaded);
+
+            if should_load {
+                trigger_load_earlier(st, &sid_off, &lkey_off, tx);
+            }
+        })
+        .child(top_header);
+
+    if let Some(empty) = empty_state {
+        scroller = scroller.child(empty);
+    } else {
+        scroller = scroller.child(virtual_list);
+    }
+    scroller = scroller.child(tail);
+
+    // Root transcript stage with overlaid right-edge `Ruler` and floating Jump-to-Latest button.
+    let mut stage = el()
+        .key(format!("session/{session_id}/transcript-stage"))
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .grow(1.0)
+        .child(scroller);
+
+    // Right-edge turn ruler (hidden in compact / narrow panes)
+    if !ctx.compact && ctx.pane_width >= 540.0 {
+        stage = stage.child(
+            el()
+                .key(format!("session/{session_id}/ruler-host"))
+                .pin(Some(48.0), Some(16.0), Some(48.0), None)
+                .center()
+                .child(ruler::view(s, cx, session_id)),
+        );
+    }
+
+    // Floating circular Jump-to-Latest button (`bottom-3`, centered) when unstuck
+    let show_jump = !slice.scroll.pinned_bottom && row_count > 0;
+    if show_jump {
+        let sid_jump = session_id.to_string();
+        let skey_jump = scroll_key.clone();
+        stage = stage.child(
+            row()
+                .key(format!("session/{session_id}/jump-latest-host"))
+                .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                .justify_center()
+                .child(
+                    el()
+                        .key(format!("session/{session_id}/jump-latest-btn"))
+                        .role("button")
+                        .label("Jump to latest")
+                        .size(36.0, 36.0)
+                        .center()
+                        .radius(radius::FULL)
+                        .fill(t.bg_elevated)
+                        .hover_fill(t.bg_layer_2)
+                        .border(1.0, t.border_default)
+                        .box_shadow(Shadow {
+                            x: 0.0,
+                            y: 4.0,
+                            blur: 10.0,
+                            spread: -2.0,
+                            color: rune::Color::BLACK.alpha(0.18),
+                            inset: false,
+                        })
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .press_on_return()
+                        .help("Jump to latest")
+                        .child(icons::arrow_down(16.0, t.fg_primary))
+                        .on_press(move |st: &mut State, tx: &mut Tx| {
+                            if let Some(sl) = st.session.slices.get_mut(&sid_jump) {
+                                sl.scroll.pinned_bottom = true;
+                            }
+                            tx.scroll_to_bottom(&skey_jump);
+                        }),
+                ),
+        );
+    }
+
+    stage
+}
+
+fn trigger_load_earlier(s: &mut State, session_id: &str, list_key: &str, tx: &mut Tx) {
+    let sid = session_id.to_string();
+    tx.read_anchors::<State>(list_key, 4, move |st, anchors, _tx| {
+        if let Some(sl) = st.session.slices.get_mut(&sid) {
+            sl.scroll.saved_anchor = anchors.into_iter().next();
+        }
+        store::load_earlier(st, &sid);
+    });
+}
+
+/// Dispatches all 8 [`Row`] variants to their peer card/message views.
+fn render_row(
+    s: &State,
+    cx: &mut Cx<State>,
+    ctx: &CardCtx<'_>,
+    slice: &SessionSlice,
+    row_item: &Row,
+) -> El {
+    match row_item {
+        Row::Entry {
+            entry_idx, prompts, ..
+        } => match slice.entries.get(*entry_idx) {
+            Some(entry) => message::view_entry(s, cx, ctx, entry, prompts),
+            None => el().key(format!(
+                "session/{}/missing-entry/{entry_idx}",
+                ctx.session_id
+            )),
+        },
+        Row::Run {
+            key,
+            entry_indices,
+            prompts,
+        } => tool_run_card::view(s, cx, ctx, key, entry_indices, prompts),
+        Row::Activity {
+            key,
+            items,
+            prompts,
+        } => activity_group_card::view(s, cx, ctx, key, items, prompts),
+        Row::Prompt { prompt, from, .. } => {
+            message::view_prompt(s, cx, ctx, prompt, from.as_deref())
+        }
+        Row::Batch { batch_id, .. } => batch_approval_card::view(s, cx, ctx, batch_id),
+        Row::Group { group_id, .. } => approval_group_card::view(s, cx, ctx, group_id),
+        Row::Form { form_id, from, .. } => {
+            element_form_card::view(s, cx, ctx, form_id, from.as_deref())
+        }
+        Row::Gap { key, label } => {
+            let t = tok(cx);
+            row()
+                .key(format!("session/{}/gap/{key}", ctx.session_id))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .py(8.0)
+                .child(el().h(1.0).grow(1.0).fill(t.border_subtle))
+                .child(
+                    text(label.clone())
+                        .font(text_px(11.0, 14.0, weight::NORMAL))
+                        .color(t.fg_tertiary),
+                )
+                .child(el().h(1.0).grow(1.0).fill(t.border_subtle))
+        }
+    }
 }

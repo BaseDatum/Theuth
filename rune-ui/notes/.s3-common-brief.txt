@@ -1,0 +1,23 @@
+You are one of 24 parallel lanes porting the theuth desktop app (Tauri + React) to the Rust UI framework Rune. This is surface 3: (A1) a standalone, content-agnostic Trellis pane crate that is a one-to-one port of @danfessler/trellis 0.3.0 and trellis-react 0.3.0 (the panes are an independent layout system that can display anything; they are NOT part of the session view), (A2) the theuth panes/tiles adapter on top of it, (B) the full session view with EVERY row, card, block and renderer that can appear in it, no exceptions, and (C) the status bar above the composer with all its menus. Surfaces 1 and 2 (RPC client, wire types, theme, ui primitives, new-chat view, composer, app shell, left sidebar) are done and build; reuse them, do not rewrite them. The owner's bar is that the port looks EXACTLY like the current Tauri version.
+
+Working directory: /Users/sky/Develop/skymoore/theuth-rune-s3 (git worktree, branch `rune-s3`). The port lives in `rune-ui/`; the React source is `crates/desktop/ui/src/`.
+
+FIRST, before writing any code, read in full:
+- /Users/sky/Develop/skymoore/theuth-rune-s3/rune-ui/CONTRACT.md: the whole file, especially `# Surface 3: panes, session view, status bar` (ownership table, frozen seams, decoupling invariants, verified wire names, parity specs, animation translations, layout traps). It is binding. Your lane's own section of /Users/sky/Develop/skymoore/theuth-rune-s3/rune-ui/notes/s3-lanes.md is repeated below.
+- the frozen facades (rune-ui/crates/trellis/src/lib.rs, rune-ui/src/panes/mod.rs, rune-ui/src/session/mod.rs, rune-ui/src/status/mod.rs) and the skeleton files you own; keep every frozen signature exactly.
+- /Users/sky/Develop/misc/rune/REACT.md: the whole file.
+- /Users/sky/Develop/misc/rune/crates/rune/README.md and /Users/sky/Develop/misc/rune/examples/react-port/ (react/App.tsx, src/lib.rs, tests/port.rs).
+Then read the source your lane ports, in full (for the Trellis lanes: /Users/sky/Develop/skymoore/theuth/crates/desktop/ui/node_modules/@danfessler/trellis/dist/index.js, index.d.ts, style.css and ../trellis-react/dist/*; for the others: the React files under /Users/sky/Develop/skymoore/theuth-rune-s3/crates/desktop/ui/src/). Use Rune's source under /Users/sky/Develop/misc/rune/crates as your API reference: grep for a method before you use it, and never invent an API.
+
+HARD RULES
+- You only write code. Do NOT compile, build, check, test or run anything Rust or JS: no cargo, rustc, rust-analyzer, bun, npm, node build, tsc or vite. Other sessions are compiling on this machine, and an integrator builds after you.
+- You may run read-only commands (ls, cat, grep, rg, git diff, git status). Run python3 only when your lane brief says to.
+- Create and edit ONLY the files your lane owns, as listed in CONTRACT.md. Never touch another lane's files, any Cargo.toml, or anything outside rune-ui/. Note any crate dependency you need in your notes file; the integrator adds it.
+- Decoupling: nothing under rune-ui/crates/trellis may import theuth code (wire, rpc, session, sidebar, tiles); nothing under rune-ui/src/session may import trellis.
+- Git: no commit, add, reset, checkout, stash or clean. Leave everything uncommitted; the parent commits.
+- Where you depend on another lane, code exactly to the seam in CONTRACT.md. Write every assumption you made, every name you guessed and every crate dependency you need into rune-ui/notes/<your-lane>.md.
+- Do not spawn research subagents. Do not stop at a plan or write a plan document. Work autonomously and do not ask questions; decide, then note the decision.
+- Deadline: 60 minutes from start. Stop and report even if unfinished.
+- Parity: translate every Tailwind class and inline style to exact values (CONTRACT.md parity rules). Port every state the React renders: hover, pressed, disabled, loading, empty, error, open/closed. Write one Rust file per React component (one per JS module for the Trellis crate), and write idiomatic Rune: state in S, handlers mutate &mut S, keyed elements, poll returns true only on change.
+
+FINAL REPORT (your last message): the files you wrote with line counts, which React components or functions are fully ported, partly ported or not ported, the assumptions about other lanes, and the open items.
