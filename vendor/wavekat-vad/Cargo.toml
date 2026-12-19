@@ -122,7 +122,10 @@ optional = true
 
 [dependencies.ort]
 version = "2.0.0-rc.12"
-features = ["ndarray"]
+# theuth: ort's defaults minus download-binaries / tls-native / copy-dylibs (the workspace's ort is
+# `load-dynamic`, whose ort-sys build script links and downloads nothing; those only built ureq + TLS).
+default-features = false
+features = ["std", "ndarray", "tracing", "api-31"]
 optional = true
 
 [dependencies.realfft]
