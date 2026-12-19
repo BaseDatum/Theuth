@@ -390,7 +390,11 @@ pub fn pinned_decks_rows(s: &State, cx: &mut Cx<State>) -> Option<El> {
             more_btn.group_opacity(0.0, 1.0)
         };
 
-        let entries = pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label);
+        let entries = if menu_open {
+            pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label)
+        } else {
+            Vec::new()
+        };
         let menu = dropdown_menu_with(
             cx,
             menu_key,
@@ -408,17 +412,12 @@ pub fn pinned_decks_rows(s: &State, cx: &mut Cx<State>) -> Option<El> {
         );
 
         let trailing = dot.map(|(dot_color, dot_label)| {
-            let dot_el = el()
+            el()
                 .key(format!("sidebar/pinned-deck-dot/{}", deck.id))
                 .size(6.0, 6.0)
                 .radius(9999.0)
                 .fill(dot_color)
-                .help(dot_label);
-            if dot_label == "live" {
-                crate::sidebar::indicators::animate_pulse(dot_el)
-            } else {
-                dot_el
-            }
+                .help(dot_label)
         });
 
         let nav_key = format!("sidebar/pinned-deck/{}", deck.id);
@@ -491,7 +490,7 @@ pub fn pinned_decks_rail(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .center()
             .child(deck_pin_icon(pin.map(|p| p.icon.as_str()), 18.0, icon_color));
 
-        if let Some((dot_color, dot_label)) = dot {
+        if let Some((dot_color, _dot_label)) = dot {
             let rail_dot = el()
                 .key(format!("sidebar/pinned-deck-rail-dot/{}", deck.id))
                 .size(6.0, 6.0)
@@ -500,11 +499,7 @@ pub fn pinned_decks_rail(s: &State, cx: &mut Cx<State>) -> Option<El> {
                 .outline(2.0, 0.0, t.sidebar)
                 .pin(None, Some(-2.0), Some(-2.0), None)
                 .a11y_hidden();
-            icon_box = icon_box.child(if dot_label == "live" {
-                crate::sidebar::indicators::animate_pulse(rail_dot)
-            } else {
-                rail_dot
-            });
+            icon_box = icon_box.child(rail_dot);
         }
 
         let press_id = deck.id.clone();
@@ -544,7 +539,11 @@ pub fn pinned_decks_rail(s: &State, cx: &mut Cx<State>) -> Option<El> {
         let with_tip = tooltip_with(btn, tip_text, TooltipOptions::default().side(Side::Right));
 
         let menu_key = format!("sidebar/pinned-deck-rail-menu/{}", deck.id);
-        let entries = pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label);
+        let entries = if menu_open {
+            pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label)
+        } else {
+            Vec::new()
+        };
         let item = dropdown_menu_with(
             cx,
             menu_key,

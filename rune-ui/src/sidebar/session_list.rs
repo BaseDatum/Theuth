@@ -579,6 +579,25 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
         empty_view(s, cx, t)
     } else {
         let rows_version = s.sidebar.store.rows_version;
+        let active_route_id = match &s.route {
+            crate::app::Route::Session(id) => Some(id.as_str()),
+            crate::app::Route::NewChat => None,
+        };
+        let mut sel_hash = 0u64;
+        for id in &s.sidebar.list.selected_ids {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(id, &mut h);
+            sel_hash ^= std::hash::Hasher::finish(&h);
+        }
+        let v_ver = (
+            rows_version,
+            active_route_id,
+            dark,
+            s.sidebar.list.selected_ids.len(),
+            sel_hash,
+            s.sidebar.item.editing_id.as_deref(),
+            s.sidebar.item.edit_title.text.as_str(),
+        );
         col()
             .key("sidebar/session-list-rows")
             .w_full()
@@ -601,7 +620,8 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
                     None => el().h(ESTIMATED_ROW_HEIGHT),
                 },
             )
-            .virtual_rows_version(rows_version)
+            .virtual_rows_version(v_ver)
+            .virtual_overscan(0.5, 0.25)
     };
 
     col()

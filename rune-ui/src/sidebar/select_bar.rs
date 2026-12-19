@@ -217,6 +217,9 @@ pub fn select_bar(s: &State, cx: &mut Cx<State>) -> Option<El> {
 pub fn bulk_delete_dialog(s: &State, cx: &mut Cx<State>) -> El {
     let count = s.sidebar.list.selected_ids.len();
     let open = s.sidebar.list.bulk_delete_open && count > 0;
+    if !open {
+        return dialog_with(cx, BULK_DELETE_DIALOG_KEY, false, rune::el(), DialogProps::default());
+    }
     let busy = s.sidebar.list.bulk_busy;
 
     let title_key = format!("{BULK_DELETE_DIALOG_KEY}/title");

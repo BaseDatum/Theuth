@@ -4,6 +4,9 @@
 //! `components/sidebar/AppSidebar.tsx`.
 //! Owned by the `sidebar-shell` lane.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::{
@@ -291,6 +294,23 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Render the desktop sidebar (expanded or collapsed 56 pt rail) plus shared sidebar portals.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if !rune::is_headless() {
+        // Keep the expanded sidebar mounted (hidden via `Display::None`) while collapsed so
+        // toggling the rail (`⌘B`) preserves virtual-list measurements, shaped text, and scroll
+        // offset without paying a full rebuild + text-shaping spike on re-expand.
+        let mut host = row().key("sidebar/host").h_full().min_h(0.0);
+        host = host.child(
+            el().key("sidebar/expanded-slot")
+                .h_full()
+                .min_h(0.0)
+                .hidden(!s.sidebar.shell.open)
+                .child(expanded_sidebar(s, cx)),
+        );
+        if !s.sidebar.shell.open && s.sidebar.shell.rail_enabled {
+            host = host.child(collapsed_rail(s, cx));
+        }
+        return host;
+    }
     if s.sidebar.shell.open {
         expanded_sidebar(s, cx)
     } else if s.sidebar.shell.rail_enabled {
@@ -618,8 +638,184 @@ fn resize_handle(s: &State, cx: &Cx<State>) -> El {
         .child(hairline)
 }
 
+static SIDEBAR_MEMO_NONCE: AtomicU64 = AtomicU64::new(1);
+
+/// Exhaustive cache version for [`expanded_sidebar`].
+///
+/// Any transient sidebar menu, dialog, inline rename, drag-resize, bulk-selection, or width
+/// animation bypasses the cache via a monotonic nonce so interactive overlays never go stale.
+fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
+    let width = s
+        .sidebar
+        .shell
+        .width
+        .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+    let anim_w = s.sidebar.shell.effective_width();
+    let any_transient = rune::is_headless()
+        || s.sidebar.shell.dragging
+        || s.sidebar.shell.new_chat_on_open
+        || s.sidebar.shell.engine_menu_open
+        || (anim_w - width).abs() >= 0.5
+        || s.sidebar.item.editing_id.is_some()
+        || s.sidebar.menu.open_target.is_some()
+        || s.sidebar.menu.delete_confirm_id.is_some()
+        || s.sidebar.menu.busy
+        || s.sidebar.list.project_menu_target.is_some()
+        || s.sidebar.list.elsewhere_menu_open
+        || s.sidebar.list.bulk_delete_open
+        || s.sidebar.list.bulk_busy
+        || !s.sidebar.list.selected_ids.is_empty()
+        || s.sidebar.desks.deck_menu_id.is_some()
+        || s.sidebar.desks.opening_agent.is_some()
+        || s.sidebar.spaces.popover_open
+        || s.sidebar.spaces.switcher_open
+        || s.sidebar.spaces.editor_open
+        || s.sidebar.spaces.archive_confirm_id.is_some()
+        || s.sidebar.spaces.delete_confirm_id.is_some()
+        || s.sidebar.library.open
+        || s.pickers.style_dialog_project.is_some();
+    if any_transient {
+        return SIDEBAR_MEMO_NONCE.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let mut h = DefaultHasher::new();
+    0x51DE_BA21u64.hash(&mut h);
+    cx.system_dark().hash(&mut h);
+    cx.system_reduced_transparency().hash(&mut h);
+    cx.system_reduced_motion().hash(&mut h);
+
+    // Shell + route + connection + global metadata read by sidebar.
+    width.to_bits().hash(&mut h);
+    s.sidebar.shell.active_nav_stub.hash(&mut h);
+    s.sidebar.shell.update_ready.hash(&mut h);
+    s.sidebar.shell.app_version.hash(&mut h);
+    match &s.route {
+        Route::NewChat => 0u8.hash(&mut h),
+        Route::Session(id) => {
+            1u8.hash(&mut h);
+            id.hash(&mut h);
+        }
+    }
+    std::mem::discriminant(&s.conn).hash(&mut h);
+    s.new_chat.can_popout.hash(&mut h);
+    s.meta.default_model.hash(&mut h);
+
+    // Sidebar session store (O(active), never scans all sessions).
+    let st = &s.sidebar.store;
+    st.rows_version.hash(&mut h);
+    st.sessions.len().hash(&mut h);
+    st.loading.hash(&mut h);
+    st.error.hash(&mut h);
+    st.running_elsewhere.hash(&mut h);
+    st.attention.len().hash(&mut h);
+    st.now_ms.hash(&mut h);
+    st.activities.len().hash(&mut h);
+    for (id, act) in &st.activities {
+        id.hash(&mut h);
+        std::mem::discriminant(act).hash(&mut h);
+    }
+    st.pending.len().hash(&mut h);
+    for (id, p) in &st.pending {
+        id.hash(&mut h);
+        (p.approvals, p.asks, p.jobs, p.ptys, p.reminders).hash(&mut h);
+    }
+    st.unread.len().hash(&mut h);
+    for id in &st.unread {
+        id.hash(&mut h);
+    }
+    st.active_roots.len().hash(&mut h);
+    for id in &st.active_roots {
+        id.hash(&mut h);
+    }
+
+    // List + agent tree flags.
+    s.sidebar.list.archived_open.hash(&mut h);
+    s.sidebar.list.collapsed_projects.len().hash(&mut h);
+    for p in &s.sidebar.list.collapsed_projects {
+        p.hash(&mut h);
+    }
+    s.sidebar.tree.expanded_roots.len().hash(&mut h);
+    for id in &s.sidebar.tree.expanded_roots {
+        id.hash(&mut h);
+    }
+    s.sidebar.tree.show_all_roots.len().hash(&mut h);
+    s.sidebar.tree.loading_roots.len().hash(&mut h);
+    s.sidebar.tree.agents_by_root.len().hash(&mut h);
+    s.sidebar.tree.costs_by_root.len().hash(&mut h);
+
+    // Desks & pinned decks.
+    s.sidebar.desks.loading.hash(&mut h);
+    s.sidebar.desks.active_desk_agent.hash(&mut h);
+    s.sidebar.desks.agents.len().hash(&mut h);
+    for a in &s.sidebar.desks.agents {
+        a.file.name.hash(&mut h);
+        a.desk.hash(&mut h);
+        a.open_tasks.hash(&mut h);
+        a.held_wakes.hash(&mut h);
+        std::mem::discriminant(&a.status).hash(&mut h);
+    }
+    s.sidebar.desks.decks.len().hash(&mut h);
+    for d in &s.sidebar.desks.decks {
+        d.id.hash(&mut h);
+        d.title.hash(&mut h);
+        d.project.hash(&mut h);
+        d.stale.hash(&mut h);
+        d.updated_ms.hash(&mut h);
+        d.pin.is_some().hash(&mut h);
+        std::mem::discriminant(&d.state).hash(&mut h);
+    }
+
+    // Spaces + library summary.
+    s.sidebar.spaces.sync_epoch.hash(&mut h);
+    s.sidebar.spaces.remote_archived_banner.hash(&mut h);
+    s.sidebar.spaces.remote_notice.hash(&mut h);
+    s.sidebar.library.user_terminals.len().hash(&mut h);
+
+    // Pickers state read by sidebar (lenses, projects, styles, mesh).
+    s.pickers.active_lens_id.hash(&mut h);
+    s.pickers.lenses.len().hash(&mut h);
+    for l in &s.pickers.lenses {
+        l.id.hash(&mut h);
+        l.name.hash(&mut h);
+        l.icon.hash(&mut h);
+        l.color.hash(&mut h);
+        l.archived.hash(&mut h);
+        l.projects.as_ref().map(Vec::len).hash(&mut h);
+    }
+    s.pickers.projects.len().hash(&mut h);
+    for p in &s.pickers.projects {
+        p.name.hash(&mut h);
+        p.status.hash(&mut h);
+        p.icon.hash(&mut h);
+        p.color.hash(&mut h);
+    }
+    s.pickers.project_styles.len().hash(&mut h);
+    for (k, v) in &s.pickers.project_styles {
+        k.hash(&mut h);
+        v.color.hash(&mut h);
+        v.icon.hash(&mut h);
+    }
+    has_multiple_engines(s).hash(&mut h);
+    has_new_chat_on_machines(s).hash(&mut h);
+    if let Some(m) = s.pickers.mesh.as_ref() {
+        1u8.hash(&mut h);
+        m.self_name.hash(&mut h);
+        m.peers.len().hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    s.pickers.peer_sync.len().hash(&mut h);
+
+    h.finish()
+}
+
 /// Expanded desktop sidebar (`SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX`, default `256.0`).
 fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
+    let version = expanded_sidebar_memo_version(s, cx);
+    rune::memo("sidebar/root", version, || expanded_sidebar_body(s, cx))
+}
+
+fn expanded_sidebar_body(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let glass = is_glass(cx);
     let bg = if glass {
@@ -956,11 +1152,18 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], border_col)
         .child(settings_row);
 
+    let anim_w = s.sidebar.shell.effective_width();
+    let animating_w = (anim_w - width).abs() >= 0.5;
     let mut inner = col()
         .key("sidebar/inner")
-        .w_full()
         .h_full()
-        .min_h(0.0)
+        .min_h(0.0);
+    inner = if animating_w {
+        inner.w((width - 1.0).max(0.0))
+    } else {
+        inner.w_full()
+    };
+    inner = inner
         .child(header)
         .child(sessions_wrap);
 
@@ -971,15 +1174,14 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
     inner = inner.child(footer);
 
     // Mount outer sidebar shell + right-edge ResizeHandle + shared sidebar portals once at root.
-    let anim_w = s.sidebar.shell.effective_width();
+    // Note: `rune::memo("sidebar/root", ...)` assigns the `"sidebar/root"` key to this root.
     let mut shell = el()
-        .key("sidebar/root")
         .w(anim_w)
         .h_full()
         .min_h(0.0)
         .fill(bg)
         .border_sides([0.0, 1.0, 0.0, 0.0], border_col);
-    if (anim_w - width).abs() >= 0.5 {
+    if animating_w {
         shell = shell.clip_x();
     }
     shell

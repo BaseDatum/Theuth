@@ -49,11 +49,14 @@ pub const STATUS_BAR_HEIGHT: f32 = 22.0;
 
 /// Render the global 22 px bottom `StatusBar` and its portaled popovers.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok(cx);
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+
     let now = now_ms();
     let (win_w, _) = cx.window_size();
     let narrow = win_w < 900.0;
-
     let eff = live_state(s.conn, s.status.last_rx_ms, now);
     let down = is_down(eff);
     let updating = store::is_updating();
@@ -61,102 +64,196 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rate = event_rate(&s.status.buckets);
     let needs = needs_you_count(s);
     let dot = dot_of(eff, needs, rate);
-    let name = engine_name(s);
-
-    // Background tint: 8% danger when down, 18% share_amber when paused, else sidebar surface.
-    let bar_bg = if down {
-        t.sidebar.mix(t.status_danger_fg, 0.08)
-    } else if paused {
-        t.sidebar.mix(t.share_amber, 0.18)
-    } else {
-        t.sidebar
-    };
-
-    // --- Left section: StatusDot + engine name + Sep + WorkspaceChip + Sep ---
-    let (engine_label, engine_color) = if down {
-        (format!("{name} disconnected"), t.danger)
-    } else if updating && eff != ConnState::Open {
-        (format!("{name} updating"), t.fg_tertiary)
-    } else if eff == ConnState::Connecting {
-        (format!("{name} connecting…"), t.fg_tertiary)
-    } else {
-        (name, t.fg_secondary)
-    };
-
-    let left = row()
-        .key("status/left")
-        .items_center()
-        .gap(6.0)
-        .shrink_by(0.0)
-        .child(status_dot(cx, dot, false))
-        .child(
-            text(engine_label)
-                .font(status_text_style(weight::MEDIUM))
-                .color(engine_color)
-                .max_w(192.0)
-                .truncate()
-                .unselectable(),
-        )
-        .child(sep(cx))
-        .child(workspace_chip::view(s, cx))
-        .child(sep(cx));
-
-    // --- Center section: Reconnect strip OR animated NoticeSlot (click opens NoticeHistory) ---
-    let center = render_center_slot(s, cx, down);
-
-    // --- Right section: DesktopViewing, PublicShare, Events, Queued, NeedsYou, PauseAll, Sep, Unread, Sparkline + ev/s ---
-    let mut right_children: Vec<El> = Vec::with_capacity(11);
-
-    if let Some(dv) = render_desktop_viewing_pill(s, cx) {
-        right_children.push(dv);
-    }
-    if let Some(ps) = render_public_share_pill(s, cx, now) {
-        right_children.push(ps);
-    }
-    if let Some(ev) = render_events_chip(s, cx, now) {
-        right_children.push(ev);
-    }
-    if let Some(q) = queued_chip(s, cx, narrow) {
-        right_children.push(q);
-    }
-    if let Some(ny) = needs_you_badge(s, cx) {
-        right_children.push(ny);
-    }
-    if let Some(pa) = pause_all::view_opt(s, cx, narrow) {
-        right_children.push(pa);
-    }
-
-    right_children.push(sep(cx));
-
     let unread_errs = store::unread_error_count(s);
-    if unread_errs > 0 {
-        right_children.push(render_unread_errors_badge(cx, unread_errs));
+    let blipping = store::is_events_blipping(s);
+
+    // Keep LiveShape / LiveText synced even on memo hits so live rate & sparkline stay fresh.
+    if !rune::is_headless() {
+        let t = tok(cx);
+        let w = store::spark_width(s);
+        let spark_color = if down {
+            t.danger.alpha(0.75)
+        } else if rate > 0.0 {
+            t.fg_secondary
+        } else {
+            t.fg_tertiary.alpha(0.65)
+        };
+        store::sync_sparkline_live(s, w, spark_color);
+        store::sync_rate_live(rate);
     }
 
-    right_children.push(render_sparkline_and_rate(s, cx, down, rate));
+    let any_popover_open = s.status.active_popover.is_some()
+        || s.ui.is_open(store::POPOVER_DESKTOP_VIEWING)
+        || s.ui.is_open(store::POPOVER_PUBLIC_SHARES)
+        || s.ui.is_open(store::POPOVER_EVENTS);
 
-    let right = row()
-        .key("status/right")
-        .items_center()
-        .gap(6.0)
-        .shrink_by(0.0)
-        .children(right_children);
+    let version: u64 = if rune::is_headless() || down || any_popover_open {
+        BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0u8.hash(&mut h);
+        cx.system_dark().hash(&mut h);
+        cx.system_reduced_motion().hash(&mut h);
+        narrow.hash(&mut h);
+        std::mem::discriminant(&eff).hash(&mut h);
+        updating.hash(&mut h);
+        paused.hash(&mut h);
+        s.status.pause_all.hash(&mut h);
+        std::mem::discriminant(&dot.tone).hash(&mut h);
+        dot.pulse.hash(&mut h);
+        (rate > 0.0).hash(&mut h);
+        store::spark_width(s).to_bits().hash(&mut h);
+        needs.hash(&mut h);
+        unread_errs.hash(&mut h);
+        blipping.hash(&mut h);
+        s.composer.outbox.held.len().hash(&mut h);
+        s.sidebar.store.running_elsewhere.hash(&mut h);
+        s.sidebar.spaces.popover_open.hash(&mut h);
+        s.sidebar.spaces.switcher_open.hash(&mut h);
+        s.pickers.mesh.as_ref().map(|m| m.self_name.as_str()).hash(&mut h);
+        s.pickers.active_lens_id.hash(&mut h);
+        s.pickers.lenses.len().hash(&mut h);
+        for l in &s.pickers.lenses {
+            l.id.hash(&mut h);
+            l.name.hash(&mut h);
+            l.color.hash(&mut h);
+            l.archived.hash(&mut h);
+        }
+        if let Some(n) = &s.status.current_notice {
+            true.hash(&mut h);
+            n.id.hash(&mut h);
+            std::mem::discriminant(&n.kind).hash(&mut h);
+            n.text.hash(&mut h);
+            n.detail.hash(&mut h);
+            n.action_label.hash(&mut h);
+            n.cancel_label.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        if let Some(n) = &s.status.held_notice {
+            true.hash(&mut h);
+            n.id.hash(&mut h);
+            n.text.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        store::notice_enter_seq().hash(&mut h);
+        if let Some(dv) = &s.status.desktop_viewing {
+            true.hash(&mut h);
+            dv.session_id.hash(&mut h);
+            dv.label.hash(&mut h);
+            dv.interactive.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        s.status.active_public_shares.hash(&mut h);
+        let ps_snap = store::public_shares_snapshot();
+        ps_snap.shares.len().hash(&mut h);
+        ps_snap.edge_pending.hash(&mut h);
+        let ev_snap = store::events_status_snapshot();
+        ev_snap.receiver.is_some().hash(&mut h);
+        ev_snap.endpoints.len().hash(&mut h);
+        // Ensure memo hash is strictly distinct from the low BYPASS_NONCE range.
+        h.finish() | (1u64 << 63)
+    };
 
-    row()
-        .key(notice_history::BAR_ANCHOR_KEY)
-        .role("status")
-        .label("Status bar")
-        .w_full()
-        .h(STATUS_BAR_HEIGHT)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .fill(bar_bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .child(left)
-        .child(center)
-        .child(right)
-        .child(notice_history::view(s, cx))
+    rune::memo(notice_history::BAR_ANCHOR_KEY, version, || {
+        let t = tok(cx);
+        let name = engine_name(s);
+
+        // Background tint: 8% danger when down, 18% share_amber when paused, else sidebar surface.
+        let bar_bg = if down {
+            t.sidebar.mix(t.status_danger_fg, 0.08)
+        } else if paused {
+            t.sidebar.mix(t.share_amber, 0.18)
+        } else {
+            t.sidebar
+        };
+
+        // --- Left section: StatusDot + engine name + Sep + WorkspaceChip + Sep ---
+        let (engine_label, engine_color) = if down {
+            (format!("{name} disconnected"), t.danger)
+        } else if updating && eff != ConnState::Open {
+            (format!("{name} updating"), t.fg_tertiary)
+        } else if eff == ConnState::Connecting {
+            (format!("{name} connecting…"), t.fg_tertiary)
+        } else {
+            (name, t.fg_secondary)
+        };
+
+        let left = row()
+            .key("status/left")
+            .items_center()
+            .gap(6.0)
+            .shrink_by(0.0)
+            .child(status_dot(cx, dot, false))
+            .child(
+                text(engine_label)
+                    .font(status_text_style(weight::MEDIUM))
+                    .color(engine_color)
+                    .max_w(192.0)
+                    .truncate()
+                    .unselectable(),
+            )
+            .child(sep(cx))
+            .child(workspace_chip::view(s, cx))
+            .child(sep(cx));
+
+        // --- Center section: Reconnect strip OR animated NoticeSlot (click opens NoticeHistory) ---
+        let center = render_center_slot(s, cx, down);
+
+        // --- Right section: DesktopViewing, PublicShare, Events, Queued, NeedsYou, PauseAll, Sep, Unread, Sparkline + ev/s ---
+        let mut right_children: Vec<El> = Vec::with_capacity(11);
+
+        if let Some(dv) = render_desktop_viewing_pill(s, cx) {
+            right_children.push(dv);
+        }
+        if let Some(ps) = render_public_share_pill(s, cx, now) {
+            right_children.push(ps);
+        }
+        if let Some(ev) = render_events_chip(s, cx, now) {
+            right_children.push(ev);
+        }
+        if let Some(q) = queued_chip(s, cx, narrow) {
+            right_children.push(q);
+        }
+        if let Some(ny) = needs_you_badge(s, cx) {
+            right_children.push(ny);
+        }
+        if let Some(pa) = pause_all::view_opt(s, cx, narrow) {
+            right_children.push(pa);
+        }
+
+        right_children.push(sep(cx));
+
+        if unread_errs > 0 {
+            right_children.push(render_unread_errors_badge(cx, unread_errs));
+        }
+
+        right_children.push(render_sparkline_and_rate(s, cx, down, rate));
+
+        let right = row()
+            .key("status/right")
+            .items_center()
+            .gap(6.0)
+            .shrink_by(0.0)
+            .children(right_children);
+
+        row()
+            .role("status")
+            .label("Status bar")
+            .w_full()
+            .h(STATUS_BAR_HEIGHT)
+            .px(10.0)
+            .gap(8.0)
+            .items_center()
+            .fill(bar_bg)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+            .child(left)
+            .child(center)
+            .child(right)
+            .child(notice_history::view(s, cx))
+    })
 }
 
 // ---------------------------------------------------------------------------

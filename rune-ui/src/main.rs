@@ -32,10 +32,5 @@ fn main() {
         std::process::exit(code);
     }
 
-    #[cfg(target_os = "macos")]
-    if !rune::is_headless() {
-        rune::prewarm_gpu();
-    }
-
     app::run();
 }

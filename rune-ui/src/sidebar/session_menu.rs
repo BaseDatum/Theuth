@@ -1006,14 +1006,18 @@ pub fn move_session_to_project(s: &mut State, id: String, project: Option<String
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty());
 
-    if let Some(sess) = s.sidebar.store.sessions.iter().find(|x| x.id == id)
-        && sess.project == next
-    {
-        return;
-    }
-
-    if let Some(sess) = s.sidebar.store.sessions.iter_mut().find(|x| x.id == id) {
-        sess.project = next.clone();
+    let idx = s
+        .sidebar
+        .store
+        .index
+        .index_of(&id)
+        .filter(|&i| s.sidebar.store.sessions.get(i).is_some_and(|x| x.id == id))
+        .or_else(|| s.sidebar.store.sessions.iter().position(|x| x.id == id));
+    if let Some(i) = idx {
+        if s.sidebar.store.sessions[i].project == next {
+            return;
+        }
+        s.sidebar.store.sessions[i].project = next.clone();
     }
     rebuild_rows(s);
 

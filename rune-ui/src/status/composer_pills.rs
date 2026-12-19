@@ -211,6 +211,7 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         AdvisorState::Halted => "halted",
     };
 
+    let content = if open {
     let mut content = col()
         .key(format!("status/advisor-pop-body/{session_id}"))
         .w_full()
@@ -455,6 +456,10 @@ pub fn advisor_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 }),
         );
     content = content.child(actions);
+    content
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
@@ -583,6 +588,7 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             };
         });
 
+    let content = if open {
     let sid_toggle = session_id.to_string();
     let mut content = col()
         .key(format!("status/web-pop-body/{session_id}"))
@@ -769,6 +775,10 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         }
         content = content.child(views_col);
     }
+    content
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
@@ -1008,37 +1018,41 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 }),
         );
 
-    let content = col()
-        .key(format!("status/double-pop-body/{session_id}"))
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(6.0)
-                .child(icons::sparkles(13.0, t.status_success_fg))
-                .child(
-                    text("Double")
-                        .font(text_xs(weight::SEMIBOLD))
-                        .color(t.fg_primary),
-                )
-                .child(spacer())
-                .child(
-                    text(format!("{} L{pred_rung}", rung_glyph(pred_rung)))
-                        .font(text_px(11.0, 15.0, weight::MEDIUM))
-                        .color(t.status_success_fg),
-                ),
-        )
-        .child(
-            text("Double-check mode monitors routine approval decisions and surfaces learned predictions before execution.")
-                .font(text_px(11.0, 15.0, weight::NORMAL))
-                .color(t.fg_secondary)
-                .w_full()
-                .wrap(),
-        )
-        .child(actions_row);
+    let content = if open {
+        col()
+            .key(format!("status/double-pop-body/{session_id}"))
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::sparkles(13.0, t.status_success_fg))
+                    .child(
+                        text("Double")
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary),
+                    )
+                    .child(spacer())
+                    .child(
+                        text(format!("{} L{pred_rung}", rung_glyph(pred_rung)))
+                            .font(text_px(11.0, 15.0, weight::MEDIUM))
+                            .color(t.status_success_fg),
+                    ),
+            )
+            .child(
+                text("Double-check mode monitors routine approval decisions and surfaces learned predictions before execution.")
+                    .font(text_px(11.0, 15.0, weight::NORMAL))
+                    .color(t.fg_secondary)
+                    .w_full()
+                    .wrap(),
+            )
+            .child(actions_row)
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
@@ -1163,6 +1177,7 @@ pub fn tool_env_chips(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     }
 
     // Popover listing attached environments with detach action
+    let pop_body = if open {
     let mut pop_body = col()
         .key(format!("status/tool-env-pop-body/{session_id}"))
         .w_full()
@@ -1247,6 +1262,10 @@ pub fn tool_env_chips(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 ),
         );
     }
+    pop_body
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
@@ -1417,61 +1436,65 @@ pub fn stop_hold_menu(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             };
         });
 
-    let entries = vec![
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &menu_key,
-            "stop-root",
-            "Stop turn",
-            DropdownMenuItemProps::default().icon(icons::square(12.0, t.fg_secondary)),
-            move |s: &mut State, _tx: &mut Tx| {
-                s.status.active_popover = None;
-                s.rpc.fire::<methods::Cancel>((
-                    sid_stop.clone(),
-                    Some(CancelScope::Root),
-                    Some(CancelReason::Stop),
-                    Some(false),
-                ));
-            },
-        )),
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &menu_key,
-            "stop-hold-queue",
-            "Stop and hold queue",
-            DropdownMenuItemProps::default().icon(icons::clock(12.0, t.status_warning_fg)),
-            move |s: &mut State, _tx: &mut Tx| {
-                s.status.active_popover = None;
-                s.rpc.fire::<methods::Cancel>((
-                    sid_hold.clone(),
-                    Some(CancelScope::Root),
-                    Some(CancelReason::Stop),
-                    Some(true),
-                ));
-            },
-        )),
-        DropdownEntry::Separator,
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &menu_key,
-            "stop-tree",
-            "Stop agent tree",
-            DropdownMenuItemProps {
-                variant: DropdownItemVariant::Destructive,
-                icon: Some(icons::alert_circle(12.0, t.status_danger_fg)),
-                ..DropdownMenuItemProps::default()
-            },
-            move |s: &mut State, _tx: &mut Tx| {
-                s.status.active_popover = None;
-                s.rpc.fire::<methods::Cancel>((
-                    sid_tree.clone(),
-                    Some(CancelScope::Tree),
-                    Some(CancelReason::Stop),
-                    Some(false),
-                ));
-            },
-        )),
-    ];
+    let entries = if open {
+        vec![
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                &menu_key,
+                "stop-root",
+                "Stop turn",
+                DropdownMenuItemProps::default().icon(icons::square(12.0, t.fg_secondary)),
+                move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    s.rpc.fire::<methods::Cancel>((
+                        sid_stop.clone(),
+                        Some(CancelScope::Root),
+                        Some(CancelReason::Stop),
+                        Some(false),
+                    ));
+                },
+            )),
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                &menu_key,
+                "stop-hold-queue",
+                "Stop and hold queue",
+                DropdownMenuItemProps::default().icon(icons::clock(12.0, t.status_warning_fg)),
+                move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    s.rpc.fire::<methods::Cancel>((
+                        sid_hold.clone(),
+                        Some(CancelScope::Root),
+                        Some(CancelReason::Stop),
+                        Some(true),
+                    ));
+                },
+            )),
+            DropdownEntry::Separator,
+            DropdownEntry::Item(dropdown_menu_item(
+                cx,
+                &menu_key,
+                "stop-tree",
+                "Stop agent tree",
+                DropdownMenuItemProps {
+                    variant: DropdownItemVariant::Destructive,
+                    icon: Some(icons::alert_circle(12.0, t.status_danger_fg)),
+                    ..DropdownMenuItemProps::default()
+                },
+                move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    s.rpc.fire::<methods::Cancel>((
+                        sid_tree.clone(),
+                        Some(CancelScope::Tree),
+                        Some(CancelReason::Stop),
+                        Some(false),
+                    ));
+                },
+            )),
+        ]
+    } else {
+        Vec::new()
+    };
 
     dropdown_menu_with(
         cx,

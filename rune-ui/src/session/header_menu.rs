@@ -1154,8 +1154,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         })
         .child(icons::more_horizontal(20.0, t.fg_secondary).group_color(t.foreground));
 
-    let mut entries: Vec<DropdownEntry> = Vec::with_capacity(32);
+    let mut entries: Vec<DropdownEntry> = if open {
+        Vec::with_capacity(32)
+    } else {
+        Vec::new()
+    };
 
+    if open {
     // -----------------------------------------------------------------------
     // 0. Optional tags chip strip
     // -----------------------------------------------------------------------
@@ -1851,6 +1856,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             },
         )));
     }
+    } // end if open
 
     let sid_close = session_id.to_owned();
     let dropdown = dropdown_menu_with(

@@ -1868,18 +1868,55 @@ impl<T: Transport> Worker<T> {
         let batch = std::mem::take(&mut self.event_batch);
         self.event_batch_since = None;
         self.handle.update_if(move |s, tx| {
-            let all_bg_streaming = batch.iter().all(|ev| match ev {
-                crate::wire::Event::AgentEvents(
-                    crate::wire::types::AgentEvent::TextDelta { session, .. }
-                    | crate::wire::types::AgentEvent::ReasoningDelta { session, .. }
-                    | crate::wire::types::AgentEvent::ReasoningDone { session, .. }
-                    | crate::wire::types::AgentEvent::ToolCallProgress { session, .. }
-                    | crate::wire::types::AgentEvent::ToolCallPending { session, .. }
-                    | crate::wire::types::AgentEvent::ToolCallStarted { session, .. }
-                    | crate::wire::types::AgentEvent::ToolCallFinished { session, .. },
-                ) => {
-                    !s.session.slices.contains_key(session.as_str())
-                        && !matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
+            let is_open_session = |session: &str| {
+                s.session.slices.contains_key(session)
+                    || matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
+                    || s.panes.leaves.iter().any(|l| l == session)
+            };
+            let all_bg_only = batch.iter().all(|ev| match ev {
+                crate::wire::Event::AgentEvents(ae) => {
+                    let sess = match ae {
+                        crate::wire::types::AgentEvent::TurnStarted { session, .. }
+                        | crate::wire::types::AgentEvent::TextDelta { session, .. }
+                        | crate::wire::types::AgentEvent::ReasoningDelta { session, .. }
+                        | crate::wire::types::AgentEvent::ReasoningDone { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallPending { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallStarted { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallProgress { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallFinished { session, .. }
+                        | crate::wire::types::AgentEvent::TurnFinished { session, .. }
+                        | crate::wire::types::AgentEvent::Error { session, .. }
+                        | crate::wire::types::AgentEvent::InputQueued { session, .. }
+                        | crate::wire::types::AgentEvent::InputInjected { session, .. }
+                        | crate::wire::types::AgentEvent::InputWithdrawn { session, .. }
+                        | crate::wire::types::AgentEvent::QueueHeld { session, .. }
+                        | crate::wire::types::AgentEvent::QueueReleased { session, .. }
+                        | crate::wire::types::AgentEvent::InputsParked { session, .. }
+                        | crate::wire::types::AgentEvent::MessageDelivered { session, .. }
+                        | crate::wire::types::AgentEvent::ModelChanged { session, .. }
+                        | crate::wire::types::AgentEvent::HarnessModelChanged { session, .. }
+                        | crate::wire::types::AgentEvent::HarnessCommandsChanged {
+                            session, ..
+                        }
+                        | crate::wire::types::AgentEvent::HarnessHook { session, .. }
+                        | crate::wire::types::AgentEvent::EffortChanged { session, .. }
+                        | crate::wire::types::AgentEvent::Compacting { session, .. }
+                        | crate::wire::types::AgentEvent::Compacted { session, .. }
+                        | crate::wire::types::AgentEvent::Harvesting { session, .. }
+                        | crate::wire::types::AgentEvent::Harvested { session, .. }
+                        | crate::wire::types::AgentEvent::SkillsChanged { session, .. }
+                        | crate::wire::types::AgentEvent::Suggestions { session, .. }
+                        | crate::wire::types::AgentEvent::ContextChanged { session, .. }
+                        | crate::wire::types::AgentEvent::TodoChanged { session, .. }
+                        | crate::wire::types::AgentEvent::VisionProgress { session, .. }
+                        | crate::wire::types::AgentEvent::StatusChanged { session, .. }
+                        | crate::wire::types::AgentEvent::ModelUsageChanged { session, .. }
+                        | crate::wire::types::AgentEvent::ContextUsed { session, .. } => {
+                            Some(session.as_str())
+                        }
+                        _ => None,
+                    };
+                    sess.is_some_and(|sid| !is_open_session(sid))
                 }
                 _ => false,
             });
@@ -1889,12 +1926,13 @@ impl<T: Transport> Worker<T> {
             let now_ms = crate::composer_meta::money::now_ms();
             let eff_before =
                 crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_ms);
+            let attn_len = s.sidebar.store.attention.len();
 
             for ev in batch {
                 crate::app::on_event(s, &ev, tx);
             }
 
-            if !all_bg_streaming {
+            if !all_bg_only {
                 return true;
             }
             let now_after = crate::composer_meta::money::now_ms();
@@ -1904,6 +1942,7 @@ impl<T: Transport> Worker<T> {
                 || s.status.current_notice.as_ref().map(|n| n.id.as_str()) != notice_id.as_deref()
                 || s.status.events_blip_until_ms != blip
                 || eff_after != eff_before
+                || s.sidebar.store.attention.len() != attn_len
         });
     }
 

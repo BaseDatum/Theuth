@@ -57,6 +57,7 @@ pub struct SessionIndex {
     mirrored_root_to_proxy: HashMap<String, String>,
     root_chats: HashSet<String>,
     subtrees: HashMap<String, Vec<String>>,
+    children_by_parent: HashMap<String, Vec<String>>,
 }
 
 impl SessionIndex {
@@ -156,7 +157,14 @@ impl SessionIndex {
         }
 
         let mut subtrees: HashMap<String, Vec<String>> = HashMap::new();
+        let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
         for s in sessions {
+            if let Some(parent_id) = s.parent.as_deref() {
+                children_by_parent
+                    .entry(parent_id.to_owned())
+                    .or_default()
+                    .push(s.id.clone());
+            }
             if s.parent.is_none() || !not_advisor(s) || (s.archived && !is_stream(s)) {
                 continue;
             }
@@ -180,6 +188,7 @@ impl SessionIndex {
             mirrored_root_to_proxy,
             root_chats,
             subtrees,
+            children_by_parent,
         }
     }
 
@@ -217,6 +226,35 @@ impl SessionIndex {
     /// `O(1)` slice of session ids in `root_id`'s subtree (empty slice if none).
     pub fn subtree(&self, root_id: &str) -> &[String] {
         self.subtrees.get(root_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// `O(subtree)` BFS of every descendant session id under `root_id` (including archived
+    /// children and works when `root_id` is itself a subagent).
+    pub fn all_descendants<'a>(&'a self, root_id: &'a str) -> Vec<&'a str> {
+        let Some(first) = self.children_by_parent.get(root_id) else {
+            return Vec::new();
+        };
+        let mut seen: HashSet<&'a str> = HashSet::new();
+        seen.insert(root_id);
+        let mut out: Vec<&'a str> = Vec::with_capacity(first.len());
+        let mut idx = 0usize;
+        for child in first {
+            if seen.insert(child.as_str()) {
+                out.push(child.as_str());
+            }
+        }
+        while idx < out.len() {
+            let cur = out[idx];
+            idx += 1;
+            if let Some(children) = self.children_by_parent.get(cur) {
+                for child in children {
+                    if seen.insert(child.as_str()) {
+                        out.push(child.as_str());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// `O(1)` membership test for `id` in the indexed session slice.

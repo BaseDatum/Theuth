@@ -165,7 +165,12 @@ pub fn seed_harvester(session_id: &str, harvester: SessionKnowledgeHarvester) {
 }
 
 fn synthesize_memory(s: &State, session_id: &str) -> SessionMemory {
-    let summary = s.sidebar.store.sessions.iter().find(|x| x.id == session_id);
+    let summary = s
+        .sidebar
+        .store
+        .index
+        .get(session_id, &s.sidebar.store.sessions)
+        .or_else(|| s.sidebar.store.sessions.iter().find(|x| x.id == session_id));
     let slice = s.session.slices.get(session_id);
     let mode = summary
         .map(|sm| sm.memory)

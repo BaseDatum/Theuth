@@ -602,7 +602,13 @@ pub fn resolve_sender(s: &State, from: &str, hint: Option<&str>, dir: &Directory
     }
 
     if let Some(sid) = raw.strip_prefix("session:") {
-        if let Some(info) = s.sidebar.store.sessions.iter().find(|x| x.id == sid) {
+        if let Some(info) = s
+            .sidebar
+            .store
+            .index
+            .get(sid, &s.sidebar.store.sessions)
+            .or_else(|| s.sidebar.store.sessions.iter().find(|x| x.id == sid))
+        {
             let kind = if info.parent.is_some() {
                 SenderKind::Subagent
             } else {

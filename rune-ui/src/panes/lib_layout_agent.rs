@@ -588,7 +588,12 @@ fn session_outside_active_space(s: &State, session: &str) -> Option<String> {
         .iter()
         .find(|l| l.id == s.pickers.active_lens_id)?;
     let projects = active_lens.projects.as_ref()?;
-    let sess = s.sidebar.store.sessions.iter().find(|row| row.id == session)?;
+    let sess = s
+        .sidebar
+        .store
+        .index
+        .get(session, &s.sidebar.store.sessions)
+        .or_else(|| s.sidebar.store.sessions.iter().find(|row| row.id == session))?;
     let sess_project = sess
         .project
         .as_deref()
@@ -632,7 +637,13 @@ fn is_harness_wide_path(path: &str) -> bool {
 
 fn resolve_target_project(s: &State, path: &str, calling_session: &str) -> Option<String> {
     if let Some(sid) = parse_session_view_path(path) {
-        if let Some(sess) = s.sidebar.store.sessions.iter().find(|row| row.id == sid) {
+        if let Some(sess) = s
+            .sidebar
+            .store
+            .index
+            .get(&sid, &s.sidebar.store.sessions)
+            .or_else(|| s.sidebar.store.sessions.iter().find(|row| row.id == sid))
+        {
             return sess
                 .project
                 .as_deref()
@@ -645,9 +656,15 @@ fn resolve_target_project(s: &State, path: &str, calling_session: &str) -> Optio
         if let Some(sess) = s
             .sidebar
             .store
-            .sessions
-            .iter()
-            .find(|row| row.id == calling_session)
+            .index
+            .get(calling_session, &s.sidebar.store.sessions)
+            .or_else(|| {
+                s.sidebar
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|row| row.id == calling_session)
+            })
         {
             return sess
                 .project

@@ -250,9 +250,9 @@ fn view_watching_badge(
     let parent_name = parent_id.and_then(|pid| {
         s.sidebar
             .store
-            .sessions
-            .iter()
-            .find(|r| r.id == pid)
+            .index
+            .get(pid, &s.sidebar.store.sessions)
+            .or_else(|| s.sidebar.store.sessions.iter().find(|r| r.id == pid))
             .map(|r| {
                 if r.title.trim().is_empty() {
                     "Untitled chat".to_owned()

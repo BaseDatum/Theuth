@@ -16,6 +16,8 @@
 #![allow(dead_code, unused_variables)]
 
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use rune::{
     Curve, Cursor, Cx, Easing, El, GrowthSpec, LoopSpec, ScrollPos, ScrollSource, ScrollSpec,
@@ -99,41 +101,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
             );
     };
 
-    let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
-    let pad_x = if ctx.compact { 8.0 } else { 16.0 };
     let row_count = slice.rows.len();
-    let fork_at = fork_divider_row_index(slice);
-    let fork_seq = slice.fork_seq;
-    let parent_label = if fork_at.is_some() {
-        s.sidebar
-            .store
-            .index
-            .get(session_id, &s.sidebar.store.sessions)
-            .or_else(|| {
-                s.sidebar
-                    .store
-                    .sessions
-                    .iter()
-                    .find(|sess| sess.id == session_id)
-            })
-            .and_then(|sess| sess.parent.clone())
-            .unwrap_or_else(|| "s0".to_string())
-    } else {
-        String::new()
-    };
-
-    // Capture a lightweight retyped `Cx` handle so the `virtual_rows` builder closure can pass
-    // `&mut Cx<State>` to every peer card renderer.
-    let base_cx = cx.retype::<State>();
-    let sid_key = session_id.to_string();
-    let sid_build = session_id.to_string();
-    let pane_leaf_owned = ctx.pane_leaf.to_string();
-    let read_only = ctx.read_only;
-    let compact = ctx.compact;
-    let wide = ctx.wide;
-    let pane_width = ctx.pane_width;
-    let parent_for_rows = parent_label.clone();
-
     let effective_prefix = scroll::effective_prefix_version(
         session_id,
         &slice.rows,
@@ -145,22 +113,28 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .trays
         .get(session_id)
         .map_or(0, |tr| tr.held.len());
-    let total_rows = row_count + 1;
+    let mut expanded_hash = 0u64;
+    for k in &slice.expanded_keys {
+        let mut kh = DefaultHasher::new();
+        k.hash(&mut kh);
+        expanded_hash ^= kh.finish();
+    }
     let v_version = (
         (
             slice.rows_version,
             effective_prefix,
             slice.expanded_keys.len(),
+            expanded_hash,
             slice.search_open,
             slice.search_query.as_str(),
             slice.search_match_idx,
             slice.scroll.flash_key.as_deref(),
-            wide,
+            ctx.wide,
         ),
         (
-            compact,
-            read_only,
-            pane_width.round() as i32,
+            ctx.compact,
+            ctx.read_only,
+            ctx.pane_width.min(810.0).round() as i32,
             s.session.approvals.len(),
             s.session.asks.len(),
             s.session.secrets.len(),
@@ -176,7 +150,71 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         ),
     );
 
-    let virtual_list = col()
+    let show_ruler = !ctx.compact && ctx.pane_width >= 540.0;
+    let mut sh = DefaultHasher::new();
+    0x72A0_5C1Du64.hash(&mut sh);
+    v_version.hash(&mut sh);
+    ctx.pane_leaf.hash(&mut sh);
+    row_count.hash(&mut sh);
+    slice.entries.len().hash(&mut sh);
+    slice.loaded.hash(&mut sh);
+    slice.has_more.hash(&mut sh);
+    slice.loading_older.hash(&mut sh);
+    slice.fork_seq.hash(&mut sh);
+    slice.scroll.pinned_bottom.hash(&mut sh);
+    slice.scroll.active_row.hash(&mut sh);
+    slice.scroll.entering_keys.len().hash(&mut sh);
+    show_ruler.hash(&mut sh);
+    cx.system_reduced_motion().hash(&mut sh);
+    rune::is_headless().hash(&mut sh);
+    if let Some(tray) = s.status.trays.get(session_id) {
+        for held in &tray.held {
+            held.preview.hash(&mut sh);
+        }
+    }
+    for step in &slice.next_steps {
+        step.hash(&mut sh);
+    }
+    let stage_version = sh.finish();
+
+    let stage_key = format!("session/{session_id}/transcript-stage");
+    rune::memo(stage_key, stage_version, || {
+        let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
+        let pad_x = if ctx.compact { 8.0 } else { 16.0 };
+        let fork_at = fork_divider_row_index(slice);
+        let fork_seq = slice.fork_seq;
+        let parent_label = if fork_at.is_some() {
+            s.sidebar
+                .store
+                .index
+                .get(session_id, &s.sidebar.store.sessions)
+                .or_else(|| {
+                    s.sidebar
+                        .store
+                        .sessions
+                        .iter()
+                        .find(|sess| sess.id == session_id)
+                })
+                .and_then(|sess| sess.parent.clone())
+                .unwrap_or_else(|| "s0".to_string())
+        } else {
+            String::new()
+        };
+
+        // Capture a lightweight retyped `Cx` handle so the `virtual_rows` builder closure can pass
+        // `&mut Cx<State>` to every peer card renderer.
+        let base_cx = cx.retype::<State>();
+        let sid_key = session_id.to_string();
+        let sid_build = session_id.to_string();
+        let pane_leaf_owned = ctx.pane_leaf.to_string();
+        let read_only = ctx.read_only;
+        let compact = ctx.compact;
+        let wide = ctx.wide;
+        let pane_width = ctx.pane_width;
+        let parent_for_rows = parent_label.clone();
+        let total_rows = row_count + 1;
+
+        let virtual_list = col()
         .key(list_key.clone())
         .w_full()
         .min_w(0.0)
@@ -302,7 +340,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         )
         .virtual_rows_append_only()
         .virtual_rows_version(v_version)
-        .virtual_rows_prefix_version((effective_prefix, row_count));
+        .virtual_rows_prefix_version(effective_prefix)
+        .virtual_overscan(0.5, 0.25);
 
     // Top load-earlier banner/indicator
     let top_header = if slice.loading_older {
@@ -493,8 +532,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     }
 
     // Root transcript stage with overlaid right-edge `Ruler` and floating Jump-to-Latest button.
+    // Note: `rune::memo(stage_key, ...)` assigns the `session/{id}/transcript-stage` key.
     let mut stage = col()
-        .key(format!("session/{session_id}/transcript-stage"))
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -503,7 +542,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .child(scroller);
 
     // Right-edge turn ruler (hidden in compact / narrow panes)
-    if !ctx.compact && ctx.pane_width >= 540.0 {
+    if show_ruler {
         stage = stage.child(
             el()
                 .key(format!("session/{session_id}/ruler-host"))
@@ -559,6 +598,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     }
 
     stage
+    })
 }
 
 fn trigger_load_earlier(s: &mut State, session_id: &str, list_key: &str, tx: &mut Tx) {

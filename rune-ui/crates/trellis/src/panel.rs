@@ -280,11 +280,13 @@ pub fn place_surface_metrics(
         None => 1.0,
     };
 
-    let vp_w = ws.viewport.width.max(1.0);
-    let vp_h = ws.viewport.height.max(1.0);
-    let cap = 1.0_f64
-        .max(body_w / safe / (2.0 * vp_w))
-        .max(body_h / safe / (2.0 * vp_h));
+    let cap = if ws.viewport.width >= 1.0 && ws.viewport.height >= 1.0 {
+        1.0_f64
+            .max(body_w / safe / (2.0 * ws.viewport.width))
+            .max(body_h / safe / (2.0 * ws.viewport.height))
+    } else {
+        1.0
+    };
 
     let raw_w = body_w / safe / cap;
     let raw_h = body_h / safe / cap;

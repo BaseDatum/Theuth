@@ -502,8 +502,8 @@ pub fn rebuild_rows(s: &mut State, session_id: &str, bump_prefix: bool) {
     subtree_ids.insert(session_id.to_owned());
 
     if s.sidebar.store.index.len() == s.sidebar.store.sessions.len() {
-        for desc_id in s.sidebar.store.index.subtree(session_id) {
-            if subtree_ids.insert(desc_id.clone())
+        for desc_id in s.sidebar.store.index.all_descendants(session_id) {
+            if subtree_ids.insert(desc_id.to_owned())
                 && let Some(sum) = s
                     .sidebar
                     .store

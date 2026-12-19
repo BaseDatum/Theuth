@@ -511,11 +511,6 @@ fn desk_tile(
         .fill(dot_color)
         .pin(None, Some(6.0), Some(6.0), None)
         .a11y_hidden();
-    let dot_el = if busy {
-        crate::sidebar::indicators::animate_pulse(dot_el)
-    } else {
-        dot_el
-    };
 
     let mut tile = el()
         .key(format!("sidebar/desks/tile/{}", desk.name))
