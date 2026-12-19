@@ -626,7 +626,7 @@ pub fn session_item_row(
     }
 
     if is_unread {
-        line1 = line1.child(el().size(6.0, 6.0).radius(9999.0).fill(t.fg_accent));
+        line1 = line1.child(pulse_dot(6.0, t.fg_accent));
     }
 
     // Leading glyph (`14px`): live activity takes precedence; otherwise pin (when pinned) and/or external harness.

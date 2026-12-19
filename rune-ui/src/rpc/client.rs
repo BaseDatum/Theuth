@@ -1869,9 +1869,15 @@ impl<T: Transport> Worker<T> {
         self.event_batch_since = None;
         self.handle.update_if(move |s, tx| {
             let is_open_session = |session: &str| {
-                s.session.slices.contains_key(session)
-                    || matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
-                    || s.panes.leaves.iter().any(|l| l == session)
+                let in_main = if !s.panes.leaves.is_empty() {
+                    s.panes.leaves.iter().any(|l| l == session)
+                } else {
+                    matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
+                };
+                in_main
+                    || s.panes.popouts.values().any(|p| {
+                        matches!(p, crate::panes::PopoutTarget::Session(sid) if sid == session)
+                    })
             };
             let all_bg_only = batch.iter().all(|ev| match ev {
                 crate::wire::Event::AgentEvents(ae) => {
@@ -1921,6 +1927,7 @@ impl<T: Transport> Worker<T> {
                 _ => false,
             });
             let rows_v = s.sidebar.store.rows_version;
+            let activities_v = s.sidebar.store.activities_version;
             let notice_id = s.status.current_notice.as_ref().map(|n| n.id.clone());
             let blip = s.status.events_blip_until_ms;
             let now_ms = crate::composer_meta::money::now_ms();
@@ -1933,16 +1940,21 @@ impl<T: Transport> Worker<T> {
             }
 
             if !all_bg_only {
-                return true;
+                true
+            } else {
+                let now_after = crate::composer_meta::money::now_ms();
+                let eff_after =
+                    crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_after);
+                let activity_visible =
+                    s.sidebar.shell.open || s.sidebar.rail.open_popover.is_some();
+                s.sidebar.store.rows_version != rows_v
+                    || (activity_visible && s.sidebar.store.activities_version != activities_v)
+                    || s.status.current_notice.as_ref().map(|n| n.id.as_str())
+                        != notice_id.as_deref()
+                    || s.status.events_blip_until_ms != blip
+                    || eff_after != eff_before
+                    || s.sidebar.store.attention.len() != attn_len
             }
-            let now_after = crate::composer_meta::money::now_ms();
-            let eff_after =
-                crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_after);
-            s.sidebar.store.rows_version != rows_v
-                || s.status.current_notice.as_ref().map(|n| n.id.as_str()) != notice_id.as_deref()
-                || s.status.events_blip_until_ms != blip
-                || eff_after != eff_before
-                || s.sidebar.store.attention.len() != attn_len
         });
     }
 

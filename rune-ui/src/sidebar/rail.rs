@@ -13,7 +13,7 @@ use crate::composer_meta::money;
 use crate::icons;
 use crate::new_chat::pickers::defaults::{Lens, MAIN_ID};
 use crate::new_chat::pickers::project_style::project_icon;
-use crate::sidebar::indicators::thinking_indicator;
+use crate::sidebar::indicators::{pulse_dot, thinking_indicator};
 use crate::sidebar::rail_popover::rail_tip;
 use crate::sidebar::session_tree::{self, Row};
 use crate::sidebar::desks;
@@ -613,7 +613,7 @@ fn running_corner_dot(t: &Tok, bottom_right: bool) -> El {
         .fill(t.sidebar)
         .center()
         .a11y_hidden()
-        .child(el().size(6.0, 6.0).radius(9999.0).fill(t.status_success_fg));
+        .child(pulse_dot(6.0, t.status_success_fg));
     ring = if bottom_right {
         ring.pin(None, None, Some(3.0), Some(3.0))
     } else {
@@ -962,6 +962,7 @@ pub fn rail_desks(s: &State, cx: &mut Cx<State>) -> Option<El> {
         let kind = RailPopoverKind::Desk(agent_name.clone());
         let is_open = s.sidebar.rail.open_popover.as_ref() == Some(&kind);
         let is_active = is_desk_active(s, agent);
+        let is_working = is_desk_working(s, agent);
         let is_opening =
             s.sidebar.desks.opening_agent.as_deref() == Some(agent_name.as_str());
         let status_word = desk_status_label(s, agent);
@@ -981,7 +982,11 @@ pub fn rail_desks(s: &State, cx: &mut Cx<State>) -> Option<El> {
             monogram_el = crate::sidebar::indicators::animate_pulse(monogram_el);
         }
 
-        let status_dot = el().size(6.0, 6.0).radius(9999.0).fill(dot_color);
+        let status_dot = if is_working {
+            pulse_dot(6.0, dot_color)
+        } else {
+            el().size(6.0, 6.0).radius(9999.0).fill(dot_color)
+        };
         let badge = el()
             .size(10.0, 10.0)
             .radius(9999.0)

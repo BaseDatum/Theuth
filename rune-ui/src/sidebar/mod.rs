@@ -126,6 +126,9 @@ fn is_session_thinking(s: &State, id: &str) -> bool {
 /// O(1) when idle (`active_roots.is_empty()`), and bounded to the small `active_roots` set + their
 /// subtrees via `s.sidebar.store.index` when active (never scans all `sessions`).
 fn has_visible_thinking(s: &State) -> bool {
+    if indicators::is_reduced_motion() {
+        return false;
+    }
     if !s.sidebar.shell.open && !s.sidebar.shell.rail_enabled {
         return false;
     }
@@ -235,5 +238,6 @@ pub fn set_open(s: &mut State, open: bool) {
 
 /// Render the desktop left sidebar (expanded or 56 pt icon rail) plus sidebar-owned overlay portals.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    indicators::set_reduced_motion(cx.system_reduced_motion());
     app_sidebar::view(s, cx)
 }

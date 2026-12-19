@@ -127,12 +127,43 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         s.session.cells.output_files.len(),
         s.session.cells.confirm_line.is_some(),
     );
+    let approvals_here = s
+        .session
+        .approvals
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let asks_here = s
+        .session
+        .asks
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let secrets_here = s
+        .session
+        .secrets
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let forms_here = s
+        .session
+        .forms
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let access_notes_here = !s.session.editors.access_notes.is_empty()
+        && s.session.editors.access_notes.keys().any(|aid| {
+            s.session
+                .approvals
+                .get(aid)
+                .is_some_and(|a| a.session_id == session_id)
+        });
     let interactive_bypass = s.session.editors.user_edit.contains_key(session_id)
-        || !s.session.editors.access_notes.is_empty()
-        || !s.session.approvals.is_empty()
-        || !s.session.asks.is_empty()
-        || !s.session.secrets.is_empty()
-        || !s.session.forms.is_empty()
+        || access_notes_here
+        || approvals_here > 0
+        || asks_here > 0
+        || secrets_here > 0
+        || forms_here > 0
         || s.session.media_lightboxes.contains_key(session_id)
         || s.session.cells.confirm_line.is_some();
 
@@ -152,10 +183,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
             ctx.compact,
             ctx.read_only,
             ctx.pane_width.min(810.0).round() as i32,
-            s.session.approvals.len(),
-            s.session.asks.len(),
-            s.session.secrets.len(),
-            s.session.forms.len(),
+            approvals_here,
+            asks_here,
+            secrets_here,
+            forms_here,
             slice.running,
             cx.system_dark(),
         ),

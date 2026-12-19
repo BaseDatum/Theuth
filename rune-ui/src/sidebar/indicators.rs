@@ -41,6 +41,16 @@ thread_local! {
     /// Last applied eclipse `dx` so flat hold plateaus (`0.46..0.70`, `0.94..1.00`) avoid
     /// redundant SVG re-tessellation and redraw triggers.
     static THINKING_LAST_DX: Cell<f32> = const { Cell::new(f32::NAN) };
+    /// System reduced-motion flag mirrored from `Cx::system_reduced_motion()` in `sidebar::view`.
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.with(|c| c.set(reduced));
+}
+
+pub(crate) fn is_reduced_motion() -> bool {
+    REDUCED_MOTION.with(Cell::get)
 }
 
 #[inline]
@@ -105,7 +115,7 @@ fn thinking_live_shape(color: Color) -> LiveShape {
 /// Advance all cached `thinking_indicator` [`LiveShape`] handles in place at 30 fps (every 33 ms)
 /// with zero view commits or layout passes. No-op in headless mode (`dx = 1.2`).
 pub(crate) fn tick_thinking_live(now_ms: u64) {
-    if rune::is_headless() {
+    if rune::is_headless() || is_reduced_motion() {
         return;
     }
     let prev = THINKING_LAST_TICK_MS.with(Cell::get);
@@ -150,7 +160,11 @@ pub(crate) fn next_thinking_tick_ms(now_ms: u64) -> u64 {
 
 /// Apply Tailwind's `animate-pulse` (2 s opacity wave `1.0 -> 0.45 -> 1.0`) to any element.
 pub(crate) fn animate_pulse(node: El) -> El {
-    node.looping(LoopSpec::opacity(2.0, 0.0, 0.45, 1.0))
+    if is_reduced_motion() {
+        node
+    } else {
+        node.looping(LoopSpec::opacity(2.0, 0.0, 0.45, 1.0))
+    }
 }
 
 /// Reed-pen bar for `ThetaGlyph` (`GLYPH_BAR` in `Mark.tsx`, rendered at 0.55 alpha).
@@ -328,10 +342,12 @@ pub fn harvest_indicator(size: f32, color: Color) -> El {
         .view_box(24.0, 24.0)
         .fill_svg_with(ECLIPSE_CRESCENT_SVG, FillRule::EvenOdd, color);
 
-    let crescent = canvas(crescent_shape)
+    let mut crescent = canvas(crescent_shape)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .a11y_hidden()
-        .looping(LoopSpec::rotation(1.2));
+        .a11y_hidden();
+    if !is_reduced_motion() {
+        crescent = crescent.looping(LoopSpec::rotation(1.2));
+    }
 
     el().size(size, size)
         .a11y_hidden()
@@ -350,8 +366,8 @@ pub fn pty_icon(live: bool, size: f32, color: Color) -> El {
         .with_cap(LineCap::Round)
         .with_join(LineJoin::Round);
 
-    if !live {
-        let cursor_color = color.alpha(color.a * 0.65);
+    if !live || is_reduced_motion() {
+        let cursor_color = if live { color } else { color.alpha(color.a * 0.65) };
         let shape = Shape::new()
             .view_box(24.0, 24.0)
             .stroke_svg_styled(PTY_FRAME_SVG, 2.0, &stroke, color)

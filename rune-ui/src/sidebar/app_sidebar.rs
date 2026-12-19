@@ -226,6 +226,7 @@ pub fn set_open(s: &mut State, open: bool) {
     s.sidebar.shell.open = open;
     let target = s.sidebar.shell.target_width();
     s.sidebar.shell.set_display_width_immediate(target);
+    s.panes.ws.first_panel_start_inset = crate::panes::lib_tile_shell::corner_tab_inset(s);
     crate::sidebar::sync_header_flags(s);
     crate::sidebar::prefs::save_state(s);
 }
@@ -1193,8 +1194,108 @@ fn expanded_sidebar_body(s: &State, cx: &mut Cx<State>) -> El {
         .child(crate::new_chat::pickers::project_style::project_style_dialog(s, cx))
 }
 
+fn collapsed_rail_memo_version(s: &State, cx: &Cx<State>) -> u64 {
+    let anim_w = s.sidebar.shell.effective_width();
+    let any_transient = rune::is_headless()
+        || s.sidebar.shell.dragging
+        || s.sidebar.shell.engine_menu_open
+        || s.sidebar.shell.rail_tip_key.is_some()
+        || (anim_w - SIDEBAR_WIDTH_ICON).abs() >= 0.5
+        || s.sidebar.rail.open_popover.is_some()
+        || s.sidebar.library.open
+        || s.sidebar.spaces.popover_open
+        || s.sidebar.spaces.switcher_open
+        || s.sidebar.spaces.editor_open
+        || s.sidebar.spaces.archive_confirm_id.is_some()
+        || s.sidebar.spaces.delete_confirm_id.is_some()
+        || s.sidebar.menu.open_target.is_some()
+        || s.sidebar.menu.delete_confirm_id.is_some()
+        || s.sidebar.list.project_menu_target.is_some()
+        || s.pickers.style_dialog_project.is_some();
+    if any_transient {
+        return SIDEBAR_MEMO_NONCE.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let mut h = DefaultHasher::new();
+    0x51DE_8A11u64.hash(&mut h);
+    cx.system_dark().hash(&mut h);
+    cx.system_reduced_transparency().hash(&mut h);
+    cx.system_reduced_motion().hash(&mut h);
+    s.sidebar.shell.active_nav_stub.hash(&mut h);
+    s.sidebar.shell.update_ready.hash(&mut h);
+    s.sidebar.shell.app_version.hash(&mut h);
+    match &s.route {
+        Route::NewChat => 0u8.hash(&mut h),
+        Route::Session(id) => {
+            1u8.hash(&mut h);
+            id.hash(&mut h);
+        }
+    }
+    std::mem::discriminant(&s.conn).hash(&mut h);
+    s.sidebar.rail.show_all_projects.hash(&mut h);
+
+    let st = &s.sidebar.store;
+    st.rows_version.hash(&mut h);
+    st.sessions.len().hash(&mut h);
+    st.running_elsewhere.hash(&mut h);
+    st.rail_elsewhere.hash(&mut h);
+    st.attention.len().hash(&mut h);
+    st.active_roots.len().hash(&mut h);
+    for id in &st.active_roots {
+        id.hash(&mut h);
+    }
+    s.sidebar.desks.active_desk_agent.hash(&mut h);
+    s.sidebar.desks.agents.len().hash(&mut h);
+    for a in &s.sidebar.desks.agents {
+        a.file.name.hash(&mut h);
+        a.desk.hash(&mut h);
+        a.open_tasks.hash(&mut h);
+        a.held_wakes.hash(&mut h);
+        std::mem::discriminant(&a.status).hash(&mut h);
+    }
+    s.sidebar.desks.decks.len().hash(&mut h);
+    for d in &s.sidebar.desks.decks {
+        d.id.hash(&mut h);
+        d.title.hash(&mut h);
+        d.project.hash(&mut h);
+        d.stale.hash(&mut h);
+        d.pin.is_some().hash(&mut h);
+        std::mem::discriminant(&d.state).hash(&mut h);
+    }
+    s.pickers.active_lens_id.hash(&mut h);
+    s.pickers.lenses.len().hash(&mut h);
+    for l in &s.pickers.lenses {
+        l.id.hash(&mut h);
+        l.name.hash(&mut h);
+        l.icon.hash(&mut h);
+        l.color.hash(&mut h);
+        l.archived.hash(&mut h);
+        l.projects.as_ref().map(Vec::len).hash(&mut h);
+    }
+    s.pickers.projects.len().hash(&mut h);
+    for p in &s.pickers.projects {
+        p.name.hash(&mut h);
+        p.status.hash(&mut h);
+        p.icon.hash(&mut h);
+        p.color.hash(&mut h);
+    }
+    s.pickers.project_styles.len().hash(&mut h);
+    for (k, v) in &s.pickers.project_styles {
+        k.hash(&mut h);
+        v.color.hash(&mut h);
+        v.icon.hash(&mut h);
+    }
+    has_multiple_engines(s).hash(&mut h);
+    h.finish() | (1u64 << 63)
+}
+
 /// Collapsed 56 pt icon rail (`!s.sidebar.shell.open && s.sidebar.shell.rail_enabled`).
 fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
+    let version = collapsed_rail_memo_version(s, cx);
+    rune::memo("sidebar/rail/root", version, || collapsed_rail_body(s, cx))
+}
+
+fn collapsed_rail_body(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let glass = is_glass(cx);
     let bg = if glass {
@@ -1448,8 +1549,8 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         .child(footer);
 
     let anim_w = s.sidebar.shell.effective_width();
+    // Note: `rune::memo("sidebar/rail/root", ...)` assigns the `"sidebar/rail/root"` key to this root.
     let mut rail_root = el()
-        .key("sidebar/rail/root")
         .w(anim_w)
         .h_full()
         .min_h(0.0)

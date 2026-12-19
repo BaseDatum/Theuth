@@ -591,8 +591,10 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
         }
         let v_ver = (
             rows_version,
+            s.sidebar.store.activities_version,
             active_route_id,
             dark,
+            cx.system_reduced_motion(),
             s.sidebar.list.selected_ids.len(),
             sel_hash,
             s.sidebar.item.editing_id.as_deref(),
