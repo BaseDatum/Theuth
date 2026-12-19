@@ -114,8 +114,7 @@ pub fn engine_switcher(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
             TooltipOptions::default().side(Side::Right),
         )
     } else {
-        // Expanded header ghost button:
-        // `h-9 min-w-0 gap-2 rounded-lg px-2.5 font-medium text-fg-secondary`
+        // Expanded header ghost button (`h-9 min-w-0 rounded-lg font-medium text-fg-secondary`).
         row()
             .key(format!("{menu_key}/trigger"))
             .role("button")
@@ -126,11 +125,13 @@ pub fn engine_switcher(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
             .hover_group()
             .cursor(Cursor::Pointer)
             .h(36.0)
+            .shrink()
             .min_w(0.0)
             .max_w(160.0)
-            .px(10.0)
-            .gap(8.0)
+            .px(4.0)
+            .gap(4.0)
             .items_center()
+            .clip_x()
             .radius(t.radius)
             .fill(if open { hover_bg } else { Color::TRANSPARENT })
             .hover_fill(hover_bg)
@@ -142,10 +143,11 @@ pub fn engine_switcher(s: &State, cx: &mut Cx<State>, compact: bool) -> El {
                     .color(t.fg_secondary)
                     .group_color(t.foreground)
                     .truncate()
+                    .shrink()
                     .min_w(0.0),
             )
             .child(
-                icons::chevron_down(16.0, t.fg_secondary.alpha(0.7))
+                icons::chevron_down(14.0, t.fg_secondary.alpha(0.7))
                     .group_color(t.foreground),
             )
     };

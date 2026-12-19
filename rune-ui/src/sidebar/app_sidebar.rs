@@ -542,29 +542,33 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
 
     // ── Header (`h-[52px]`, `pl-20` on macOS to clear traffic lights) ──
     let header_pl = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
-    let mut header = row()
-        .key("sidebar/header")
-        .w_full()
-        .h(52.0)
+    let mut left_slot = row()
+        .key("sidebar/header/left")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
         .items_center()
-        .gap(4.0)
-        .pl(header_pl)
-        .pr(8.0)
-        .py(8.0);
+        .clip_x();
 
     if has_multiple_engines(s) {
-        header = header.child(engine_switcher(s, cx, false));
+        left_slot = left_slot.child(engine_switcher(s, cx, false));
     }
 
     // Window drag region ONLY on the empty flex spacer — never on buttons!
-    header = header
-        .child(
-            el().key("sidebar/header/drag")
-                .grow(1.0)
-                .h_full()
-                .min_w(0.0)
-                .window_drag(),
-        )
+    left_slot = left_slot.child(
+        el().key("sidebar/header/drag")
+            .grow(1.0)
+            .shrink()
+            .h_full()
+            .min_w(0.0)
+            .window_drag(),
+    );
+
+    // Exact match for React `<div className="ml-auto flex shrink-0 items-center">` (0 gap).
+    let actions_cluster = row()
+        .key("sidebar/header/actions")
+        .items_center()
         .child(sidebar_search_trigger(s, cx, "sidebar/search", false))
         .child(header_icon_button(
             cx,
@@ -589,6 +593,19 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
                 toggle(st, tx);
             },
         ));
+
+    let header = row()
+        .key("sidebar/header")
+        .w_full()
+        .min_w(0.0)
+        .h(52.0)
+        .items_center()
+        .pl(header_pl)
+        .pr(8.0)
+        .py(8.0)
+        .clip_x()
+        .child(left_slot)
+        .child(actions_cluster);
 
     // ── Top Navigation Menu (`px-1.5 gap-1`) ──
     let nav_icon_col = |active: bool| {
