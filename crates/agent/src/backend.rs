@@ -1104,162 +1104,235 @@ impl Backend {
 
     /// Like [`Self::stream_with_owner`], recording response headers into `limits`
     /// using `clock` so callers with an injectable clock observe matching timestamps.
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn stream_with_context(
-        &self,
-        resolved: &Resolved,
+    pub(crate) fn stream_with_context<'a>(
+        &'a self,
+        resolved: &'a Resolved,
         req: ChatRequest,
-        opts: &ChatOptions,
+        opts: &'a ChatOptions,
         session: SessionId,
         owner_turn_session: Option<SessionId>,
         limits: crate::limits::LimitsHub,
         clock: std::sync::Arc<dyn crate::clock::ParkClock>,
-    ) -> Result<EventStream, String> {
-        let gate = match self {
-            Backend::Genai { auth, .. } => auth.pause_all.as_ref(),
-            Backend::Cursor { pause_all, .. } => pause_all.as_ref(),
-        };
-        if let Some(gate) = gate
-            && gate.is_paused()
-            && !owner_turn_session.is_some_and(|s| gate.is_owner_driven(s))
-        {
-            return Err(runtime::PAUSED_ERROR.to_owned());
-        }
-        let reply = opts
-            .max_tokens
-            .or_else(|| resolved.model.as_ref().map(|m| m.limit.output))
-            .map_or(0, u64::from);
-        crate::tokens::preflight(resolved, &req, reply)?;
-        // R2-4: images/PDFs count flat, not per byte — the learner sees text only.
-        let (bytes, flat) = crate::tokens::request_size(&req);
-        let id = resolved.id.clone();
-        match self {
-            Backend::Cursor {
-                oauth: store,
-                login,
-                pause_all: _,
-            } => {
-                let t = store.access(login).await?;
-                // 194: the request's explicit effort (no default is set for
-                // Cursor, `frame::default_effort`) replaces the slug's reasoning.
-                let effort = opts.reasoning_effort.as_ref();
-                chat_stream(
-                    &t.access_token,
-                    slug(resolved),
-                    effort,
-                    req,
-                    &session.to_string(),
-                )
-                .await
+    ) -> futures::future::BoxFuture<'a, Result<EventStream, String>> {
+        Box::pin(async move {
+            let gate = match self {
+                Backend::Genai { auth, .. } => auth.pause_all.as_ref(),
+                Backend::Cursor { pause_all, .. } => pause_all.as_ref(),
+            };
+            if let Some(gate) = gate
+                && gate.is_paused()
+                && !owner_turn_session.is_some_and(|s| gate.is_owner_driven(s))
+            {
+                return Err(runtime::PAUSED_ERROR.to_owned());
             }
-            Backend::Genai { client, auth } => {
-                let GenaiCall {
-                    client,
-                    mut target,
-                    mut kind,
-                    label,
-                    limit_auth,
-                    subscription,
-                    ..
-                } = genai_request(client, resolved, auth).await?;
-                let mut req = req;
-                crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
-                // Images over this provider's limit are downscaled in this copy of the
-                // request; the history and the stored attachment stay as they were.
-                if crate::wire_images::needs_fit(&mut req, kind) {
-                    req = tokio::task::spawn_blocking(move || {
-                        crate::wire_images::fit_request(&mut req, kind);
-                        req
-                    })
+            let reply = opts
+                .max_tokens
+                .or_else(|| resolved.model.as_ref().map(|m| m.limit.output))
+                .map_or(0, u64::from);
+            crate::tokens::preflight(resolved, &req, reply)?;
+            // R2-4: images/PDFs count flat, not per byte — the learner sees text only.
+            let (bytes, flat) = crate::tokens::request_size(&req);
+            let id = resolved.id.clone();
+            match self {
+                Backend::Cursor {
+                    oauth: store,
+                    login,
+                    pause_all: _,
+                } => {
+                    let t = store.access(login).await?;
+                    // 194: the request's explicit effort (no default is set for
+                    // Cursor, `frame::default_effort`) replaces the slug's reasoning.
+                    let effort = opts.reasoning_effort.as_ref();
+                    chat_stream(
+                        &t.access_token,
+                        slug(resolved),
+                        effort,
+                        req,
+                        &session.to_string(),
+                    )
                     .await
-                    .map_err(|e| format!("image downscale failed: {e}"))?;
                 }
-                // An Anthropic subscription call is shaped as Claude Code's
-                // (`claude_code::wire`); the reply gets theuth's tool names back.
-                let (mut req, names) = if subscription {
-                    let (req, names) = crate::claude_code::global().current().wire.outgoing(req);
-                    (req, Some(names))
-                } else {
-                    (req, None)
-                };
-                if kind == AdapterKind::OpenAIResp {
-                    reshape_for_responses(&mut req);
-                }
-                let tap = crate::limits::HeaderTap::with_hub_and_clock(
-                    &label,
-                    limit_auth,
-                    slug(resolved),
-                    limits,
-                    clock,
-                );
-                // Go with a key: its headers, and its reported charge read off the frames.
-                let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
-                    .then(|| auth.opencode_go_key())
-                    .flatten();
-                let (base_sink, go_cost): (std::sync::Arc<dyn ChatFrameSink>, _) = match go_key {
-                    Some(_) => {
-                        let c = std::sync::Arc::new(GoCost {
-                            tap,
-                            usd: parking_lot::Mutex::new(None),
-                        });
-                        (c.clone(), Some(c))
-                    }
-                    None => (tap, None),
-                };
-                // Default usage capture on for every streaming call unless the caller explicitly
-                // disabled it (`Some(false)`), so OpenAI-compatible adapters always send
-                // `stream_options: {"include_usage": true}` and parse the trailing usage chunk.
-                let opts = if opts.capture_usage.is_none() {
-                    opts.clone().with_capture_usage(true)
-                } else {
-                    opts.clone()
-                };
-                let capture_usage = opts.capture_usage != Some(false);
-                let opts = thought_connection(reply_cap(opts, resolved), &label);
-                let opts = openrouter_options(resolved, &auth.openrouter, opts);
-                let mut opts = match &go_key {
-                    Some(k) => go_headers(session, k, opts),
-                    None => opts,
-                };
-                opts.reasoning_effort =
-                    resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
-                let mut retried_responses = false;
-                let mut retried_none = false;
-                let (buffered, stream, openai_usage) = loop {
-                    let (attempt_sink, openai_usage) =
-                        if capture_usage && is_openai_chat_adapter(kind) {
-                            let u = std::sync::Arc::new(OpenAiUsageTap {
-                                inner: base_sink.clone(),
-                                usage: parking_lot::Mutex::new(None),
-                            });
-                            (u.clone() as std::sync::Arc<dyn ChatFrameSink>, Some(u))
-                        } else {
-                            (base_sink.clone(), None)
-                        };
-                    let attempt_opts = opts.clone().with_raw_frame_sink_arc(attempt_sink);
-                    let can_retry = (!retried_responses && kind == AdapterKind::OpenAI)
-                        || (!retried_none
-                            && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
-                            && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero)));
-                    let attempt_req = if can_retry {
-                        req.clone()
-                    } else {
-                        std::mem::take(&mut req)
-                    };
-                    let mut resp = match client
-                        .exec_chat_stream(target.clone(), attempt_req, Some(&attempt_opts))
+                Backend::Genai { client, auth } => {
+                    let GenaiCall {
+                        client,
+                        mut target,
+                        mut kind,
+                        label,
+                        limit_auth,
+                        subscription,
+                        ..
+                    } = genai_request(client, resolved, auth).await?;
+                    let mut req = req;
+                    crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
+                    // Images over this provider's limit are downscaled in this copy of the
+                    // request; the history and the stored attachment stay as they were.
+                    if crate::wire_images::needs_fit(&mut req, kind) {
+                        req = tokio::task::spawn_blocking(move || {
+                            crate::wire_images::fit_request(&mut req, kind);
+                            req
+                        })
                         .await
+                        .map_err(|e| format!("image downscale failed: {e}"))?;
+                    }
+                    // An Anthropic subscription call is shaped as Claude Code's
+                    // (`claude_code::wire`); the reply gets theuth's tool names back.
+                    let (mut req, names) = if subscription {
+                        let (req, names) =
+                            crate::claude_code::global().current().wire.outgoing(req);
+                        (req, Some(names))
+                    } else {
+                        (req, None)
+                    };
+                    if kind == AdapterKind::OpenAIResp {
+                        reshape_for_responses(&mut req);
+                    }
+                    let tap = crate::limits::HeaderTap::with_hub_and_clock(
+                        &label,
+                        limit_auth,
+                        slug(resolved),
+                        limits,
+                        clock,
+                    );
+                    // Go with a key: its headers, and its reported charge read off the frames.
+                    let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
+                        .then(|| auth.opencode_go_key())
+                        .flatten();
+                    let (base_sink, go_cost): (std::sync::Arc<dyn ChatFrameSink>, _) = match go_key
                     {
-                        Ok(r) => r,
-                        Err(e) => {
-                            let err = provider_error(e);
+                        Some(_) => {
+                            let c = std::sync::Arc::new(GoCost {
+                                tap,
+                                usd: parking_lot::Mutex::new(None),
+                            });
+                            (c.clone(), Some(c))
+                        }
+                        None => (tap, None),
+                    };
+                    // Default usage capture on for every streaming call unless the caller explicitly
+                    // disabled it (`Some(false)`), so OpenAI-compatible adapters always send
+                    // `stream_options: {"include_usage": true}` and parse the trailing usage chunk.
+                    let opts = if opts.capture_usage.is_none() {
+                        opts.clone().with_capture_usage(true)
+                    } else {
+                        opts.clone()
+                    };
+                    let capture_usage = opts.capture_usage != Some(false);
+                    let opts = thought_connection(reply_cap(opts, resolved), &label);
+                    let opts = openrouter_options(resolved, &auth.openrouter, opts);
+                    let mut opts = match &go_key {
+                        Some(k) => go_headers(session, k, opts),
+                        None => opts,
+                    };
+                    opts.reasoning_effort =
+                        resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                    let mut retried_responses = false;
+                    let mut retried_none = false;
+                    let (buffered, stream, openai_usage) = loop {
+                        let (attempt_sink, openai_usage) =
+                            if capture_usage && is_openai_chat_adapter(kind) {
+                                let u = std::sync::Arc::new(OpenAiUsageTap {
+                                    inner: base_sink.clone(),
+                                    usage: parking_lot::Mutex::new(None),
+                                });
+                                (u.clone() as std::sync::Arc<dyn ChatFrameSink>, Some(u))
+                            } else {
+                                (base_sink.clone(), None)
+                            };
+                        let attempt_opts = opts.clone().with_raw_frame_sink_arc(attempt_sink);
+                        let can_retry = (!retried_responses && kind == AdapterKind::OpenAI)
+                            || (!retried_none
+                                && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                                && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero)));
+                        let attempt_req = if can_retry {
+                            req.clone()
+                        } else {
+                            std::mem::take(&mut req)
+                        };
+                        let mut resp = match client
+                            .exec_chat_stream(target.clone(), attempt_req, Some(&attempt_opts))
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => {
+                                let err = provider_error(e);
+                                if !retried_responses
+                                    && kind == AdapterKind::OpenAI
+                                    && needs_responses_api_error(&err)
+                                {
+                                    tracing::info!(
+                                        model = %resolved.id,
+                                        "chat completions rejected with /v1/responses hint; retrying on Responses API"
+                                    );
+                                    remember_responses_model(resolved);
+                                    kind = AdapterKind::OpenAIResp;
+                                    target.model = ModelIden::new(
+                                        AdapterKind::OpenAIResp,
+                                        target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
+                                    );
+                                    reshape_for_responses(&mut req);
+                                    opts.reasoning_effort = resolve_effort_for_wire(
+                                        resolved,
+                                        kind,
+                                        opts.reasoning_effort,
+                                    );
+                                    retried_responses = true;
+                                    continue;
+                                }
+                                if !retried_none
+                                    && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                                    && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero))
+                                    && unsupported_none_effort_error(&err)
+                                {
+                                    tracing::info!(
+                                        model = %resolved.id,
+                                        "model rejected reasoning_effort 'none'; retrying with effort omitted"
+                                    );
+                                    remember_no_none_effort(resolved);
+                                    opts.reasoning_effort = None;
+                                    retried_none = true;
+                                    continue;
+                                }
+                                if let Some(n) = crate::compact::overflow_numbers(&err) {
+                                    crate::tokens::learn(
+                                        &resolved.id,
+                                        bytes,
+                                        flat,
+                                        u64::from(n.prompt),
+                                    );
+                                }
+                                return Err(err);
+                            }
+                        };
+                        if !can_retry {
+                            break (Vec::new(), resp.stream, openai_usage);
+                        }
+                        // `EventSourceStream` emits a synthetic `ChatStreamEvent::Start` before
+                        // polling the underlying HTTP stream, so HTTP 400 errors arrive right
+                        // after `Start`. Drain past `Start` while a fallback retry is possible.
+                        let mut buffered: Vec<Result<ChatStreamEvent, String>> = Vec::new();
+                        let first_err = loop {
+                            match resp.stream.next().await {
+                                Some(Ok(ev @ ChatStreamEvent::Start)) => buffered.push(Ok(ev)),
+                                Some(Ok(ev)) => {
+                                    buffered.push(Ok(ev));
+                                    break None;
+                                }
+                                Some(Err(e)) => break Some(provider_error(e)),
+                                None => break None,
+                            }
+                        };
+                        if let Some(err) = first_err {
                             if !retried_responses
                                 && kind == AdapterKind::OpenAI
                                 && needs_responses_api_error(&err)
                             {
                                 tracing::info!(
                                     model = %resolved.id,
-                                    "chat completions rejected with /v1/responses hint; retrying on Responses API"
+                                    "chat completions stream rejected with /v1/responses hint; retrying on Responses API"
                                 );
                                 remember_responses_model(resolved);
                                 kind = AdapterKind::OpenAIResp;
@@ -1280,7 +1353,7 @@ impl Backend {
                             {
                                 tracing::info!(
                                     model = %resolved.id,
-                                    "model rejected reasoning_effort 'none'; retrying with effort omitted"
+                                    "model stream rejected reasoning_effort 'none'; retrying with effort omitted"
                                 );
                                 remember_no_none_effort(resolved);
                                 opts.reasoning_effort = None;
@@ -1295,94 +1368,37 @@ impl Backend {
                                     u64::from(n.prompt),
                                 );
                             }
-                            return Err(err);
+                            buffered.push(Err(err));
                         }
+                        break (buffered, resp.stream, openai_usage);
                     };
-                    if !can_retry {
-                        break (Vec::new(), resp.stream, openai_usage);
-                    }
-                    // `EventSourceStream` emits a synthetic `ChatStreamEvent::Start` before
-                    // polling the underlying HTTP stream, so HTTP 400 errors arrive right
-                    // after `Start`. Drain past `Start` while a fallback retry is possible.
-                    let mut buffered: Vec<Result<ChatStreamEvent, String>> = Vec::new();
-                    let first_err = loop {
-                        match resp.stream.next().await {
-                            Some(Ok(ev @ ChatStreamEvent::Start)) => buffered.push(Ok(ev)),
-                            Some(Ok(ev)) => {
-                                buffered.push(Ok(ev));
-                                break None;
-                            }
-                            Some(Err(e)) => break Some(provider_error(e)),
-                            None => break None,
-                        }
+                    let mapped = stream.map(move |ev| ev.map_err(provider_error));
+                    let full: EventStream = if buffered.is_empty() {
+                        Box::pin(mapped)
+                    } else {
+                        Box::pin(futures::stream::iter(buffered).chain(mapped))
                     };
-                    if let Some(err) = first_err {
-                        if !retried_responses
-                            && kind == AdapterKind::OpenAI
-                            && needs_responses_api_error(&err)
+                    Ok(Box::pin(full.map(move |mut ev| {
+                        if let (Ok(e), Some(n)) = (&mut ev, &names) {
+                            *e = n.event(std::mem::replace(e, ChatStreamEvent::Start));
+                        }
+                        if let (Ok(ChatStreamEvent::End(end)), Some(u)) = (&mut ev, &openai_usage) {
+                            u.fill(end);
+                        }
+                        if let (Ok(ChatStreamEvent::End(end)), Some(c)) = (&mut ev, &go_cost) {
+                            c.fill(end);
+                        }
+                        if let Ok(ChatStreamEvent::End(end)) = &ev
+                            && let Some(p) =
+                                end.captured_usage.as_ref().and_then(|u| u.prompt_tokens)
                         {
-                            tracing::info!(
-                                model = %resolved.id,
-                                "chat completions stream rejected with /v1/responses hint; retrying on Responses API"
-                            );
-                            remember_responses_model(resolved);
-                            kind = AdapterKind::OpenAIResp;
-                            target.model = ModelIden::new(
-                                AdapterKind::OpenAIResp,
-                                target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
-                            );
-                            reshape_for_responses(&mut req);
-                            opts.reasoning_effort =
-                                resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
-                            retried_responses = true;
-                            continue;
+                            crate::tokens::learn(&id, bytes, flat, u64::try_from(p).unwrap_or(0));
                         }
-                        if !retried_none
-                            && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
-                            && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero))
-                            && unsupported_none_effort_error(&err)
-                        {
-                            tracing::info!(
-                                model = %resolved.id,
-                                "model stream rejected reasoning_effort 'none'; retrying with effort omitted"
-                            );
-                            remember_no_none_effort(resolved);
-                            opts.reasoning_effort = None;
-                            retried_none = true;
-                            continue;
-                        }
-                        if let Some(n) = crate::compact::overflow_numbers(&err) {
-                            crate::tokens::learn(&resolved.id, bytes, flat, u64::from(n.prompt));
-                        }
-                        buffered.push(Err(err));
-                    }
-                    break (buffered, resp.stream, openai_usage);
-                };
-                let mapped = stream.map(move |ev| ev.map_err(provider_error));
-                let full: EventStream = if buffered.is_empty() {
-                    Box::pin(mapped)
-                } else {
-                    Box::pin(futures::stream::iter(buffered).chain(mapped))
-                };
-                Ok(Box::pin(full.map(move |mut ev| {
-                    if let (Ok(e), Some(n)) = (&mut ev, &names) {
-                        *e = n.event(std::mem::replace(e, ChatStreamEvent::Start));
-                    }
-                    if let (Ok(ChatStreamEvent::End(end)), Some(u)) = (&mut ev, &openai_usage) {
-                        u.fill(end);
-                    }
-                    if let (Ok(ChatStreamEvent::End(end)), Some(c)) = (&mut ev, &go_cost) {
-                        c.fill(end);
-                    }
-                    if let Ok(ChatStreamEvent::End(end)) = &ev
-                        && let Some(p) = end.captured_usage.as_ref().and_then(|u| u.prompt_tokens)
-                    {
-                        crate::tokens::learn(&id, bytes, flat, u64::try_from(p).unwrap_or(0));
-                    }
-                    ev
-                })))
+                        ev
+                    })))
+                }
             }
-        }
+        })
     }
 }
 

@@ -7,6 +7,7 @@ license.workspace = true
 description = "Prompt files that fire on a clock: schedules/ directory, croner tick, one session per schedule, reply delivery (design doc 34)"
 
 [dependencies]
+futures = { workspace = true }  # `BoxFuture` (fire_with_inner)
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 jsonrpsee = { workspace = true }

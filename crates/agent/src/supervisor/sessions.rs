@@ -1143,107 +1143,245 @@ impl Message<CreateSession> for Agents {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
-        let mut project = project::normalize_project(m.options.project.as_deref())?;
-        if project.is_none()
-            && let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty())
-            && let Ok(out) = crate::notebooks::invoke(
-                SessionId::new(),
-                "notebook_get",
-                serde_json::json!({ "id": nb }),
-            )
-            .await
-            && let Some(p) = out
-                .structured
-                .as_ref()
-                .and_then(|v| v["notebook"]["project"].as_str())
-        {
-            project = project::normalize_project(Some(p))?;
-        }
-        tools::project_gate::check_not_archived(project.as_deref())?;
-        if let Some((model, effort)) = &m.options.advisor {
-            if m.options.retention != Retention::Durable || m.options.harness.is_some() {
-                return Err("an advisor needs a durable native chat".into());
-            }
-            let resolved = self.catalog.resolve(model, &*self.configured)?;
-            if let (Some(model), Some(effort)) = (resolved.model, effort) {
-                model.validate_effort(effort)?;
-            }
-        }
-        // 67 §8: `agent: "<harness>@<engine>"` landed here — the root is a
-        // child of our own `acp/agents.yaml` entry, `model` goes to it through
-        // its model option (unresolved: it is the harness's id, not ours) and
-        // the durable path below is not taken.
-        if let Some(_harness) = &m.options.harness {
-            #[cfg(target_os = "ios")]
-            return Err("external harnesses are not supported on iOS".into());
-            #[cfg(not(target_os = "ios"))]
-            {
-                let harness = _harness;
-                if m.options.retention != Retention::Durable {
-                    return Err("an external harness cannot open a private session".into());
-                }
-                if m.options.memory == Some(MemoryMode::Endless) {
-                    return Err("endless memory is not supported for external harnesses".into());
-                }
-                if m.options.memory == Some(MemoryMode::Log) {
-                    return Err("log memory is not supported for external harnesses".into());
-                }
-                // Ours only: a node's harness never chains on to another node.
-                let entries = acp::load(&self.rt.data_dir).map_err(|e| format!("{e:#}"))?;
-                if !entries.contains_key(harness) {
-                    return Err(acp::unknown(harness, &entries));
-                }
-                let cwd = m.options.cwd.as_deref().map(PathBuf::from);
-                let effort = m
-                    .options
-                    .effort
-                    .as_deref()
-                    .filter(|e| *e != "default" && !e.is_empty());
-                let id = SessionId::new();
-                self.acp_session(
-                    id,
-                    None,
-                    None,
-                    harness.clone(),
-                    cwd,
-                    (m.options.model.as_deref(), effort),
-                    None,
-                    m.options.skills.clone(),
-                    Some(AcpInitialRoot {
-                        project,
-                        notebook: m.options.notebook.clone(),
-                        mesh_id: m.options.mesh_id.clone(),
-                        system: m.options.system,
-                        workspace: m.options.workspace.clone(),
-                        environments: m.options.environments.clone(),
-                    }),
+        self.create_session(m, ctx.actor_ref().clone()).await
+    }
+}
+
+impl Agents {
+    /// [`CreateSession`]'s body. A boxed future, not an `async fn`: an `async fn` body (and
+    /// everything it awaits) is compiled again in every crate that polls it; through this box the
+    /// crates that ask [`CreateSession`] share one compiled copy.
+    fn create_session(
+        &mut self,
+        m: CreateSession,
+        me: ActorRef<Self>,
+    ) -> futures::future::BoxFuture<'_, Result<SessionOpen, String>> {
+        Box::pin(async move {
+            let mut project = project::normalize_project(m.options.project.as_deref())?;
+            if project.is_none()
+                && let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty())
+                && let Ok(out) = crate::notebooks::invoke(
+                    SessionId::new(),
+                    "notebook_get",
+                    serde_json::json!({ "id": nb }),
                 )
                 .await
-                .map_err(|e| format!("{e:#}"))?;
-                // 67 §8: a remote parent opening a harness root records it
-                // like `create_durable` does for a native one (peer row,
-                // `parent` addressing, restart reload).
-                if let Some(session) = m.options.parent_session.clone() {
-                    let remote = RemoteParent {
-                        session,
-                        engine: m.options.parent_engine.clone(),
-                    };
+                && let Some(p) = out
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v["notebook"]["project"].as_str())
+            {
+                project = project::normalize_project(Some(p))?;
+            }
+            tools::project_gate::check_not_archived(project.as_deref())?;
+            if let Some((model, effort)) = &m.options.advisor {
+                if m.options.retention != Retention::Durable || m.options.harness.is_some() {
+                    return Err("an advisor needs a durable native chat".into());
+                }
+                let resolved = self.catalog.resolve(model, &*self.configured)?;
+                if let (Some(model), Some(effort)) = (resolved.model, effort) {
+                    model.validate_effort(effort)?;
+                }
+            }
+            // 67 §8: `agent: "<harness>@<engine>"` landed here — the root is a
+            // child of our own `acp/agents.yaml` entry, `model` goes to it through
+            // its model option (unresolved: it is the harness's id, not ours) and
+            // the durable path below is not taken.
+            if let Some(_harness) = &m.options.harness {
+                #[cfg(target_os = "ios")]
+                return Err("external harnesses are not supported on iOS".into());
+                #[cfg(not(target_os = "ios"))]
+                {
+                    let harness = _harness;
+                    if m.options.retention != Retention::Durable {
+                        return Err("an external harness cannot open a private session".into());
+                    }
+                    if m.options.memory == Some(MemoryMode::Endless) {
+                        return Err("endless memory is not supported for external harnesses".into());
+                    }
+                    if m.options.memory == Some(MemoryMode::Log) {
+                        return Err("log memory is not supported for external harnesses".into());
+                    }
+                    // Ours only: a node's harness never chains on to another node.
+                    let entries = acp::load(&self.rt.data_dir).map_err(|e| format!("{e:#}"))?;
+                    if !entries.contains_key(harness) {
+                        return Err(acp::unknown(harness, &entries));
+                    }
+                    let cwd = m.options.cwd.as_deref().map(PathBuf::from);
+                    let effort = m
+                        .options
+                        .effort
+                        .as_deref()
+                        .filter(|e| *e != "default" && !e.is_empty());
+                    let id = SessionId::new();
+                    self.acp_session(
+                        id,
+                        None,
+                        None,
+                        harness.clone(),
+                        cwd,
+                        (m.options.model.as_deref(), effort),
+                        None,
+                        m.options.skills.clone(),
+                        Some(AcpInitialRoot {
+                            project,
+                            notebook: m.options.notebook.clone(),
+                            mesh_id: m.options.mesh_id.clone(),
+                            system: m.options.system,
+                            workspace: m.options.workspace.clone(),
+                            environments: m.options.environments.clone(),
+                        }),
+                    )
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                    // 67 §8: a remote parent opening a harness root records it
+                    // like `create_durable` does for a native one (peer row,
+                    // `parent` addressing, restart reload).
+                    if let Some(session) = m.options.parent_session.clone() {
+                        let remote = RemoteParent {
+                            session,
+                            engine: m.options.parent_engine.clone(),
+                        };
+                        self.store
+                            .set_remote_parent(id, &remote.session, remote.engine.as_deref())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        self.remote_parent.insert(id, remote);
+                    }
                     self.store
-                        .set_remote_parent(id, &remote.session, remote.engine.as_deref())
+                        .set_root_scope(id, PeerScope::Owner, None)
+                        .await
+                        .map_err(comm_err)?;
+                    self.communication
+                        .0
+                        .write()
+                        .set_scope(id, PeerScope::Owner, None)
+                        .map_err(|e| e.to_string())?;
+                    self.communication_changed(Some(id)).await;
+                    return Ok(SessionOpen {
+                        session: id,
+                        root: id,
+                        retention: Retention::Durable,
+                        lease_secret: None,
+                    });
+                }
+            }
+            // 245 Ruling 5: resolve and validate profile loadout BEFORE creating any session row.
+            // Owner chats default to Everything when no profile is chosen, and accept chosen
+            // profiles like any other session; only the root `theuth` desk is pinned to Everything.
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let initial_subject = if m.options.parent_session.is_none() && !m.options.system {
+                tools::SessionSubject::OwnerChat
+            } else {
+                tools::SessionSubject::Scoped
+            };
+            let mut initial_loadout = tools::profiles::resolve_for_subject(
+                &self.rt.data_dir,
+                initial_subject,
+                m.options.profiles.as_deref(),
+                &m.options.tools_extra,
+                &m.options.never,
+                now_ms,
+            )?;
+            // A session under a parent gets the parent's tools or fewer, unless an owner override
+            // lets its subagents exceed it.
+            if let Some(parent_str) = m.options.parent_session.as_deref()
+                && let Ok(parent_id) = parent_str.parse::<SessionId>()
+                && self
+                    .subagent_exceed_state(Some(parent_id))
+                    .await
+                    .reason()
+                    .is_none()
+            {
+                let parent_loadout = self.effective_loadout_of(parent_id).await;
+                initial_loadout = parent_loadout.intersect(&initial_loadout, now_ms);
+            }
+            // Session-only model (`meetings/02-live.md` §0.2): resolved now so a typo
+            // fails the create, not the first turn; the default and config.yaml stay.
+            let model = match &m.options.model {
+                Some(id) => Some(self.catalog.resolve(id, &*self.configured)?.id),
+                None => None,
+            };
+            // Session-only effort, checked against that model like `SetEffort`.
+            let effort = m.options.effort.as_deref().filter(|e| *e != "default");
+            if let Some(e) = effort {
+                let target = model.as_deref().unwrap_or(&self.default_model);
+                let known = self.catalog.resolve(target, &*self.configured).ok();
+                match known.and_then(|r| r.model) {
+                    Some(model) => model.validate_effort(e)?,
+                    None if effort_of(e).is_none() => return Err(format!("unknown effort {e}")),
+                    None => {}
+                }
+            }
+            // 137 D1 / per-kind defaults: explicit pick, else `memory_default.chat`
+            // (with private / index-off fallback to `Epochs`).
+            let memory = self.resolve_chat_memory(m.options.memory, m.options.retention);
+            if m.options.retention == Retention::Durable {
+                if memory == MemoryMode::Log && !self.cfg.log.index {
+                    return Err("log index is off".into());
+                }
+                let id = self
+                    .create_durable(
+                        m.options.cwd.as_deref().map(Path::new),
+                        project.as_deref(),
+                        model.as_deref(),
+                        effort,
+                        m.options.cap,
+                        m.options
+                            .parent_session
+                            .clone()
+                            .map(|session| RemoteParent {
+                                session,
+                                engine: m.options.parent_engine.clone(),
+                            }),
+                    )
+                    .await?;
+                // 144 §8: the notebook binding is root metadata like `project`.
+                if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
+                    self.store
+                        .set_notebook(id, Some(nb))
                         .await
                         .map_err(|e| e.to_string())?;
-                    self.remote_parent.insert(id, remote);
                 }
-                self.store
-                    .set_root_scope(id, PeerScope::Owner, None)
-                    .await
-                    .map_err(comm_err)?;
-                self.communication
-                    .0
-                    .write()
-                    .set_scope(id, PeerScope::Owner, None)
-                    .map_err(|e| e.to_string())?;
-                self.communication_changed(Some(id)).await;
+                if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
+                    self.store
+                        .set_mesh_id(id, Some(mesh_id))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                if m.options.system {
+                    self.store
+                        .set_kind(id, SessionKind::System)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only) and
+                // resolve initial environments (explicit > project default ∪ workspace default >
+                // machine; system sessions resolve by project only; fail closed on errors).
+                let env_workspace = if m.options.system {
+                    None
+                } else {
+                    crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                    m.options.workspace.as_deref()
+                };
+                apply_initial_session_environments(
+                    &self.store,
+                    id,
+                    m.options.environments.as_deref(),
+                    project.as_deref(),
+                    env_workspace,
+                )
+                .await?;
+                // The actor is attached by now: `set_mode` sets the column and
+                // starts the (empty) tree, so the first turn is already endless.
+                self.apply_durable_memory(id, memory).await?;
+                // 245 Ruling 4: freeze and install the session's initial loadout once at start.
+                self.install_frozen_loadout(id, initial_loadout).await;
+                if let Some((model, effort)) = m.options.advisor {
+                    self.advisor_on(id, model, effort)
+                        .await
+                        .map_err(|e| format!("advisor: {e}"))?;
+                }
                 return Ok(SessionOpen {
                     session: id,
                     root: id,
@@ -1251,244 +1389,123 @@ impl Message<CreateSession> for Agents {
                     lease_secret: None,
                 });
             }
-        }
-        // 245 Ruling 5: resolve and validate profile loadout BEFORE creating any session row.
-        // Owner chats default to Everything when no profile is chosen, and accept chosen
-        // profiles like any other session; only the root `theuth` desk is pinned to Everything.
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let initial_subject = if m.options.parent_session.is_none() && !m.options.system {
-            tools::SessionSubject::OwnerChat
-        } else {
-            tools::SessionSubject::Scoped
-        };
-        let mut initial_loadout = tools::profiles::resolve_for_subject(
-            &self.rt.data_dir,
-            initial_subject,
-            m.options.profiles.as_deref(),
-            &m.options.tools_extra,
-            &m.options.never,
-            now_ms,
-        )?;
-        // A session under a parent gets the parent's tools or fewer, unless an owner override
-        // lets its subagents exceed it.
-        if let Some(parent_str) = m.options.parent_session.as_deref()
-            && let Ok(parent_id) = parent_str.parse::<SessionId>()
-            && self
-                .subagent_exceed_state(Some(parent_id))
+            // 235 B3: private `:memory:` stores never get an on-disk log index.
+            if memory == MemoryMode::Log {
+                return Err(
+                    "log mode needs the on-disk index; private sessions cannot use it".into(),
+                );
+            }
+            let view = m
+                .options
+                .view
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("a private session needs a view")?;
+            let (peer, peer_closed) = m.peer.ok_or("a private session needs an RPC peer")?;
+            // 51 §8.2: every enabled owner must be able to clean up before any
+            // private byte exists.
+            if let Some(reg) = Self::registry()? {
+                // A handler `Err` (missing owners) is lifted into `HandlerError`.
+                match reg.ask(ParticipantsReady).await {
+                    Ok(()) => {}
+                    Err(SendError::HandlerError(missing)) => {
+                        return Err(format!("private mode unavailable: {missing}"));
+                    }
+                    // Test-only race guard: `registry()` found ANOTHER test's live
+                    // registry (one global name per test binary) and it stopped
+                    // before this ask — the same "no registry" rule `registry()`
+                    // applies under cfg(test) when none is found.
+                    Err(_) if cfg!(test) => {}
+                    Err(e) => return Err(format!("private mode unavailable: {e}")),
+                }
+            }
+            let store = Store::open_memory().await.map_err(|e| format!("{e:#}"))?;
+            let root = SessionId::new();
+            let model = model.unwrap_or_else(|| self.resolve_model(&self.default_model).0.id);
+            store
+                .create_session(root, &model, None, None, project.as_deref())
                 .await
-                .reason()
-                .is_none()
-        {
-            let parent_loadout = self.effective_loadout_of(parent_id).await;
-            initial_loadout = parent_loadout.intersect(&initial_loadout, now_ms);
-        }
-        // Session-only model (`meetings/02-live.md` §0.2): resolved now so a typo
-        // fails the create, not the first turn; the default and config.yaml stay.
-        let model = match &m.options.model {
-            Some(id) => Some(self.catalog.resolve(id, &*self.configured)?.id),
-            None => None,
-        };
-        // Session-only effort, checked against that model like `SetEffort`.
-        let effort = m.options.effort.as_deref().filter(|e| *e != "default");
-        if let Some(e) = effort {
-            let target = model.as_deref().unwrap_or(&self.default_model);
-            let known = self.catalog.resolve(target, &*self.configured).ok();
-            match known.and_then(|r| r.model) {
-                Some(model) => model.validate_effort(e)?,
-                None if effort_of(e).is_none() => return Err(format!("unknown effort {e}")),
-                None => {}
+                .map_err(|e| e.to_string())?;
+            if let Some(e) = &self.default_effort {
+                store
+                    .set_effort(root, Some(e))
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
-        }
-        // 137 D1 / per-kind defaults: explicit pick, else `memory_default.chat`
-        // (with private / index-off fallback to `Epochs`).
-        let memory = self.resolve_chat_memory(m.options.memory, m.options.retention);
-        if m.options.retention == Retention::Durable {
-            if memory == MemoryMode::Log && !self.cfg.log.index {
-                return Err("log index is off".into());
-            }
-            let id = self
-                .create_durable(
-                    m.options.cwd.as_deref().map(Path::new),
-                    project.as_deref(),
-                    model.as_deref(),
-                    effort,
-                    m.options.cap,
-                    m.options
-                        .parent_session
-                        .clone()
-                        .map(|session| RemoteParent {
-                            session,
-                            engine: m.options.parent_engine.clone(),
-                        }),
-                )
-                .await?;
-            // 144 §8: the notebook binding is root metadata like `project`.
-            if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
-                self.store
-                    .set_notebook(id, Some(nb))
+            if let Some(cwd) = &m.options.cwd {
+                store
+                    .set_cwd(root, Path::new(cwd))
                     .await
                     .map_err(|e| e.to_string())?;
             }
             if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
-                self.store
-                    .set_mesh_id(id, Some(mesh_id))
+                store
+                    .set_mesh_id(root, Some(mesh_id))
                     .await
                     .map_err(|e| e.to_string())?;
             }
             if m.options.system {
-                self.store
-                    .set_kind(id, SessionKind::System)
+                store
+                    .set_kind(root, SessionKind::System)
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only) and
-            // resolve initial environments (explicit > project default ∪ workspace default >
-            // machine; system sessions resolve by project only; fail closed on errors).
+            // Before the actor attaches (below): it reads the mode, frozen loadout, and initial
+            // environments from this private store (defaults resolve against the durable store, joint review #5).
+            if memory == MemoryMode::Endless {
+                store
+                    .set_session_memory(root, memory)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            store
+                .save_session_loadout(root, &initial_loadout)
+                .await
+                .map_err(|e| e.to_string())?;
             let env_workspace = if m.options.system {
                 None
             } else {
-                crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                crate::env_hooks::set_session_created_lens(root, m.options.workspace.clone());
                 m.options.workspace.as_deref()
             };
-            apply_initial_session_environments(
+            if let Err(e) = resolve_and_persist_initial_session_environments(
                 &self.store,
-                id,
+                &store,
+                root,
                 m.options.environments.as_deref(),
                 project.as_deref(),
                 env_workspace,
             )
-            .await?;
-            // The actor is attached by now: `set_mode` sets the column and
-            // starts the (empty) tree, so the first turn is already endless.
-            self.apply_durable_memory(id, memory).await?;
-            // 245 Ruling 4: freeze and install the session's initial loadout once at start.
-            self.install_frozen_loadout(id, initial_loadout).await;
-            if let Some((model, effort)) = m.options.advisor {
-                self.advisor_on(id, model, effort)
-                    .await
-                    .map_err(|e| format!("advisor: {e}"))?;
-            }
-            return Ok(SessionOpen {
-                session: id,
-                root: id,
-                retention: Retention::Durable,
-                lease_secret: None,
-            });
-        }
-        // 235 B3: private `:memory:` stores never get an on-disk log index.
-        if memory == MemoryMode::Log {
-            return Err("log mode needs the on-disk index; private sessions cannot use it".into());
-        }
-        let view = m
-            .options
-            .view
-            .filter(|v| !v.trim().is_empty())
-            .ok_or("a private session needs a view")?;
-        let (peer, peer_closed) = m.peer.ok_or("a private session needs an RPC peer")?;
-        // 51 §8.2: every enabled owner must be able to clean up before any
-        // private byte exists.
-        if let Some(reg) = Self::registry()? {
-            // A handler `Err` (missing owners) is lifted into `HandlerError`.
-            match reg.ask(ParticipantsReady).await {
-                Ok(()) => {}
-                Err(SendError::HandlerError(missing)) => {
-                    return Err(format!("private mode unavailable: {missing}"));
-                }
-                // Test-only race guard: `registry()` found ANOTHER test's live
-                // registry (one global name per test binary) and it stopped
-                // before this ask — the same "no registry" rule `registry()`
-                // applies under cfg(test) when none is found.
-                Err(_) if cfg!(test) => {}
-                Err(e) => return Err(format!("private mode unavailable: {e}")),
-            }
-        }
-        let store = Store::open_memory().await.map_err(|e| format!("{e:#}"))?;
-        let root = SessionId::new();
-        let model = model.unwrap_or_else(|| self.resolve_model(&self.default_model).0.id);
-        store
-            .create_session(root, &model, None, None, project.as_deref())
             .await
-            .map_err(|e| e.to_string())?;
-        if let Some(e) = &self.default_effort {
-            store
-                .set_effort(root, Some(e))
+            {
+                crate::env_hooks::notify_session_ended(root).await;
+                return Err(e);
+            }
+            let secret = PrivateOwner::mint_secret();
+            if let Err(e) = self
+                .open_private(
+                    root,
+                    Arc::new(store),
+                    (view, peer, peer_closed, secret.clone()),
+                    me.clone(),
+                )
                 .await
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(cwd) = &m.options.cwd {
-            store
-                .set_cwd(root, Path::new(cwd))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
-            store
-                .set_mesh_id(root, Some(mesh_id))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if m.options.system {
-            store
-                .set_kind(root, SessionKind::System)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        // Before the actor attaches (below): it reads the mode, frozen loadout, and initial
-        // environments from this private store (defaults resolve against the durable store, joint review #5).
-        if memory == MemoryMode::Endless {
-            store
-                .set_session_memory(root, memory)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        store
-            .save_session_loadout(root, &initial_loadout)
-            .await
-            .map_err(|e| e.to_string())?;
-        let env_workspace = if m.options.system {
-            None
-        } else {
-            crate::env_hooks::set_session_created_lens(root, m.options.workspace.clone());
-            m.options.workspace.as_deref()
-        };
-        if let Err(e) = resolve_and_persist_initial_session_environments(
-            &self.store,
-            &store,
-            root,
-            m.options.environments.as_deref(),
-            project.as_deref(),
-            env_workspace,
-        )
-        .await
-        {
-            crate::env_hooks::notify_session_ended(root).await;
-            return Err(e);
-        }
-        let secret = PrivateOwner::mint_secret();
-        if let Err(e) = self
-            .open_private(
+            {
+                crate::env_hooks::notify_session_ended(root).await;
+                return Err(e);
+            }
+            // The loop actor over the private store, so the first input never
+            // races the tree's registration above (and `inherit_approvals` restores
+            // the persisted environments from `self.store_for(root)`).
+            if let Err(e) = self.session(Some(root), None, None, (None, None)).await {
+                self.close_private(root, me).await;
+                return Err(format!("{e:#}"));
+            }
+            Ok(SessionOpen {
+                session: root,
                 root,
-                Arc::new(store),
-                (view, peer, peer_closed, secret.clone()),
-                ctx.actor_ref().clone(),
-            )
-            .await
-        {
-            crate::env_hooks::notify_session_ended(root).await;
-            return Err(e);
-        }
-        // The loop actor over the private store, so the first input never
-        // races the tree's registration above (and `inherit_approvals` restores
-        // the persisted environments from `self.store_for(root)`).
-        if let Err(e) = self.session(Some(root), None, None, (None, None)).await {
-            self.close_private(root, ctx.actor_ref().clone()).await;
-            return Err(format!("{e:#}"));
-        }
-        Ok(SessionOpen {
-            session: root,
-            root,
-            retention: Retention::Private,
-            lease_secret: Some(secret),
+                retention: Retention::Private,
+                lease_secret: Some(secret),
+            })
         })
     }
 }

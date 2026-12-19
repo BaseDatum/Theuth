@@ -5,8 +5,11 @@ impl Agents {
     /// admitted here, before the actor `tell`, so a yield decision handled
     /// after this sees it (47 §4.3). `delivery` says how it lands on a busy
     /// session (62 §0.3). `channel` is the 172 origin of a channel's input.
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn input(
+    pub(crate) fn input(
         &mut self,
         sid: SessionId,
         id: Option<InputId>,
@@ -16,100 +19,102 @@ impl Agents {
         origin: InputOrigin,
         delivery: Delivery,
         input_origin: Option<crate::InputOrigin>,
-    ) -> Result<(), String> {
-        // 245: a session `RestartWithProfiles` replaced is never woken: its input goes to the
-        // session that replaced it.
-        let sid = self.successor_of(sid).await.unwrap_or(sid);
-        // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
-        self.check_session_project_active(sid).await?;
-        // Messaging an archived subagent child unarchives it automatically.
-        if let Ok(Some(row)) = self.store_for(sid).session(sid).await
-            && row.parent.is_some()
-            && row.kind != SessionKind::Stream
-            && row.archived
-        {
-            self.unarchive_child_on_message(sid, row.project).await;
-        }
-        // Master kill switch (`pause_all`): holds automation (board/desk wakes,
-        // schedules, channels, Automatic wakes, non-owner External inputs), NOT
-        // structured owner-origin inputs (`InputOrigin::Owner`). An owner-origin
-        // input marks its session tree owner-driven so the owner can drive a new
-        // or existing chat (including typing directly into a desk) while paused.
-        let allow_paused = if self.rt.is_paused_all() {
-            let defer = matches!(delivery, Delivery::NextTurn);
-            if origin == InputOrigin::Owner {
-                let tree_root = self
-                    .rt
-                    .pause_all_gate()
-                    .owner_driven_tree(sid)
-                    .unwrap_or(sid);
-                self.rt.pause_all_gate().mark_owner_driven(sid, tree_root);
-                true
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // 245: a session `RestartWithProfiles` replaced is never woken: its input goes to the
+            // session that replaced it.
+            let sid = self.successor_of(sid).await.unwrap_or(sid);
+            // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
+            self.check_session_project_active(sid).await?;
+            // Messaging an archived subagent child unarchives it automatically.
+            if let Ok(Some(row)) = self.store_for(sid).session(sid).await
+                && row.parent.is_some()
+                && row.kind != SessionKind::Stream
+                && row.archived
+            {
+                self.unarchive_child_on_message(sid, row.project).await;
+            }
+            // Master kill switch (`pause_all`): holds automation (board/desk wakes,
+            // schedules, channels, Automatic wakes, non-owner External inputs), NOT
+            // structured owner-origin inputs (`InputOrigin::Owner`). An owner-origin
+            // input marks its session tree owner-driven so the owner can drive a new
+            // or existing chat (including typing directly into a desk) while paused.
+            let allow_paused = if self.rt.is_paused_all() {
+                let defer = matches!(delivery, Delivery::NextTurn);
+                if origin == InputOrigin::Owner {
+                    let tree_root = self
+                        .rt
+                        .pause_all_gate()
+                        .owner_driven_tree(sid)
+                        .unwrap_or(sid);
+                    self.rt.pause_all_gate().mark_owner_driven(sid, tree_root);
+                    true
+                } else {
+                    let ticket = self.ledger.admit(sid, origin, id);
+                    self.hold_while_paused(
+                        sid,
+                        Held::Routed {
+                            id,
+                            text,
+                            files,
+                            channel,
+                            ticket,
+                            scope: None,
+                            defer,
+                            origin: input_origin,
+                        },
+                    );
+                    return Ok(());
+                }
             } else {
-                let ticket = self.ledger.admit(sid, origin, id);
-                self.hold_while_paused(
-                    sid,
-                    Held::Routed {
-                        id,
-                        text,
-                        files,
-                        channel,
-                        ticket,
-                        scope: None,
-                        defer,
-                        origin: input_origin,
-                    },
-                );
+                false
+            };
+            // 179 D6: a person writing to a paused agent's session is told so
+            // (no hold that a restart could lose, no silent wait).
+            if matches!(origin, InputOrigin::Owner | InputOrigin::External)
+                && let Some(root) = self.paused_root(sid).await
+            {
+                let agent = self.agent_of_desk(root).await;
+                return Err(format!("{agent} is paused — un-pause it to send"));
+            }
+            let ticket = self.ledger.admit(sid, origin, id);
+            let defer = matches!(delivery, Delivery::NextTurn);
+            // 145 §0.3: a harness input for an idle talk session waits for the
+            // spoken window; a human input takes what was parked along as steers.
+            if origin == InputOrigin::Automatic && self.parks(sid) {
+                self.park(sid, text, files, ticket, None, input_origin)
+                    .await;
                 return Ok(());
             }
-        } else {
-            false
-        };
-        // 179 D6: a person writing to a paused agent's session is told so
-        // (no hold that a restart could lose, no silent wait).
-        if matches!(origin, InputOrigin::Owner | InputOrigin::External)
-            && let Some(root) = self.paused_root(sid).await
-        {
-            let agent = self.agent_of_desk(root).await;
-            return Err(format!("{agent} is paused — un-pause it to send"));
-        }
-        let ticket = self.ledger.admit(sid, origin, id);
-        let defer = matches!(delivery, Delivery::NextTurn);
-        // 145 §0.3: a harness input for an idle talk session waits for the
-        // spoken window; a human input takes what was parked along as steers.
-        if origin == InputOrigin::Automatic && self.parks(sid) {
-            self.park(sid, text, files, ticket, None, input_origin)
+            // A human reaches a queued child (01 §2.6): its brief runs now,
+            // permit-free, then this text, then whatever was held for it.
+            let held = self.promote(sid).await;
+            let r = self
+                .route(
+                    sid,
+                    id,
+                    text,
+                    files,
+                    channel,
+                    ticket,
+                    None,
+                    defer,
+                    allow_paused,
+                    input_origin,
+                )
                 .await;
-            return Ok(());
-        }
-        // A human reaches a queued child (01 §2.6): its brief runs now,
-        // permit-free, then this text, then whatever was held for it.
-        let held = self.promote(sid).await;
-        let r = self
-            .route(
-                sid,
-                id,
-                text,
-                files,
-                channel,
-                ticket,
-                None,
-                defer,
-                allow_paused,
-                input_origin,
-            )
-            .await;
-        if origin == InputOrigin::External
-            && r.is_ok()
-            && let Some(d) = self.child_delivery.get_mut(&sid)
-        {
-            d.reset_for_new_input(ticket.id);
-        }
-        self.replay(sid, held).await;
-        if matches!(origin, InputOrigin::Owner | InputOrigin::External) {
-            self.release_parked(sid).await;
-        }
-        r
+            if origin == InputOrigin::External
+                && r.is_ok()
+                && let Some(d) = self.child_delivery.get_mut(&sid)
+            {
+                d.reset_for_new_input(ticket.id);
+            }
+            self.replay(sid, held).await;
+            if matches!(origin, InputOrigin::Owner | InputOrigin::External) {
+                self.release_parked(sid).await;
+            }
+            r
+        })
     }
 
     /// [`Agents::input`] with a ticket admitted earlier (a queued child's first
@@ -119,8 +124,11 @@ impl Agents {
     /// its turn ends (62 §0.3). A routing failure — a rejected attachment, no
     /// actor, or a `tell` into a closed mailbox — releases the ticket: no
     /// runner ever held it.
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
     #[allow(clippy::too_many_arguments)]
-    async fn route(
+    fn route(
         &mut self,
         sid: SessionId,
         id: Option<InputId>,
@@ -132,42 +140,24 @@ impl Agents {
         defer: bool,
         allow_paused: bool,
         origin: Option<crate::InputOrigin>,
-    ) -> Result<(), String> {
-        // 245: an input held for a session `RestartWithProfiles` then replaced (a paused tree,
-        // a parked talk input) goes to the session that replaced it, admission and all.
-        let (sid, ticket) = match self.successor_of(sid).await {
-            Some(next) => (next, self.ledger.transfer(sid, next, ticket)),
-            None => (sid, ticket),
-        };
-        // The child's brief waits for a permit: nothing reaches its session
-        // before the brief (01 §2.6); 176 A1: an ACP child mid park probe
-        // may stop before reading it. Replayed by `replay`, flags intact.
-        if let Some(held) = self
-            .queued
-            .get_mut(&sid)
-            .map(|q| &mut q.held)
-            .or_else(|| self.parking.get_mut(&sid))
-        {
-            held.push(Held::Routed {
-                id,
-                text,
-                files,
-                channel,
-                ticket,
-                scope,
-                defer,
-                origin,
-            });
-            return Ok(());
-        }
-        // Master kill switch (`pause_all`): never start a turn or prompt an ACP
-        // harness while paused unless this is an owner-origin or in-tree input
-        // for an owner-driven session; otherwise hold durably until resume.
-        let allowed_while_paused = allow_paused && self.rt.is_owner_driven(sid);
-        if self.rt.is_paused_all() && !allowed_while_paused {
-            self.hold_while_paused(
-                sid,
-                Held::Routed {
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // 245: an input held for a session `RestartWithProfiles` then replaced (a paused tree,
+            // a parked talk input) goes to the session that replaced it, admission and all.
+            let (sid, ticket) = match self.successor_of(sid).await {
+                Some(next) => (next, self.ledger.transfer(sid, next, ticket)),
+                None => (sid, ticket),
+            };
+            // The child's brief waits for a permit: nothing reaches its session
+            // before the brief (01 §2.6); 176 A1: an ACP child mid park probe
+            // may stop before reading it. Replayed by `replay`, flags intact.
+            if let Some(held) = self
+                .queued
+                .get_mut(&sid)
+                .map(|q| &mut q.held)
+                .or_else(|| self.parking.get_mut(&sid))
+            {
+                held.push(Held::Routed {
                     id,
                     text,
                     files,
@@ -176,86 +166,106 @@ impl Agents {
                     scope,
                     defer,
                     origin,
-                },
-            );
-            return Ok(());
-        }
-        // 179 D6: a paused agent's tree starts no turn; the input waits,
-        // flags intact, for `ResumeTree` (the caller's receipt stands).
-        if let Some(root) = self.paused_root(sid).await {
-            self.hold(
-                root,
-                sid,
-                Held::Routed {
-                    id,
-                    text,
-                    files,
-                    channel,
-                    ticket,
-                    scope,
-                    defer,
-                    origin,
-                },
-            );
-            return Ok(());
-        }
-        // 139 D16: a session mid-release-drain takes nothing — the fence is
-        // about to move. Refused before any row is written (no error row
-        // in the transcript); the RPC layer maps the prefix to
-        // `SESSION_DRAINING` (-32012).
-        if let Some(reason) = self.draining_sessions.get(&sid).copied() {
-            self.ledger.release(sid, ticket);
-            self.network_input_dropped(ticket).await;
-            self.recheck_suppressed_for(sid).await;
-            return Err(transfer::draining_error(reason));
-        }
-        let routed = match check_files(&files).await {
-            Ok(()) => self.session(Some(sid), None, None, (None, None)).await,
-            Err(e) => Err(anyhow::anyhow!(e)),
-        };
-        let sent = match routed {
-            Ok((_, actor)) => {
-                // 146 D9: the harness owes work from this hand-off on
-                // (journaled before the tell: a crash in between reads as
-                // an owed prompt, which the respawn re-prompts).
-                #[cfg(not(target_os = "ios"))]
-                if let LiveActor::Acp(_) = &actor {
-                    self.acp_journal_open(sid, "input", &text, None).await;
-                }
-                actor
-                    .tell_input(
-                        UserInput {
-                            id,
-                            text,
-                            files,
-                            channel,
-                            ticket: Some(ticket),
-                            scope,
-                            defer,
-                            origin,
-                        },
-                        allowed_while_paused,
-                    )
-                    .await
+                });
+                return Ok(());
             }
-            Err(e) => Err(e),
-        };
-        match sent {
-            Ok(()) => {
-                // Human and harness inputs alike (`inject` routes through here): 62 §0.5.
-                self.last_input.insert(sid, Utc::now());
-                Ok(())
+            // Master kill switch (`pause_all`): never start a turn or prompt an ACP
+            // harness while paused unless this is an owner-origin or in-tree input
+            // for an owner-driven session; otherwise hold durably until resume.
+            let allowed_while_paused = allow_paused && self.rt.is_owner_driven(sid);
+            if self.rt.is_paused_all() && !allowed_while_paused {
+                self.hold_while_paused(
+                    sid,
+                    Held::Routed {
+                        id,
+                        text,
+                        files,
+                        channel,
+                        ticket,
+                        scope,
+                        defer,
+                        origin,
+                    },
+                );
+                return Ok(());
             }
-            Err(e) => {
+            // 179 D6: a paused agent's tree starts no turn; the input waits,
+            // flags intact, for `ResumeTree` (the caller's receipt stands).
+            if let Some(root) = self.paused_root(sid).await {
+                self.hold(
+                    root,
+                    sid,
+                    Held::Routed {
+                        id,
+                        text,
+                        files,
+                        channel,
+                        ticket,
+                        scope,
+                        defer,
+                        origin,
+                    },
+                );
+                return Ok(());
+            }
+            // 139 D16: a session mid-release-drain takes nothing — the fence is
+            // about to move. Refused before any row is written (no error row
+            // in the transcript); the RPC layer maps the prefix to
+            // `SESSION_DRAINING` (-32012).
+            if let Some(reason) = self.draining_sessions.get(&sid).copied() {
                 self.ledger.release(sid, ticket);
                 self.network_input_dropped(ticket).await;
                 self.recheck_suppressed_for(sid).await;
-                tracing::error!(session = %sid, "session: {e:#}");
-                let message = format!("{e:#}");
-                self.error(sid, message.clone()).await;
-                Err(message)
+                return Err(transfer::draining_error(reason));
             }
-        }
+            let routed = match check_files(&files).await {
+                Ok(()) => self.session(Some(sid), None, None, (None, None)).await,
+                Err(e) => Err(anyhow::anyhow!(e)),
+            };
+            let sent = match routed {
+                Ok((_, actor)) => {
+                    // 146 D9: the harness owes work from this hand-off on
+                    // (journaled before the tell: a crash in between reads as
+                    // an owed prompt, which the respawn re-prompts).
+                    #[cfg(not(target_os = "ios"))]
+                    if let LiveActor::Acp(_) = &actor {
+                        self.acp_journal_open(sid, "input", &text, None).await;
+                    }
+                    actor
+                        .tell_input(
+                            UserInput {
+                                id,
+                                text,
+                                files,
+                                channel,
+                                ticket: Some(ticket),
+                                scope,
+                                defer,
+                                origin,
+                            },
+                            allowed_while_paused,
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            match sent {
+                Ok(()) => {
+                    // Human and harness inputs alike (`inject` routes through here): 62 §0.5.
+                    self.last_input.insert(sid, Utc::now());
+                    Ok(())
+                }
+                Err(e) => {
+                    self.ledger.release(sid, ticket);
+                    self.network_input_dropped(ticket).await;
+                    self.recheck_suppressed_for(sid).await;
+                    tracing::error!(session = %sid, "session: {e:#}");
+                    let message = format!("{e:#}");
+                    self.error(sid, message.clone()).await;
+                    Err(message)
+                }
+            }
+        })
     }
 
     /// [`SendInput`] / [`Steer`] from a human: routed as a fresh external

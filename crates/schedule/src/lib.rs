@@ -2055,467 +2055,477 @@ impl Schedule {
         .await
     }
 
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
     #[allow(clippy::too_many_arguments)]
-    async fn fire_with_inner(
-        &mut self,
-        name: &str,
+    fn fire_with_inner<'a>(
+        &'a mut self,
+        name: &'a str,
         now: DateTime<Local>,
         forced: bool,
         when: Option<WhenFire>,
-        overrides: Option<&FireOverrides>,
-        extra_block: Option<&str>,
+        overrides: Option<&'a FireOverrides>,
+        extra_block: Option<&'a str>,
         preflighted: bool,
         owner_manual: bool,
-    ) -> Result<Fired, String> {
-        let entry = self.entries.get(name).ok_or("no such schedule")?;
-        let spec = entry.spec.as_ref().map_err(Clone::clone)?;
-        let spec_owned = spec.clone();
-        let session = entry.session;
-        let (quiet, model, prompt) = (spec.quiet, spec.model.clone(), spec.prompt.clone());
-        let effort = spec.effort.clone();
-        let (until, max_runs, cwd, approvals) = (
-            spec.until.clone(),
-            spec.max_runs,
-            spec.cwd.clone(),
-            spec.approvals,
-        );
-        let (agent, project) = (spec.agent.clone(), spec.project.clone());
-        let stamped = spec.engine.clone();
-        let (memory, sensor_file) = (spec.memory, spec.sensor.as_ref().map(|s| s.file.clone()));
-        let is_event = spec.on_event().is_some();
-        let reset_runtime = resets_runtime(spec);
-        let run_timeout = overrides
-            .and_then(|o| o.run_timeout_secs)
-            .map(Duration::from_secs)
-            .or(spec.run_timeout);
-        // 136 §2.3: the run's money cap — the override, else the file's; `None` clears.
-        let budget_currency = spec
-            .budget
-            .as_ref()
-            .map_or_else(|| "USD".to_owned(), |b| b.currency.clone());
-        let budget_nanos = overrides
-            .and_then(|o| o.budget_nanos)
-            .or(spec.budget.as_ref().map(|b| b.nanos));
-        // 136 D4: the run's tool risk ceiling, applied beside approvals.
-        let cap = spec.cap;
-        // 232 §17.4 L3: environments activated on the run's session at fire start.
-        let environments = spec.environments.clone();
-        let one_shot = matches!(spec.when, file::When::At(_));
-        let is_loop = until.is_some() || max_runs.is_some();
-
-        if self.is_running(entry) {
-            return Err(self.skip(name, session, now, "busy").await);
-        }
-        // 179 D5: a paused agent takes no routine work; the fire is recorded
-        // like a busy one and no task is created.
-        if let (Some(agent), Some(creator)) = (&agent, self.task_creator.clone())
-            && creator.agent_paused(agent).await
-        {
-            return Err(self.skip(name, session, now, "agent paused").await);
-        }
-        // 233 §6.2: routines whose effective project (explicit `project:`, cwd-inferred
-        // for `agent:` routines, or bound session's project) is archived never run.
-        if let Some(p) = project.as_deref()
-            && ::tools::project_gate::is_project_archived(p)
-        {
-            return Err(self.skip(name, session, now, "project archived").await);
-        }
-        if project.is_none()
-            && agent.is_some()
-            && let Some(cwd_str) = cwd.as_deref().and_then(Path::to_str)
-            && let Some(inferred) = cwd_session_project(cwd_str).await
-            && ::tools::project_gate::is_project_archived(&inferred)
-        {
-            return Err(self.skip(name, session, now, "project archived").await);
-        }
-        if project.is_none()
-            && agent.is_none()
-            && let Some(s) = session
-            && let Some(bound_proj) = ::tools::project_gate::session_project(s).await
-            && ::tools::project_gate::is_project_archived(&bound_proj)
-        {
-            return Err(self.skip(name, session, now, "project archived").await);
-        }
-        // Unified preflight gate (model, effort, cwd, agent, engine, sensor, until, secrets,
-        // and environments via `check_routine_environments`): the first failing check skips
-        // with `preflight: <item>: <reason>`, delivers a notice, and creates no session/task.
-        if !preflighted {
-            self.gate_preflight(name, &spec_owned, session, now).await?;
-        }
-
-        // 33 §3.1–3.2: `until` first (a passing check is `done`, not capped),
-        // then the cap. `Err(why)` ends the loop.
-        let runs = if is_loop { self.runs_of(name).await } else { 0 };
-        let mut until_tail = None;
-        if !forced {
-            let stop = match &until {
-                None => Ok(()),
-                Some(cmd) => match until_check(cmd, cwd.as_deref()).await {
-                    Ok((Some(0), _)) => Err(format!("done: until passed after {runs} runs")),
-                    Ok((Some(1), tail)) => {
-                        until_tail = Some(tail);
-                        Ok(())
-                    }
-                    Ok((Some(code), tail)) => Err(format!("until broken: exit {code}: {tail}")),
-                    Ok((None, tail)) => Err(format!("until broken: killed: {tail}")),
-                    Err(e) => Err(format!("until broken: {e}")),
-                },
-            };
-            let stop = stop.and_then(|()| match max_runs {
-                Some(max) if runs >= max => Err(format!("max_runs {max} reached")),
-                _ => Ok(()),
-            });
-            if let Err(why) = stop {
-                self.end(name, why.clone()).await;
-                return Err(why);
-            }
-        }
-
-        // The wrapper (34 §1.5, 33 §4).
-        let mut text = format!(
-            "<schedule name=\"{name}\" at=\"{}\" quiet=\"{quiet}\"",
-            now.to_rfc3339()
-        );
-        if is_loop {
-            let _ = write!(text, " run=\"{}\"", runs + 1);
-        }
-        if let Some(max) = max_runs {
-            let _ = write!(text, " of=\"{max}\"");
-        }
-        text.push_str(">\n");
-        if let Some(tail) = &until_tail {
-            let _ = write!(text, "<until exit=\"1\">\n{}\n</until>\n", tail.trim_end());
-        }
-        text.push_str(&prompt);
-        // 136 §2.3: a `run_now` request rides inside the envelope.
-        if let Some(p) = overrides.and_then(|o| o.payload.as_deref()) {
-            text.push_str("\n\n<request>\n");
-            text.push_str(p.trim_end());
-            text.push_str("\n</request>");
-        }
-        // Host-evaluated trigger or webhook event payload (framed as untrusted data).
-        if let Some(block) = extra_block {
-            text.push_str("\n\n");
-            text.push_str(block);
-        }
-        // 40 §3.3: body, blank line, `<when>` block.
-        if let (Some(w), Some(sensor)) = (&when, &sensor_file) {
-            text.push_str("\n\n");
-            text.push_str(&w.block(sensor));
-        }
-        text.push_str("\n</schedule>");
-        let envelope = when.as_ref().map(|w| w.envelope().to_owned());
-        let subject = when
-            .as_ref()
-            .and_then(|w| agent::sensor::parse_envelope(&w.payload).remove("subject"));
-        if let Some(w) = &when {
-            tracing::info!(
-                %name,
-                "fired by: when ({})",
-                agent::sensor::parse_envelope(&w.payload)
-                    .get("events")
-                    .map_or("", String::as_str)
+    ) -> futures::future::BoxFuture<'a, Result<Fired, String>> {
+        Box::pin(async move {
+            let entry = self.entries.get(name).ok_or("no such schedule")?;
+            let spec = entry.spec.as_ref().map_err(Clone::clone)?;
+            let spec_owned = spec.clone();
+            let session = entry.session;
+            let (quiet, model, prompt) = (spec.quiet, spec.model.clone(), spec.prompt.clone());
+            let effort = spec.effort.clone();
+            let (until, max_runs, cwd, approvals) = (
+                spec.until.clone(),
+                spec.max_runs,
+                spec.cwd.clone(),
+                spec.approvals,
             );
-        }
+            let (agent, project) = (spec.agent.clone(), spec.project.clone());
+            let stamped = spec.engine.clone();
+            let (memory, sensor_file) = (spec.memory, spec.sensor.as_ref().map(|s| s.file.clone()));
+            let is_event = spec.on_event().is_some();
+            let reset_runtime = resets_runtime(spec);
+            let run_timeout = overrides
+                .and_then(|o| o.run_timeout_secs)
+                .map(Duration::from_secs)
+                .or(spec.run_timeout);
+            // 136 §2.3: the run's money cap — the override, else the file's; `None` clears.
+            let budget_currency = spec
+                .budget
+                .as_ref()
+                .map_or_else(|| "USD".to_owned(), |b| b.currency.clone());
+            let budget_nanos = overrides
+                .and_then(|o| o.budget_nanos)
+                .or(spec.budget.as_ref().map(|b| b.nanos));
+            // 136 D4: the run's tool risk ceiling, applied beside approvals.
+            let cap = spec.cap;
+            // 232 §17.4 L3: environments activated on the run's session at fire start.
+            let environments = spec.environments.clone();
+            let one_shot = matches!(spec.when, file::When::At(_));
+            let is_loop = until.is_some() || max_runs.is_some();
 
-        if let Some(agent) = agent {
-            let creator = self.task_creator.clone().ok_or("tasks is not running")?;
-            let fire_ms = now.timestamp_millis().max(0) as u64;
-            let task = match creator
-                .create_for_schedule(
-                    name,
-                    fire_ms,
-                    &agent,
-                    &text,
-                    project.as_deref(),
-                    cwd.as_deref().and_then(Path::to_str),
-                )
-                .await
+            if self.is_running(entry) {
+                return Err(self.skip(name, session, now, "busy").await);
+            }
+            // 179 D5: a paused agent takes no routine work; the fire is recorded
+            // like a busy one and no task is created.
+            if let (Some(agent), Some(creator)) = (&agent, self.task_creator.clone())
+                && creator.agent_paused(agent).await
             {
-                Ok(t) => t,
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    if msg.contains(::tools::project_gate::PROJECT_ARCHIVED) {
-                        return Err(self.skip(name, session, now, "project archived").await);
+                return Err(self.skip(name, session, now, "agent paused").await);
+            }
+            // 233 §6.2: routines whose effective project (explicit `project:`, cwd-inferred
+            // for `agent:` routines, or bound session's project) is archived never run.
+            if let Some(p) = project.as_deref()
+                && ::tools::project_gate::is_project_archived(p)
+            {
+                return Err(self.skip(name, session, now, "project archived").await);
+            }
+            if project.is_none()
+                && agent.is_some()
+                && let Some(cwd_str) = cwd.as_deref().and_then(Path::to_str)
+                && let Some(inferred) = cwd_session_project(cwd_str).await
+                && ::tools::project_gate::is_project_archived(&inferred)
+            {
+                return Err(self.skip(name, session, now, "project archived").await);
+            }
+            if project.is_none()
+                && agent.is_none()
+                && let Some(s) = session
+                && let Some(bound_proj) = ::tools::project_gate::session_project(s).await
+                && ::tools::project_gate::is_project_archived(&bound_proj)
+            {
+                return Err(self.skip(name, session, now, "project archived").await);
+            }
+            // Unified preflight gate (model, effort, cwd, agent, engine, sensor, until, secrets,
+            // and environments via `check_routine_environments`): the first failing check skips
+            // with `preflight: <item>: <reason>`, delivers a notice, and creates no session/task.
+            if !preflighted {
+                self.gate_preflight(name, &spec_owned, session, now).await?;
+            }
+
+            // 33 §3.1–3.2: `until` first (a passing check is `done`, not capped),
+            // then the cap. `Err(why)` ends the loop.
+            let runs = if is_loop { self.runs_of(name).await } else { 0 };
+            let mut until_tail = None;
+            if !forced {
+                let stop = match &until {
+                    None => Ok(()),
+                    Some(cmd) => match until_check(cmd, cwd.as_deref()).await {
+                        Ok((Some(0), _)) => Err(format!("done: until passed after {runs} runs")),
+                        Ok((Some(1), tail)) => {
+                            until_tail = Some(tail);
+                            Ok(())
+                        }
+                        Ok((Some(code), tail)) => Err(format!("until broken: exit {code}: {tail}")),
+                        Ok((None, tail)) => Err(format!("until broken: killed: {tail}")),
+                        Err(e) => Err(format!("until broken: {e}")),
+                    },
+                };
+                let stop = stop.and_then(|()| match max_runs {
+                    Some(max) if runs >= max => Err(format!("max_runs {max} reached")),
+                    _ => Ok(()),
+                });
+                if let Err(why) = stop {
+                    self.end(name, why.clone()).await;
+                    return Err(why);
+                }
+            }
+
+            // The wrapper (34 §1.5, 33 §4).
+            let mut text = format!(
+                "<schedule name=\"{name}\" at=\"{}\" quiet=\"{quiet}\"",
+                now.to_rfc3339()
+            );
+            if is_loop {
+                let _ = write!(text, " run=\"{}\"", runs + 1);
+            }
+            if let Some(max) = max_runs {
+                let _ = write!(text, " of=\"{max}\"");
+            }
+            text.push_str(">\n");
+            if let Some(tail) = &until_tail {
+                let _ = write!(text, "<until exit=\"1\">\n{}\n</until>\n", tail.trim_end());
+            }
+            text.push_str(&prompt);
+            // 136 §2.3: a `run_now` request rides inside the envelope.
+            if let Some(p) = overrides.and_then(|o| o.payload.as_deref()) {
+                text.push_str("\n\n<request>\n");
+                text.push_str(p.trim_end());
+                text.push_str("\n</request>");
+            }
+            // Host-evaluated trigger or webhook event payload (framed as untrusted data).
+            if let Some(block) = extra_block {
+                text.push_str("\n\n");
+                text.push_str(block);
+            }
+            // 40 §3.3: body, blank line, `<when>` block.
+            if let (Some(w), Some(sensor)) = (&when, &sensor_file) {
+                text.push_str("\n\n");
+                text.push_str(&w.block(sensor));
+            }
+            text.push_str("\n</schedule>");
+            let envelope = when.as_ref().map(|w| w.envelope().to_owned());
+            let subject = when
+                .as_ref()
+                .and_then(|w| agent::sensor::parse_envelope(&w.payload).remove("subject"));
+            if let Some(w) = &when {
+                tracing::info!(
+                    %name,
+                    "fired by: when ({})",
+                    agent::sensor::parse_envelope(&w.payload)
+                        .get("events")
+                        .map_or("", String::as_str)
+                );
+            }
+
+            if let Some(agent) = agent {
+                let creator = self.task_creator.clone().ok_or("tasks is not running")?;
+                let fire_ms = now.timestamp_millis().max(0) as u64;
+                let task = match creator
+                    .create_for_schedule(
+                        name,
+                        fire_ms,
+                        &agent,
+                        &text,
+                        project.as_deref(),
+                        cwd.as_deref().and_then(Path::to_str),
+                    )
+                    .await
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        if msg.contains(::tools::project_gate::PROJECT_ARCHIVED) {
+                            return Err(self.skip(name, session, now, "project archived").await);
+                        }
+                        return Err(format!("tasks: {msg}"));
                     }
-                    return Err(format!("tasks: {msg}"));
+                };
+                if one_shot {
+                    let path = self.dir.join(format!("{name}.md"));
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        tracing::warn!("{}: not removed after firing: {e}", path.display());
+                    }
+                }
+                // A finished row: the task, not a session, carries the run (counts toward
+                // `max_runs`); a `when:` fire commits with it (40 §1.7: nothing to wait for).
+                if let Err(e) = self
+                    .store
+                    .insert_run_with(
+                        name,
+                        None,
+                        now,
+                        Some(&format!("task {task}")),
+                        envelope.as_deref(),
+                    )
+                    .await
+                {
+                    tracing::error!(%name, "run not recorded: {e:#}");
+                }
+                if let Some(w) = &when
+                    && let Err(e) = self.store.watch_commit(name, &w.state, &w.hash, now).await
+                {
+                    tracing::error!(%name, "watch not committed: {e:#}");
+                }
+                if let Some(e) = self.entries.get_mut(name) {
+                    e.last = Some(now);
+                    e.last_result = Some(format!("task {task}"));
+                    e.next = if one_shot {
+                        None
+                    } else {
+                        next_of(&e.spec, now, Some(now))
+                    };
+                }
+                self.rt.publish(ScheduleEvent::Changed).await;
+                return Ok(Fired::Task(task));
+            }
+
+            // 140 §8.3: a confined schedule runs under its owner's toolset or not
+            // at all; an orphaned one (its owner forgot it) ends like a broken `until`.
+            let confine = match toolset_for(name).await? {
+                Confinement::Unconfined => None,
+                Confinement::Confined(c) => Some(c),
+                Confinement::Orphaned => {
+                    // 182 D6: only the schedule's own engine ends it (a legacy file: only a lone
+                    // engine) — another engine merely lacks the owner, and the file's
+                    // deletion would replicate to the engine that has it.
+                    let mine = match &stamped {
+                        Some(e) => mesh::self_id().as_deref() == Some(e.as_str()),
+                        None => match mesh::actor() {
+                            Some(m) => m.ask(mesh::Peers).await.is_ok_and(|s| s.peers.is_empty()),
+                            None => true,
+                        },
+                    };
+                    if !mine {
+                        return Err(
+                            "toolset gone here: the schedule's owner is on another engine".into(),
+                        );
+                    }
+                    let why = "toolset gone: no owner for this schedule".to_owned();
+                    self.end(name, why.clone()).await;
+                    return Err(why);
                 }
             };
+
+            let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                .ok()
+                .flatten()
+                .ok_or("agent is not running")?;
+
+            let owner_manual_paused = owner_manual
+                && forced
+                && self.rt.is_paused_all()
+                && self.pause_all_allow_manual_fire;
+            let session = match session {
+                Some(s) => {
+                    if owner_manual_paused {
+                        let root = self.rt.pause_all_gate().owner_driven_tree(s).unwrap_or(s);
+                        self.rt.pause_all_gate().mark_owner_driven(s, root);
+                    }
+                    // 40 §1.11 / 231 §3: a watcher's or event routine's `memory: continue`
+                    // keeps the frame; `clear` (and every clock-only file) is 34 §4 step 3.
+                    if (sensor_file.is_none() && !is_event) || memory == file::Memory::Clear {
+                        // `Err("nothing to clear")` on an empty session is fine (34 §4.3).
+                        if let Err(e) = agents
+                            .ask(agent::Compact {
+                                session: s,
+                                style: Some(agent::CompactStyle::Clear),
+                                head: None,
+                            })
+                            .await
+                        {
+                            tracing::debug!(%name, "clear before fire: {e}");
+                        }
+                        // 131 D1: the python runtime goes with the frame unless
+                        // `runtime: keep`; a failure never blocks the fire.
+                        if reset_runtime
+                            && let Err(e) = agents.ask(agent::ResetRuntime { session: s }).await
+                        {
+                            tracing::debug!(%name, "runtime reset before fire: {e}");
+                        }
+                    }
+                    // 194 D4e/f: a reused session runs on today's `model:`/`effort:` pair.
+                    apply_pick(&agents, name, s, (model, effort)).await;
+                    s
+                }
+                None => {
+                    let pick = (model, effort);
+                    let s = new_session(
+                        &agents,
+                        name,
+                        cwd.clone(),
+                        pick,
+                        subject.as_deref(),
+                        project.as_deref(),
+                    )
+                    .await?;
+                    if owner_manual_paused {
+                        self.rt.pause_all_gate().mark_owner_driven(s, s);
+                    }
+                    s
+                }
+            };
+            // 140 F4E: the file's `cwd:` seats the session — relative file-tool
+            // paths and the session shell follow it (in memory, re-sent per fire).
+            ::tools::seat::set_cwd(session, cwd.clone());
+            // 232 §17.4 L3 & B9: activate front-matter `environments:` on the run's session.
+            // Fails CLOSED if the store or environment overlay hook is unavailable or fails.
+            if !environments.is_empty() {
+                let store_res = agents
+                    .ask(agent::DurableStore)
+                    .await
+                    .map_err(|e| format!("durable store unavailable: {e}"));
+                let overlay = ::tools::spawn_wrap::env_overlay();
+                if let Err(reason) = activate_routine_environments(
+                    session,
+                    &environments,
+                    store_res,
+                    overlay.as_deref(),
+                )
+                .await
+                {
+                    ::tools::registry::set_session_env_paused(
+                        session,
+                        Some(format!("session paused: {reason}")),
+                    );
+                    deliver(
+                        Some(session),
+                        name.to_owned(),
+                        format!("Routine `{name}` aborted: {reason}"),
+                    );
+                    return Err(self.skip(name, Some(session), now, &reason).await);
+                }
+            }
+            // 136 §2.2: in memory on the session, so every fire re-sends it (like approvals).
+            if let Err(e) = agents
+                .ask(agent::SetBudget {
+                    session,
+                    nanos: budget_nanos,
+                    currency: budget_currency,
+                })
+                .await
+            {
+                tracing::warn!(%name, "budget not set: {e}");
+            }
+            // 33 §3.5 / 136 D4: the cap is in-memory in the registry, so every
+            // fire re-sends it, before the first model turn: with `approvals:
+            // false` it is the only thing keeping destructive tools (`shell`,
+            // `knowledge_delete`) out of an unattended run. 183 §4.5 (D4): the
+            // approvals pin is persisted on the row, so every fire re-applies the
+            // file's value, `true` included.
+            match ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR) {
+                Ok(Some(reg)) => {
+                    apply_approvals(&reg, name, session, approvals).await;
+                    if let Some(cap) = cap
+                        && let Err(e) = reg
+                            .tell(::tools::SetCap {
+                                session,
+                                cap: Some(cap),
+                            })
+                            .await
+                    {
+                        tracing::warn!(%name, "cap not set: {e}");
+                    }
+                }
+                _ if !approvals || cap.is_some() => {
+                    tracing::warn!(%name, "approvals/cap not applied: tool registry is not running")
+                }
+                _ => {}
+            }
+
+            // 140 §8.3: the toolset lands in the session's mailbox ahead of the
+            // prompt, so the first turn's rebase already reads it; a confinement
+            // that cannot be applied refuses the fire. The write root (F4E) is
+            // seated first: it is in force before any tool call of the turn.
+            if let Some(c) = confine {
+                ::tools::seat::set_write_root(session, c.write_root);
+                agents
+                    .ask(agent::SetToolset {
+                        session,
+                        toolset: Some(c.toolset),
+                    })
+                    .await
+                    .map_err(|e| format!("toolset not applied: {e}"))?;
+            }
+            // 140 §8.2: published before the prompt so a subscriber's binding
+            // (`studies.session`) is on record before the session's first tool call.
+            self.rt
+                .publish(ScheduleEvent::Fired {
+                    name: name.to_owned(),
+                    session,
+                    at: now,
+                })
+                .await;
+            let send = agent::SendInput {
+                session: Some(session),
+                text,
+                files: vec![],
+                delivery: agent::Delivery::default(),
+                id: None,
+                channel: None,
+                origin: Some(agent::InputOrigin::Harness),
+            };
+            if owner_manual_paused {
+                agents
+                    .ask(agent::OwnerSendInput(send))
+                    .await
+                    .map_err(|e| format!("agent: {e}"))?;
+            } else {
+                agents.ask(send).await.map_err(|e| format!("agent: {e}"))?;
+            }
             if one_shot {
+                // The fire is the file's purpose; the reconcile that follows drops the entry.
                 let path = self.dir.join(format!("{name}.md"));
                 if let Err(e) = std::fs::remove_file(&path) {
                     tracing::warn!("{}: not removed after firing: {e}", path.display());
                 }
             }
-            // A finished row: the task, not a session, carries the run (counts toward
-            // `max_runs`); a `when:` fire commits with it (40 §1.7: nothing to wait for).
-            if let Err(e) = self
+
+            let id = match self
                 .store
-                .insert_run_with(
-                    name,
-                    None,
-                    now,
-                    Some(&format!("task {task}")),
-                    envelope.as_deref(),
-                )
+                .insert_run_with(name, Some(session), now, None, envelope.as_deref())
                 .await
             {
-                tracing::error!(%name, "run not recorded: {e:#}");
-            }
-            if let Some(w) = &when
-                && let Err(e) = self.store.watch_commit(name, &w.state, &w.hash, now).await
-            {
-                tracing::error!(%name, "watch not committed: {e:#}");
-            }
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::error!(%name, "run not recorded: {e:#}");
+                    0
+                }
+            };
+            self.running.insert(
+                session,
+                Run {
+                    id,
+                    name: name.to_owned(),
+                    quiet,
+                    text: String::new(),
+                    messaged: false,
+                    last_error: None,
+                    deadline: self.deadline_for(run_timeout),
+                    timed_out: false,
+                    children: HashSet::new(),
+                    pending: HashSet::new(),
+                    turn_open: true,
+                    last_stop: String::new(),
+                    watch: when,
+                    fired_at: now,
+                },
+            );
             if let Some(e) = self.entries.get_mut(name) {
+                e.session = Some(session);
                 e.last = Some(now);
-                e.last_result = Some(format!("task {task}"));
                 e.next = if one_shot {
                     None
                 } else {
                     next_of(&e.spec, now, Some(now))
                 };
             }
-            self.rt.publish(ScheduleEvent::Changed).await;
-            return Ok(Fired::Task(task));
-        }
-
-        // 140 §8.3: a confined schedule runs under its owner's toolset or not
-        // at all; an orphaned one (its owner forgot it) ends like a broken `until`.
-        let confine = match toolset_for(name).await? {
-            Confinement::Unconfined => None,
-            Confinement::Confined(c) => Some(c),
-            Confinement::Orphaned => {
-                // 182 D6: only the schedule's own engine ends it (a legacy file: only a lone
-                // engine) — another engine merely lacks the owner, and the file's
-                // deletion would replicate to the engine that has it.
-                let mine = match &stamped {
-                    Some(e) => mesh::self_id().as_deref() == Some(e.as_str()),
-                    None => match mesh::actor() {
-                        Some(m) => m.ask(mesh::Peers).await.is_ok_and(|s| s.peers.is_empty()),
-                        None => true,
-                    },
-                };
-                if !mine {
-                    return Err(
-                        "toolset gone here: the schedule's owner is on another engine".into(),
-                    );
-                }
-                let why = "toolset gone: no owner for this schedule".to_owned();
-                self.end(name, why.clone()).await;
-                return Err(why);
-            }
-        };
-
-        let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
-            .ok()
-            .flatten()
-            .ok_or("agent is not running")?;
-
-        let owner_manual_paused =
-            owner_manual && forced && self.rt.is_paused_all() && self.pause_all_allow_manual_fire;
-        let session = match session {
-            Some(s) => {
-                if owner_manual_paused {
-                    let root = self.rt.pause_all_gate().owner_driven_tree(s).unwrap_or(s);
-                    self.rt.pause_all_gate().mark_owner_driven(s, root);
-                }
-                // 40 §1.11 / 231 §3: a watcher's or event routine's `memory: continue`
-                // keeps the frame; `clear` (and every clock-only file) is 34 §4 step 3.
-                if (sensor_file.is_none() && !is_event) || memory == file::Memory::Clear {
-                    // `Err("nothing to clear")` on an empty session is fine (34 §4.3).
-                    if let Err(e) = agents
-                        .ask(agent::Compact {
-                            session: s,
-                            style: Some(agent::CompactStyle::Clear),
-                            head: None,
-                        })
-                        .await
-                    {
-                        tracing::debug!(%name, "clear before fire: {e}");
-                    }
-                    // 131 D1: the python runtime goes with the frame unless
-                    // `runtime: keep`; a failure never blocks the fire.
-                    if reset_runtime
-                        && let Err(e) = agents.ask(agent::ResetRuntime { session: s }).await
-                    {
-                        tracing::debug!(%name, "runtime reset before fire: {e}");
-                    }
-                }
-                // 194 D4e/f: a reused session runs on today's `model:`/`effort:` pair.
-                apply_pick(&agents, name, s, (model, effort)).await;
-                s
-            }
-            None => {
-                let pick = (model, effort);
-                let s = new_session(
-                    &agents,
-                    name,
-                    cwd.clone(),
-                    pick,
-                    subject.as_deref(),
-                    project.as_deref(),
-                )
-                .await?;
-                if owner_manual_paused {
-                    self.rt.pause_all_gate().mark_owner_driven(s, s);
-                }
-                s
-            }
-        };
-        // 140 F4E: the file's `cwd:` seats the session — relative file-tool
-        // paths and the session shell follow it (in memory, re-sent per fire).
-        ::tools::seat::set_cwd(session, cwd.clone());
-        // 232 §17.4 L3 & B9: activate front-matter `environments:` on the run's session.
-        // Fails CLOSED if the store or environment overlay hook is unavailable or fails.
-        if !environments.is_empty() {
-            let store_res = agents
-                .ask(agent::DurableStore)
-                .await
-                .map_err(|e| format!("durable store unavailable: {e}"));
-            let overlay = ::tools::spawn_wrap::env_overlay();
-            if let Err(reason) =
-                activate_routine_environments(session, &environments, store_res, overlay.as_deref())
-                    .await
-            {
-                ::tools::registry::set_session_env_paused(
-                    session,
-                    Some(format!("session paused: {reason}")),
-                );
-                deliver(
-                    Some(session),
-                    name.to_owned(),
-                    format!("Routine `{name}` aborted: {reason}"),
-                );
-                return Err(self.skip(name, Some(session), now, &reason).await);
-            }
-        }
-        // 136 §2.2: in memory on the session, so every fire re-sends it (like approvals).
-        if let Err(e) = agents
-            .ask(agent::SetBudget {
-                session,
-                nanos: budget_nanos,
-                currency: budget_currency,
-            })
-            .await
-        {
-            tracing::warn!(%name, "budget not set: {e}");
-        }
-        // 33 §3.5 / 136 D4: the cap is in-memory in the registry, so every
-        // fire re-sends it, before the first model turn: with `approvals:
-        // false` it is the only thing keeping destructive tools (`shell`,
-        // `knowledge_delete`) out of an unattended run. 183 §4.5 (D4): the
-        // approvals pin is persisted on the row, so every fire re-applies the
-        // file's value, `true` included.
-        match ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR) {
-            Ok(Some(reg)) => {
-                apply_approvals(&reg, name, session, approvals).await;
-                if let Some(cap) = cap
-                    && let Err(e) = reg
-                        .tell(::tools::SetCap {
-                            session,
-                            cap: Some(cap),
-                        })
-                        .await
-                {
-                    tracing::warn!(%name, "cap not set: {e}");
-                }
-            }
-            _ if !approvals || cap.is_some() => {
-                tracing::warn!(%name, "approvals/cap not applied: tool registry is not running")
-            }
-            _ => {}
-        }
-
-        // 140 §8.3: the toolset lands in the session's mailbox ahead of the
-        // prompt, so the first turn's rebase already reads it; a confinement
-        // that cannot be applied refuses the fire. The write root (F4E) is
-        // seated first: it is in force before any tool call of the turn.
-        if let Some(c) = confine {
-            ::tools::seat::set_write_root(session, c.write_root);
-            agents
-                .ask(agent::SetToolset {
-                    session,
-                    toolset: Some(c.toolset),
-                })
-                .await
-                .map_err(|e| format!("toolset not applied: {e}"))?;
-        }
-        // 140 §8.2: published before the prompt so a subscriber's binding
-        // (`studies.session`) is on record before the session's first tool call.
-        self.rt
-            .publish(ScheduleEvent::Fired {
-                name: name.to_owned(),
-                session,
-                at: now,
-            })
-            .await;
-        let send = agent::SendInput {
-            session: Some(session),
-            text,
-            files: vec![],
-            delivery: agent::Delivery::default(),
-            id: None,
-            channel: None,
-            origin: Some(agent::InputOrigin::Harness),
-        };
-        if owner_manual_paused {
-            agents
-                .ask(agent::OwnerSendInput(send))
-                .await
-                .map_err(|e| format!("agent: {e}"))?;
-        } else {
-            agents.ask(send).await.map_err(|e| format!("agent: {e}"))?;
-        }
-        if one_shot {
-            // The fire is the file's purpose; the reconcile that follows drops the entry.
-            let path = self.dir.join(format!("{name}.md"));
-            if let Err(e) = std::fs::remove_file(&path) {
-                tracing::warn!("{}: not removed after firing: {e}", path.display());
-            }
-        }
-
-        let id = match self
-            .store
-            .insert_run_with(name, Some(session), now, None, envelope.as_deref())
-            .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                tracing::error!(%name, "run not recorded: {e:#}");
-                0
-            }
-        };
-        self.running.insert(
-            session,
-            Run {
-                id,
-                name: name.to_owned(),
-                quiet,
-                text: String::new(),
-                messaged: false,
-                last_error: None,
-                deadline: self.deadline_for(run_timeout),
-                timed_out: false,
-                children: HashSet::new(),
-                pending: HashSet::new(),
-                turn_open: true,
-                last_stop: String::new(),
-                watch: when,
-                fired_at: now,
-            },
-        );
-        if let Some(e) = self.entries.get_mut(name) {
-            e.session = Some(session);
-            e.last = Some(now);
-            e.next = if one_shot {
-                None
-            } else {
-                next_of(&e.spec, now, Some(now))
-            };
-        }
-        self.sync_session_schedules().await;
-        Ok(Fired::Session(session))
+            self.sync_session_schedules().await;
+            Ok(Fired::Session(session))
+        })
     }
 
     /// End a loop (33 §3.3): an end row, the file removed (remembered in

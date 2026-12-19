@@ -315,108 +315,115 @@ impl Agents {
     /// resumed (the message also arrives from the RPC and `Take::run`). For
     /// a transfer / takeover the taken turn's approvals and peer waits
     /// re-arm here first (§7.3), then §7's jobs / child-waits pass.
-    pub(super) async fn resume_turn(
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    pub(super) fn resume_turn(
         &mut self,
         session: SessionId,
         turn: TurnId,
         slots: Option<Arc<Semaphore>>,
         cause: Option<ResumeCause>,
         from: Option<String>,
-    ) {
-        let plan = match self.store.resume_plan(session, turn).await {
-            Ok(plan) => plan,
-            Err(e) => {
-                return tracing::warn!(session = %session, %turn, "109: resume_plan: {e:#}");
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let plan = match self.store.resume_plan(session, turn).await {
+                Ok(plan) => plan,
+                Err(e) => {
+                    return tracing::warn!(session = %session, %turn, "109: resume_plan: {e:#}");
+                }
+            };
+            if plan.last == crate::durability::LastStep::Finished {
+                return;
             }
-        };
-        if plan.last == crate::durability::LastStep::Finished {
-            return;
-        }
-        let is_usage_limit =
-            cause == Some(ResumeCause::UsageLimit) || plan.cause == ResumeCause::UsageLimit;
-        if self.rt.is_paused_all() && (is_usage_limit || !self.rt.is_owner_driven(session)) {
-            return tracing::info!(
-                session = %session,
-                %turn,
-                "pause_all: engine is paused; turn stays suspended"
-            );
-        }
-        // 179 D8: a paused agent's turns resume on its un-pause
-        // (`ResumeTree` lifts the hold first), never from the scan, the
-        // Resume button or the RPC.
-        if let Some(desk) = self.paused_root(session).await {
-            return tracing::info!(session = %session, %turn, %desk, "179: agent is paused; turn stays suspended");
-        }
-        let row = match self.store.session(session).await {
-            Ok(Some(row)) if row.here => row,
-            Ok(Some(row)) => {
-                return tracing::warn!(
-                    session = %session, %turn, owner = %row.owner,
-                    "139 I1: session owned elsewhere; not resumed here"
+            let is_usage_limit =
+                cause == Some(ResumeCause::UsageLimit) || plan.cause == ResumeCause::UsageLimit;
+            if self.rt.is_paused_all() && (is_usage_limit || !self.rt.is_owner_driven(session)) {
+                return tracing::info!(
+                    session = %session,
+                    %turn,
+                    "pause_all: engine is paused; turn stays suspended"
                 );
             }
-            Ok(None) => return tracing::warn!(session = %session, %turn, "109: no session row"),
-            Err(e) => return tracing::warn!(session = %session, %turn, "109: session: {e:#}"),
-        };
-        // 146 D9: an ACP child's open turn is owed work; it comes back through
-        // the respawn (the boot pass routes these itself; this is the Resume
-        // button under `resume: ask`, a takeover, or the `resume_turn` RPC).
-        if row.agent.is_some() {
-            #[cfg(not(target_os = "ios"))]
-            {
-                if self.live(session).is_some() {
-                    return tracing::info!(session = %session, %turn, "146: ACP child already live; its harness continues");
+            // 179 D8: a paused agent's turns resume on its un-pause
+            // (`ResumeTree` lifts the hold first), never from the scan, the
+            // Resume button or the RPC.
+            if let Some(desk) = self.paused_root(session).await {
+                return tracing::info!(session = %session, %turn, %desk, "179: agent is paused; turn stays suspended");
+            }
+            let row = match self.store.session(session).await {
+                Ok(Some(row)) if row.here => row,
+                Ok(Some(row)) => {
+                    return tracing::warn!(
+                        session = %session, %turn, owner = %row.owner,
+                        "139 I1: session owned elsewhere; not resumed here"
+                    );
                 }
-                match self
-                    .relaunch_acp_child(session, super::acp_resume::Continue::Prompt)
-                    .await
+                Ok(None) => return tracing::warn!(session = %session, %turn, "109: no session row"),
+                Err(e) => return tracing::warn!(session = %session, %turn, "109: session: {e:#}"),
+            };
+            // 146 D9: an ACP child's open turn is owed work; it comes back through
+            // the respawn (the boot pass routes these itself; this is the Resume
+            // button under `resume: ask`, a takeover, or the `resume_turn` RPC).
+            if row.agent.is_some() {
+                #[cfg(not(target_os = "ios"))]
                 {
-                    Ok(_) => {
-                        tracing::info!(session = %session, %turn, "146: ACP child respawned for its open turn")
+                    if self.live(session).is_some() {
+                        return tracing::info!(session = %session, %turn, "146: ACP child already live; its harness continues");
                     }
-                    Err(e) => tracing::warn!(session = %session, %turn, "146: ACP respawn: {e}"),
+                    match self
+                        .relaunch_acp_child(session, super::acp_resume::Continue::Prompt)
+                        .await
+                    {
+                        Ok(_) => {
+                            tracing::info!(session = %session, %turn, "146: ACP child respawned for its open turn")
+                        }
+                        Err(e) => {
+                            tracing::warn!(session = %session, %turn, "146: ACP respawn: {e}")
+                        }
+                    }
                 }
+                #[cfg(target_os = "ios")]
+                tracing::warn!(session = %session, %turn, "ACP children are unsupported on iOS; cannot resume");
+                return;
             }
-            #[cfg(target_os = "ios")]
-            tracing::warn!(session = %session, %turn, "ACP children are unsupported on iOS; cannot resume");
-            return;
-        }
-        // 139 §6.3: a pending system takeover resumed by the user's press.
-        let (cause, from) = match (cause, self.pending_takeovers.remove(&session)) {
-            (Some(c), _) => (c, from),
-            (None, Some(taken_from)) => (ResumeCause::Takeover, Some(taken_from)),
-            (None, None) => (plan.cause, from),
-        };
-        if matches!(cause, ResumeCause::Transfer | ResumeCause::Takeover) {
-            self.rebuild_waits_for(session).await;
-        }
-        // 139 §7 (W2 dispatcher, W3 bodies): the taken session's jobs and
-        // child waits settle on the new owner before its actor exists.
-        let lost_jobs = transfer::on_resume_here(self, session, cause, from.as_deref()).await;
-        let actor = match self.session(Some(session), None, None, (None, None)).await {
-            Ok((_, LiveActor::Native(actor))) => actor,
-            #[cfg(not(target_os = "ios"))]
-            Ok((_, LiveActor::Acp(_))) => return,
-            Err(e) => {
-                return tracing::warn!(session = %session, %turn, "109: session: {e:#}");
+            // 139 §6.3: a pending system takeover resumed by the user's press.
+            let (cause, from) = match (cause, self.pending_takeovers.remove(&session)) {
+                (Some(c), _) => (c, from),
+                (None, Some(taken_from)) => (ResumeCause::Takeover, Some(taken_from)),
+                (None, None) => (plan.cause, from),
+            };
+            if matches!(cause, ResumeCause::Transfer | ResumeCause::Takeover) {
+                self.rebuild_waits_for(session).await;
             }
-        };
-        match actor
-            .ask(Resume {
-                plan,
-                slots,
-                cause,
-                from,
-                lost_jobs,
-            })
-            .await
-        {
-            Ok(true) => tracing::info!(session = %session, %turn, "109: resuming turn"),
-            Ok(false) => {
-                tracing::info!(session = %session, %turn, "109: turn in flight; resumed lazily")
+            // 139 §7 (W2 dispatcher, W3 bodies): the taken session's jobs and
+            // child waits settle on the new owner before its actor exists.
+            let lost_jobs = transfer::on_resume_here(self, session, cause, from.as_deref()).await;
+            let actor = match self.session(Some(session), None, None, (None, None)).await {
+                Ok((_, LiveActor::Native(actor))) => actor,
+                #[cfg(not(target_os = "ios"))]
+                Ok((_, LiveActor::Acp(_))) => return,
+                Err(e) => {
+                    return tracing::warn!(session = %session, %turn, "109: session: {e:#}");
+                }
+            };
+            match actor
+                .ask(Resume {
+                    plan,
+                    slots,
+                    cause,
+                    from,
+                    lost_jobs,
+                })
+                .await
+            {
+                Ok(true) => tracing::info!(session = %session, %turn, "109: resuming turn"),
+                Ok(false) => {
+                    tracing::info!(session = %session, %turn, "109: turn in flight; resumed lazily")
+                }
+                Err(e) => tracing::warn!(session = %session, %turn, "109: resume refused: {e}"),
             }
-            Err(e) => tracing::warn!(session = %session, %turn, "109: resume refused: {e}"),
-        }
+        })
     }
 }
 
