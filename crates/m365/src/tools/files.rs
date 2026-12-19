@@ -183,7 +183,10 @@ where
     Fut: Future<Output = Result<Value, GraphError>>,
 {
     match super::client() {
-        Ok(c) => finish(f(c).await),
+        Ok(c) => {
+            let kind = c.kind();
+            super::finish_on(kind, f(c).await)
+        }
         Err(e) => finish(Err(e)),
     }
 }
@@ -309,7 +312,7 @@ fn bad_arg(msg: impl Into<String>) -> GraphError {
     GraphError::Other(msg.into())
 }
 
-/// A 403 means the sign-in Outlook on the web holds does not carry permission for `what` in
+/// A 403 means the Microsoft 365 sign-in theuth uses does not carry permission for `what` in
 /// this tenant (or the item is not shared with the user), not that the user is signed out: say
 /// so, keeping Microsoft's code, message and request id. The client never retries a 403.
 fn not_permitted(what: &'static str) -> impl FnOnce(GraphError) -> GraphError {
@@ -323,8 +326,8 @@ fn not_permitted(what: &'static str) -> impl FnOnce(GraphError) -> GraphError {
             status: 403,
             code,
             message: format!(
-                "{what} is not permitted with the Microsoft 365 sign-in Outlook on the web holds \
-                 (the tenant may not grant it Files.Read.All / Sites.Read.All, or the file is not \
+                "{what} is not permitted with the Microsoft 365 sign-in theuth uses (the client \
+                 names it below; the tenant may not grant it Files.Read.All / Sites.Read.All, or the file is not \
                  shared with you). Microsoft said: {message}"
             ),
             request_id,

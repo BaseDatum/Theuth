@@ -1,7 +1,10 @@
 //! The `m365_calendar*` tools (CONTRACT.md §3), the reference family: the signed-in user's
 //! Outlook calendar through the Outlook REST API (`/api/v2.0`, the API Outlook on the web itself
-//! uses, so the token OWA holds is always scoped for it). Paging caps match opencalendarcompanion:
-//! 2,000 events, 1,000 calendars.
+//! uses, so the token OWA holds is always scoped for it) on the browser sign-in, or Microsoft
+//! Graph (`/me/calendarView`, `/me/events`, `/me/calendars`) on the direct sign-in
+//! ([`Family::Calendar`], design 255 §6.2). Graph answers are reshaped by [`outlook_shape`], so
+//! both routes produce the same output. Paging caps match opencalendarcompanion: 2,000 events,
+//! 1,000 calendars.
 
 use std::sync::Arc;
 
@@ -12,6 +15,7 @@ use serde_json::{Map, Value, json};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
 use super::{ToolSpec, enc, local_time, local_zone_name, parse_time_arg, query_time};
+use crate::backend::{Family, Route};
 use crate::client::{GraphClient, GraphError};
 use crate::token::Resource;
 
@@ -31,6 +35,75 @@ pub const SEARCH_DAYS_AHEAD: i64 = 365;
 const SELECT: &str = "Subject,Start,End,Location,Organizer,Attendees,IsOnlineMeeting,OnlineMeeting,\
 OnlineMeetingUrl,ShowAs,IsCancelled,WebLink,BodyPreview,IsAllDay,ResponseStatus,Type,SeriesMasterId,\
 Sensitivity,Categories,IsOrganizer";
+/// [`SELECT`] on the Graph route.
+const GRAPH_SELECT: &str = "subject,start,end,location,organizer,attendees,isOnlineMeeting,\
+onlineMeeting,onlineMeetingUrl,showAs,isCancelled,webLink,bodyPreview,isAllDay,responseStatus,\
+type,seriesMasterId,sensitivity,categories,isOrganizer";
+
+/// Keys whose string values are enums: Graph spells them `camelCase` (`tentativelyAccepted`),
+/// Outlook REST `PascalCase` (`TentativelyAccepted`).
+const ENUM_KEYS: &[&str] = &[
+    "ShowAs",
+    "Type",
+    "Sensitivity",
+    "Response",
+    "Importance",
+    "Color",
+    "DaysOfWeek",
+    "FirstDayOfWeek",
+    "Index",
+];
+
+/// A Graph mail or calendar resource in the Outlook REST v2.0 shape the shaping code reads:
+/// `PascalCase` keys (`toRecipients` → `ToRecipients`, `id` → `Id`) and `PascalCase` enum values
+/// ([`ENUM_KEYS`]); `@odata.*` keys stay as they are. Values that are not enums (subjects,
+/// addresses, MIME types) are untouched.
+#[must_use]
+pub(crate) fn outlook_shape(v: Value) -> Value {
+    fn upper_first(s: &str) -> String {
+        let mut c = s.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
+    }
+    fn walk(v: Value, enum_value: bool) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(
+                m.into_iter()
+                    .map(|(k, v)| {
+                        if k.starts_with('@') {
+                            return (k, v);
+                        }
+                        let k = upper_first(&k);
+                        let e = ENUM_KEYS.contains(&k.as_str());
+                        (k, walk(v, e))
+                    })
+                    .collect(),
+            ),
+            Value::Array(a) => Value::Array(a.into_iter().map(|v| walk(v, enum_value)).collect()),
+            Value::String(s) if enum_value => Value::String(upper_first(&s)),
+            v => v,
+        }
+    }
+    walk(v, false)
+}
+
+/// The resource this client reads the calendar from, and whether it is Graph.
+fn calendar_api(c: &GraphClient) -> (Resource, bool) {
+    match c.route(Family::Calendar) {
+        Route::Graph => (Resource::Graph, true),
+        Route::OutlookRest => (Resource::Outlook, false),
+    }
+}
+
+/// Graph items reshaped by [`outlook_shape`]; Outlook items as they are.
+fn shaped(graph: bool, items: Vec<Value>) -> Vec<Value> {
+    if graph {
+        items.into_iter().map(outlook_shape).collect()
+    } else {
+        items
+    }
+}
 
 /// This family's tools.
 #[must_use]
@@ -196,16 +269,27 @@ fn bad_arg(msg: String) -> GraphError {
 
 /// The calendarview path for `[start, end)` on `calendar_id` (or the default calendar).
 fn view_path(
+    graph: bool,
     calendar_id: Option<&str>,
     start: chrono::DateTime<Utc>,
     end: chrono::DateTime<Utc>,
 ) -> String {
+    let view = if graph {
+        "calendarView"
+    } else {
+        "calendarview"
+    };
     let root = match calendar_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => format!("/me/calendars/{}/calendarview", enc(id)),
-        None => "/me/calendarview".to_owned(),
+        Some(id) => format!("/me/calendars/{}/{view}", enc(id)),
+        None => format!("/me/{view}"),
+    };
+    let (order, select) = if graph {
+        ("start/dateTime", GRAPH_SELECT)
+    } else {
+        ("Start/DateTime", SELECT)
     };
     format!(
-        "{root}?startDateTime={}&endDateTime={}&$top=250&$orderby=Start/DateTime&$select={SELECT}",
+        "{root}?startDateTime={}&endDateTime={}&$top=250&$orderby={order}&$select={select}",
         query_time(start),
         query_time(end)
     )
@@ -254,14 +338,18 @@ fn envelope(
 /// `m365_calendar_view`.
 pub async fn calendar_view(c: &GraphClient, args: CalendarViewArgs) -> Result<Value, GraphError> {
     let (start, end) = range(&args.start, &args.end)?;
+    let (res, graph) = calendar_api(c);
     let page = c
         .paged(
-            Resource::Outlook,
-            &view_path(args.calendar_id.as_deref(), start, end),
+            res,
+            &view_path(graph, args.calendar_id.as_deref(), start, end),
             MAX_EVENTS,
         )
         .await?;
-    let events = page.items.iter().map(|e| event_summary(e, true)).collect();
+    let events = shaped(graph, page.items)
+        .iter()
+        .map(|e| event_summary(e, true))
+        .collect();
     Ok(envelope(
         start,
         end,
@@ -296,15 +384,15 @@ pub async fn calendar_search(
     if end <= start {
         return Err(bad_arg("`end` must be after `start`".into()));
     }
+    let (res, graph) = calendar_api(c);
     let page = c
         .paged(
-            Resource::Outlook,
-            &view_path(args.calendar_id.as_deref(), start, end),
+            res,
+            &view_path(graph, args.calendar_id.as_deref(), start, end),
             MAX_EVENTS,
         )
         .await?;
-    let events: Vec<Value> = page
-        .items
+    let events: Vec<Value> = shaped(graph, page.items)
         .iter()
         .filter(|e| {
             let hay = haystack(e);
@@ -329,17 +417,26 @@ pub async fn calendar_event(c: &GraphClient, args: CalendarEventArgs) -> Result<
     if id.is_empty() {
         return Err(bad_arg("`id` is empty".into()));
     }
-    let path = format!(
-        "/me/events/{}?$select={SELECT},Body,Recurrence,ICalUId",
-        enc(id)
-    );
+    let (res, graph) = calendar_api(c);
+    let path = if graph {
+        format!(
+            "/me/events/{}?$select={GRAPH_SELECT},body,recurrence,iCalUId",
+            enc(id)
+        )
+    } else {
+        format!(
+            "/me/events/{}?$select={SELECT},Body,Recurrence,ICalUId",
+            enc(id)
+        )
+    };
     let e = c
         .get_json_with(
-            Resource::Outlook,
+            res,
             &path,
             &[("Prefer", "outlook.body-content-type=\"text\"")],
         )
         .await?;
+    let e = if graph { outlook_shape(e) } else { e };
     let mut out = event_summary(&e, false);
     let attendees = e.get("Attendees").and_then(Value::as_array);
     if let Some(list) = attendees {
@@ -366,11 +463,11 @@ pub async fn calendar_event(c: &GraphClient, args: CalendarEventArgs) -> Result<
 
 /// `m365_calendars`.
 pub async fn calendars(c: &GraphClient) -> Result<Value, GraphError> {
+    let (res, graph) = calendar_api(c);
     let page = c
-        .paged(Resource::Outlook, "/me/calendars?$top=100", MAX_CALENDARS)
+        .paged(res, "/me/calendars?$top=100", MAX_CALENDARS)
         .await?;
-    let list: Vec<Value> = page
-        .items
+    let list: Vec<Value> = shaped(graph, page.items)
         .iter()
         .filter_map(|cal| {
             let id = str_at(cal, &["Id"]).filter(|s| !s.is_empty())?;
@@ -673,5 +770,49 @@ mod tests {
         assert_eq!(s["cancelled"], true);
         assert!(s.get("join_url").is_none());
         assert!(safe_link(Some("https://outlook.office.com@evil.test/x")).is_none());
+    }
+
+    #[test]
+    fn graph_events_take_the_outlook_shape() {
+        let g = json!({
+            "@odata.etag": "W/\"x\"",
+            "id": "AAMkG1",
+            "subject": "sync",
+            "showAs": "workingElsewhere",
+            "type": "occurrence",
+            "responseStatus": {"response": "tentativelyAccepted", "time": "0001-01-01T00:00:00Z"},
+            "attendees": [{"type": "optional", "status": {"response": "none"},
+                "emailAddress": {"name": "Bob", "address": "bob@contoso.com"}}],
+            "recurrence": {"pattern": {"type": "weekly", "daysOfWeek": ["monday", "friday"],
+                "firstDayOfWeek": "sunday", "index": "first"}},
+            "categories": ["blue category"],
+            "body": {"contentType": "html", "content": "<p>hi</p>"},
+        });
+        let o = outlook_shape(g);
+        assert_eq!(o["@odata.etag"], "W/\"x\"");
+        assert_eq!(o["Id"], "AAMkG1");
+        assert_eq!(o["Subject"], "sync");
+        assert_eq!(o["ShowAs"], "WorkingElsewhere");
+        assert_eq!(o["Type"], "Occurrence");
+        assert_eq!(o["ResponseStatus"]["Response"], "TentativelyAccepted");
+        assert_eq!(o["Attendees"][0]["Type"], "Optional");
+        assert_eq!(
+            o["Attendees"][0]["EmailAddress"]["Address"],
+            "bob@contoso.com"
+        );
+        assert_eq!(
+            o["Recurrence"]["Pattern"]["DaysOfWeek"],
+            json!(["Monday", "Friday"])
+        );
+        assert_eq!(o["Recurrence"]["Pattern"]["Type"], "Weekly");
+        // Not enums: left alone.
+        assert_eq!(o["Categories"], json!(["blue category"]));
+        assert_eq!(o["Body"]["ContentType"], "html");
+        let s = event_summary(&o, true);
+        assert_eq!(s["my_response"], "TentativelyAccepted");
+        assert_eq!(s["show_as"], "WorkingElsewhere");
+        assert_eq!(s["recurring"], true);
+        assert_eq!(s["attendees"]["first"][0]["type"], "Optional");
+        assert!(s["attendees"]["first"][0].get("response").is_none());
     }
 }
