@@ -370,7 +370,11 @@ pub fn ensure_payload_for_artifact(s: &mut State, art: &Artifact) {
         .insert(art.call_id.clone(), CachedPayload::Loading);
 
     let call_id = art.call_id.clone();
-    let artifact_id = art.id.clone();
+    let artifact_ref = if !art.path.is_empty() {
+        art.path.clone()
+    } else {
+        art.id.clone()
+    };
     let session_opt = (!session_label::is_export_session(&art.session))
         .then(|| art.session.clone());
     let kind = art.kind;
@@ -383,7 +387,7 @@ pub fn ensure_payload_for_artifact(s: &mut State, art: &Artifact) {
     let cid_done = call_id.clone();
 
     s.rpc.call_map::<methods::ArtifactBytes, Result<DecodedPayload, String>>(
-        (artifact_id.clone(), session_opt.clone()),
+        (artifact_ref.clone(), session_opt.clone()),
         move |res| {
             let raw = b64_decode(&res.bytes)
                 .ok_or_else(|| "Failed to decode artifact base64 payload".to_owned())?;
@@ -412,7 +416,7 @@ pub fn ensure_payload_for_artifact(s: &mut State, art: &Artifact) {
                 // and `artifact_panel.rs` when `artifact_bytes` rejects an older/attachment id).
                 let cid2 = cid_done.clone();
                 s.rpc.call_map::<methods::GetAttachment, Result<DecodedPayload, String>>(
-                    (artifact_id, session_opt),
+                    (artifact_ref, session_opt),
                     move |b64| {
                         let raw = b64_decode(&b64)
                             .ok_or_else(|| "Failed to decode attachment base64 payload".to_owned())?;
@@ -554,7 +558,7 @@ pub fn ensure_archive_listing_loaded(s: &mut State, call_id: &str) {
         .insert(cid.clone(), ArchiveListingState::Loading);
 
     s.rpc.call::<methods::GetArtifactListing>(
-        (art.id, session_opt),
+        (art.call_id, session_opt),
         move |s, res, _tx| match res {
             Ok(listing) => {
                 s.viewers
@@ -1097,10 +1101,14 @@ pub fn copy_artifact_text(s: &mut State, art: &Artifact, tx: &mut Tx) {
         return;
     }
 
-    let id = art.id.clone();
+    let art_ref = if !art.path.is_empty() {
+        art.path.clone()
+    } else {
+        art.id.clone()
+    };
     let sess = (!session_label::is_export_session(&art.session)).then(|| art.session.clone());
     s.rpc
-        .call::<methods::ArtifactBytes>((id, sess), |s, res, tx| match res {
+        .call::<methods::ArtifactBytes>((art_ref, sess), |s, res, tx| match res {
             Ok(payload) => match b64_decode(&payload.bytes) {
                 Some(raw) => match String::from_utf8(raw) {
                     Ok(txt) => {
@@ -1240,8 +1248,13 @@ pub fn add_artifact_to_whiteboard(s: &mut State, art: &Artifact) {
             let name_cb = display_name;
             let sess =
                 (!session_label::is_export_session(&art.session)).then(|| art.session.clone());
+            let art_ref = if !art.path.is_empty() {
+                art.path.clone()
+            } else {
+                art.id.clone()
+            };
             s.rpc.call::<methods::ArtifactBytes>(
-                (art.id.clone(), sess),
+                (art_ref, sess),
                 move |s, res, _tx| match res {
                     Ok(payload) => match b64_decode(&payload.bytes)
                         .and_then(|raw| String::from_utf8(raw).ok())

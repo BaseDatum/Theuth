@@ -287,7 +287,7 @@ fn render_header(
     let now_u = now_ms();
     let link_copied = st.copied_link_until_ms.is_some_and(|u| u > now_u);
 
-    let mut actions = row().items_center().gap(6.0);
+    let mut actions = row().items_center().gap(6.0).shrink_by(0.0);
 
     // Jump to live terminal (when running OwnerPty / AgentPty).
     if store::can_jump_live(record) {
@@ -426,7 +426,8 @@ fn render_header(
         .px(7.0)
         .py(2.0)
         .radius(radius::FULL)
-        .fill(badge_bg);
+        .fill(badge_bg)
+        .shrink_by(0.0);
     if record.state == TerminalState::Running {
         state_pill = state_pill.child(
             el().w(6.0)
@@ -444,6 +445,7 @@ fn render_header(
     let mut title_block = col()
         .grow(1.0)
         .min_w(0.0)
+        .clip_x()
         .gap(3.0)
         .child(
             row()
@@ -451,13 +453,14 @@ fn render_header(
                 .min_w(0.0)
                 .items_center()
                 .gap(8.0)
-                .flex_wrap()
-                .child(icons::terminal(15.0, t.fg_secondary))
+                .child(icons::terminal(15.0, t.fg_secondary).shrink_by(0.0))
                 .child(
                     text(title)
                         .font(text_base_mono(weight::SEMIBOLD))
                         .color(t.fg_primary)
-                        .max_lines(1),
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
                 )
                 .child(state_pill)
                 .child(
@@ -465,6 +468,7 @@ fn render_header(
                         .py(2.0)
                         .radius(radius::FULL)
                         .fill(t.bg_layer_2)
+                        .shrink_by(0.0)
                         .child(
                             text(kind_label(record.kind))
                                 .font(text_px(11.0, 14.0, weight::NORMAL))
@@ -478,7 +482,9 @@ fn render_header(
             text(record.command.clone())
                 .font(text_xs_mono(weight::NORMAL))
                 .color(t.fg_tertiary)
-                .max_lines(1),
+                .truncate()
+                .w_full()
+                .min_w(0.0),
         );
     }
 

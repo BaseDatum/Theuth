@@ -62,8 +62,12 @@ pub fn changed_by_dreaming(m: &Meta) -> bool {
 
 /// Compact 10 px secondary badge matching `<StatusBadge>` in `Tree.tsx` (`Badge variant="secondary" text-[10px]`).
 pub fn status_badge(cx: &Cx<State>, meta: &Meta) -> Option<El> {
+    status_badge_tok(*tok(cx), meta)
+}
+
+/// Token-based variant of [`status_badge`] for use inside virtualized rows.
+pub fn status_badge_tok(t: crate::theme::Tok, meta: &Meta) -> Option<El> {
     let label = status_badge_label(meta)?;
-    let t = tok(cx);
     Some(
         el().px(6.0)
             .py(1.0)
@@ -79,7 +83,11 @@ pub fn status_badge(cx: &Cx<State>, meta: &Meta) -> Option<El> {
 
 /// Compact 10 px outline type badge matching `<Badge variant="outline" className="shrink-0 text-[10px]">` in `Tree.tsx`.
 pub fn type_badge(cx: &Cx<State>, kind: &str) -> El {
-    let t = tok(cx);
+    type_badge_tok(*tok(cx), kind)
+}
+
+/// Token-based variant of [`type_badge`] for use inside virtualized rows.
+pub fn type_badge_tok(t: crate::theme::Tok, kind: &str) -> El {
     el().px(6.0)
         .py(1.0)
         .radius(9999.0)

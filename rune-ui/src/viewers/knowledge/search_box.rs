@@ -123,6 +123,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         k.dreaming_only,
         |st: &mut State, _tx: &mut Tx| {
             st.viewers.knowledge.dreaming_only = !st.viewers.knowledge.dreaming_only;
+            super::rebuild_tree_rows(&mut st.viewers.knowledge);
         },
     );
 

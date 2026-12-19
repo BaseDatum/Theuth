@@ -38,15 +38,21 @@ pub fn parse_task_keys(text: &str) -> Vec<(usize, usize, String)> {
             continue;
         }
 
+        // Skip non-ASCII bytes safely (task keys, URLs, backticks, and wiki links are ASCII).
+        if bytes[i] >= 0x80 {
+            i += 1;
+            continue;
+        }
+
         // Skip URLs (`http://`, `https://`).
-        if text[i..].starts_with("http://") || text[i..].starts_with("https://") {
+        if bytes[i..].starts_with(b"http://") || bytes[i..].starts_with(b"https://") {
             while i < len && !bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
             continue;
         }
 
-        // Skip [[...]] wiki links.
+        // Skip [[...]] wiki links (bytes[i] and bytes[i+1] are ASCII '[', so i+2 is a char boundary).
         if i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
             if let Some(rel) = text[i + 2..].find("]]") {
                 i = i + 2 + rel + 2;
@@ -218,4 +224,16 @@ pub fn view_task_key_pill(s: &State, cx: &Cx<State>, el_key: String, task_key: &
     pill.on_press(move |s2: &mut State, tx: &mut Tx| {
         navigate_task_key(s2, &k_owned, tx);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_task_keys;
+
+    #[test]
+    fn parse_task_keys_handles_multibyte_utf8_and_urls() {
+        let s = "Dreaming · T-464 — see https://example.com/T-999 and `SQ-1` + [[T-2]] + TASK-7";
+        let found: Vec<String> = parse_task_keys(s).into_iter().map(|(_, _, k)| k).collect();
+        assert_eq!(found, vec!["T-464", "TASK-7"]);
+    }
 }

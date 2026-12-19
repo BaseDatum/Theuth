@@ -313,9 +313,21 @@ pub fn refresh(s: &mut State) {
     refresh_history_only(s);
 }
 
+fn query_supported(s: &State, methods: &[&str]) -> bool {
+    let disc = s.rpc.discovery();
+    if matches!(
+        disc.phase,
+        crate::rpc::DiscoveryPhase::Connecting | crate::rpc::DiscoveryPhase::Discovering
+    ) && disc.document.is_none()
+    {
+        return true;
+    }
+    s.rpc.supports_query(methods)
+}
+
 /// Refresh live terminals via `terminals_list`.
 pub fn refresh_live_only(s: &mut State) {
-    if !s.rpc.supports_query(&["terminals_list"]) {
+    if !query_supported(s, &["terminals_list"]) {
         s.viewers.terminals.list_loading = false;
         s.viewers.terminals.list_loaded = true;
         return;
@@ -337,7 +349,7 @@ pub fn refresh_live_only(s: &mut State) {
 
 /// Refresh persisted terminal history via `terminal_history_list`.
 pub fn refresh_history_only(s: &mut State) {
-    if !s.rpc.supports_query(&["terminal_history_list"]) {
+    if !query_supported(s, &["terminal_history_list"]) {
         s.viewers.terminals.history_list_loading = false;
         s.viewers.terminals.history_list_loaded = true;
         return;
@@ -516,6 +528,7 @@ pub fn end_live_terminal(s: &mut State, terminal: &UserTerminal, tx: &mut Tx) {
 /// Load a terminal history record + initial transcript page + commands + timeline events.
 pub fn fetch_history_all(s: &mut State, record_id: &str) {
     let id = record_id.to_owned();
+    let supported = query_supported(s, &["terminal_history_get"]);
     let entry = s
         .viewers
         .terminals
@@ -526,7 +539,7 @@ pub fn fetch_history_all(s: &mut State, record_id: &str) {
     entry.error = None;
     entry.now_ms = now_ms() as i64;
 
-    if !s.rpc.supports_query(&["terminal_history_get"]) {
+    if !supported {
         entry.loading = false;
         entry.error = Some("This engine does not support terminal history.".to_owned());
         return;
@@ -592,7 +605,7 @@ pub fn fetch_history_read(s: &mut State, record_id: &str) {
         (entry.stream, entry.offset, entry.command_filter, grep)
     };
 
-    if !s.rpc.supports_query(&["terminal_history_read"]) {
+    if !query_supported(s, &["terminal_history_read"]) {
         if let Some(st) = s.viewers.terminals.history_open.get_mut(record_id) {
             st.read_loading = false;
             st.read_error = Some("This engine does not support terminal_history_read.".to_owned());
@@ -640,7 +653,7 @@ pub fn fetch_history_commands(s: &mut State, record_id: &str) {
         entry.commands_loading = true;
         entry.commands_error = None;
     }
-    if !s.rpc.supports_query(&["terminal_history_commands"]) {
+    if !query_supported(s, &["terminal_history_commands"]) {
         if let Some(st) = s.viewers.terminals.history_open.get_mut(record_id) {
             st.commands_loading = false;
         }
@@ -676,7 +689,7 @@ pub fn fetch_history_events(s: &mut State, record_id: &str) {
         entry.events_loading = true;
         entry.events_error = None;
     }
-    if !s.rpc.supports_query(&["terminal_history_events"]) {
+    if !query_supported(s, &["terminal_history_events"]) {
         if let Some(st) = s.viewers.terminals.history_open.get_mut(record_id) {
             st.events_loading = false;
         }

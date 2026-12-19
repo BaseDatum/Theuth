@@ -263,8 +263,21 @@ pub fn sync_from_yjs(s: &mut State, doc_id: &str) -> bool {
     let board = board_from_wb(&wb, &fallback_title);
 
     if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
+        let had_content = !ob.board.cards.is_empty()
+            || !ob.board.frames.is_empty()
+            || !ob.board.ink.is_empty();
         ob.board = board;
         ob.yjs_revision = doc_rev;
+        let has_content = !ob.board.cards.is_empty()
+            || !ob.board.frames.is_empty()
+            || !ob.board.ink.is_empty();
+        if !had_content
+            && has_content
+            && !rune::is_headless()
+            && ob.viewport == Viewport::default()
+        {
+            ob.viewport = fit_board(&ob.board, 1100.0, 760.0);
+        }
         // Prune stale selections if remote/agent edits archived or deleted items.
         ob.selected_cards.retain(|id| ob.board.cards.contains_key(id));
         ob.selected_frames.retain(|id| ob.board.frames.contains_key(id));

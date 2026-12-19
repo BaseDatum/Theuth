@@ -462,31 +462,35 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
     let pad = if cx.window_width() >= 768.0 { 24.0 } else { 12.0 };
 
     // Paper header: 24px title + type/status/tag badges + description + facts + YAML extras.
-    let mut title_row = row()
+    let title_el = text(if meta.title.is_empty() {
+        meta.id.as_str()
+    } else {
+        meta.title.as_str()
+    })
+    .w_full()
+    .min_w(0.0)
+    .font(text_px(24.0, 32.0, weight::SEMIBOLD))
+    .color(t.foreground)
+    .wrap();
+
+    let mut badges_row = row()
         .w_full()
         .min_w(0.0)
         .flex_wrap()
         .items_center()
-        .gap(8.0)
-        .child(
-            text(if meta.title.is_empty() {
-                meta.id.as_str()
-            } else {
-                meta.title.as_str()
-            })
-            .font(text_px(24.0, 32.0, weight::SEMIBOLD))
-            .color(t.foreground)
-            .wrap(),
-        );
-
+        .gap(6.0);
+    let mut has_badges = false;
     if !meta.r#type.is_empty() {
-        title_row = title_row.child(badge(cx, meta.r#type.as_str(), BadgeVariant::Outline));
+        badges_row = badges_row.child(badge(cx, meta.r#type.as_str(), BadgeVariant::Outline));
+        has_badges = true;
     }
     if let Some(sb) = status_badge(cx, meta) {
-        title_row = title_row.child(sb);
+        badges_row = badges_row.child(sb);
+        has_badges = true;
     }
     for tag in &meta.tags {
-        title_row = title_row.child(badge(cx, tag.as_str(), BadgeVariant::Secondary));
+        badges_row = badges_row.child(badge(cx, tag.as_str(), BadgeVariant::Secondary));
+        has_badges = true;
     }
 
     let mut header = col()
@@ -495,9 +499,12 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
         .min_w(0.0)
         .pb(16.0)
         .mb(24.0)
-        .gap(6.0)
+        .gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(title_row);
+        .child(title_el);
+    if has_badges {
+        header = header.child(badges_row);
+    }
 
     if !meta.description.trim().is_empty() {
         header = header.child(

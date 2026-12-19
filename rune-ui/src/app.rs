@@ -664,7 +664,11 @@ pub fn build_app() -> App<State> {
                 .ok()
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty());
-            if open_sid.is_some() || open_file.is_some() {
+            let open_route = std::env::var("THEUTH_OPEN_ROUTE")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            if open_sid.is_some() || open_file.is_some() || open_route.is_some() {
                 // Keep read-only inspection runs strictly ephemeral: never overwrite the user's
                 // persisted workspace layout on disk, and give the target pane full width.
                 s.panes.ws.storage = None;
@@ -691,6 +695,9 @@ pub fn build_app() -> App<State> {
             }
             if let Some(path) = open_file {
                 mount_ephemeral_file_tile(s, &path);
+            }
+            if let Some(route) = open_route {
+                navigate_view(s, route, tx);
             }
         });
     })

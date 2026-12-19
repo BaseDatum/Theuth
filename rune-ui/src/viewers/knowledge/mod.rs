@@ -150,6 +150,10 @@ pub struct KnowledgeState {
     pub(crate) restore_error: Option<String>,
     /// Most recent host context (`FullWindow` or `Tile`) so nested actions navigate in the right host.
     pub(crate) active_host: ViewHost,
+    /// Flattened visible tree rows for `El::virtual_rows` (rebuilt off-thread on list load or on toggle).
+    pub(crate) tree_rows: Vec<tree::FlatTreeRow>,
+    /// Monotonic version counter for `tree_rows` (`0` = unbuilt; triggers inline fallback for direct fixtures).
+    pub(crate) tree_rows_version: u64,
 }
 
 impl Default for KnowledgeState {
@@ -222,6 +226,8 @@ impl Default for KnowledgeState {
             restore_pending: false,
             restore_error: None,
             active_host: ViewHost::FullWindow,
+            tree_rows: Vec::new(),
+            tree_rows_version: 0,
         }
     }
 }
@@ -242,7 +248,9 @@ pub fn ensure_loaded(s: &mut State, path: Option<&str>) {
     }
     if !s.viewers.knowledge.sync_started {
         s.viewers.knowledge.sync_started = true;
-        run_sync(s, false);
+        if std::env::var_os("THEUTH_OPEN_ROUTE").is_none() {
+            run_sync(s, false);
+        }
     }
 
     let normalized = path
@@ -450,6 +458,18 @@ pub fn normalize_concept_id(raw: &str, docs: &[Concept]) -> String {
     trimmed.to_owned()
 }
 
+/// Rebuild cached flattened rows for the virtualized directory tree.
+pub(crate) fn rebuild_tree_rows(k: &mut KnowledgeState) {
+    k.tree_rows = tree::flatten_tree(
+        &k.docs,
+        k.dreaming_only,
+        &k.expanded_dirs,
+        &k.collapsed_dirs,
+        k.dirs_seeded,
+    );
+    k.tree_rows_version = k.tree_rows_version.wrapping_add(1).max(1);
+}
+
 /// Insert every ancestor directory segment of `id` (e.g. `"a"`, `"a/b"` for `"a/b/c"`) into
 /// `expanded_dirs` and ensure none are marked collapsed.
 pub fn expand_ancestors(k: &mut KnowledgeState, id: &str) {
@@ -457,14 +477,22 @@ pub fn expand_ancestors(k: &mut KnowledgeState, id: &str) {
     if segs.len() <= 1 {
         return;
     }
+    let mut changed = false;
     let mut acc = String::new();
     for seg in &segs[..segs.len() - 1] {
         if !acc.is_empty() {
             acc.push('/');
         }
         acc.push_str(seg);
-        k.expanded_dirs.insert(acc.clone());
-        k.collapsed_dirs.remove(&acc);
+        if k.expanded_dirs.insert(acc.clone()) {
+            changed = true;
+        }
+        if k.collapsed_dirs.remove(&acc) {
+            changed = true;
+        }
+    }
+    if changed && k.tree_rows_version > 0 {
+        rebuild_tree_rows(k);
     }
 }
 
@@ -516,6 +544,7 @@ pub(crate) fn toggle_dir(s: &mut State, dir_path: &str) {
         k.collapsed_dirs.remove(dir_path);
         k.expanded_dirs.insert(dir_path.to_owned());
     }
+    rebuild_tree_rows(k);
 }
 
 /// Wrap a [`Meta`] entry from `KnowledgeList` into a lightweight [`Concept`] for `KnowledgeState::docs`.
@@ -552,30 +581,73 @@ pub(crate) fn push_toast(s: &mut State, kind: NoticeKind, msg: impl Into<String>
 // RPC Actions
 // ---------------------------------------------------------------------------
 
-/// Fetch all concept metadata via `methods::KnowledgeList`.
+fn query_supported(s: &State, methods: &[&str]) -> bool {
+    let disc = s.rpc.discovery();
+    if matches!(
+        disc.phase,
+        crate::rpc::DiscoveryPhase::Connecting | crate::rpc::DiscoveryPhase::Discovering
+    ) && disc.document.is_none()
+    {
+        return true;
+    }
+    s.rpc.supports_query(methods)
+}
+
+/// Fetch all concept metadata via `methods::KnowledgeList` (decoded & flattened off-thread).
 pub fn fetch_list(s: &mut State) {
-    if !s.rpc.supports_query(&["knowledge_list"]) {
+    if !query_supported(s, &["knowledge_list"]) {
         return;
     }
     s.viewers.knowledge.list_loading = true;
     s.viewers.knowledge.list_error = None;
-    s.rpc
-        .call::<KnowledgeList>((None, None, None, Some(100_000), None), |st, res, _tx| {
+    let collapsed = s.viewers.knowledge.collapsed_dirs.clone();
+    let mut expanded_seed = s.viewers.knowledge.expanded_dirs.clone();
+    let dreaming_only = s.viewers.knowledge.dreaming_only;
+    let selected_path = s.viewers.knowledge.selected_path.clone();
+
+    s.rpc.call_map::<KnowledgeList, _>(
+        (None, None, None, Some(100_000), None),
+        move |metas| {
+            let docs: Vec<Concept> = metas.into_iter().map(meta_to_concept).collect();
+            let all_dirs = all_dir_paths(&docs);
+            for d in all_dirs {
+                if !collapsed.contains(&d) {
+                    expanded_seed.insert(d);
+                }
+            }
+            if let Some(ref sel) = selected_path {
+                let segs: Vec<&str> = sel.split('/').collect();
+                if segs.len() > 1 {
+                    let mut acc = String::new();
+                    for seg in &segs[..segs.len() - 1] {
+                        if !acc.is_empty() {
+                            acc.push('/');
+                        }
+                        acc.push_str(seg);
+                        expanded_seed.insert(acc.clone());
+                    }
+                }
+            }
+            let flat_rows =
+                tree::flatten_tree(&docs, dreaming_only, &expanded_seed, &collapsed, true);
+            (docs, expanded_seed, flat_rows, dreaming_only)
+        },
+        move |st, res, _tx| {
             let k = &mut st.viewers.knowledge;
             k.list_loading = false;
             match res {
-                Ok(metas) => {
+                Ok((docs, expanded, flat_rows, built_dreaming)) => {
                     k.list_loaded = true;
                     k.list_error = None;
-                    k.docs = metas.into_iter().map(meta_to_concept).collect();
-                    // Default-open all newly discovered dirs that were not explicitly collapsed.
-                    let all_dirs = all_dir_paths(&k.docs);
-                    for d in all_dirs {
-                        if !k.collapsed_dirs.contains(&d) {
-                            k.expanded_dirs.insert(d);
-                        }
-                    }
+                    k.docs = docs;
+                    k.expanded_dirs.extend(expanded);
                     k.dirs_seeded = true;
+                    if k.dreaming_only == built_dreaming {
+                        k.tree_rows = flat_rows;
+                        k.tree_rows_version = k.tree_rows_version.wrapping_add(1).max(1);
+                    } else {
+                        rebuild_tree_rows(k);
+                    }
                     if let Some(sel) = k.selected_path.clone() {
                         expand_ancestors(k, &sel);
                     }
@@ -584,12 +656,13 @@ pub fn fetch_list(s: &mut State) {
                     k.list_error = Some(e.message);
                 }
             }
-        });
+        },
+    );
 }
 
 /// Fetch a single concept's full content, links, and backlinks via `methods::KnowledgeGet`.
 pub fn fetch_doc(s: &mut State, id: &str) {
-    if !s.rpc.supports_query(&["knowledge_get"]) {
+    if !query_supported(s, &["knowledge_get"]) {
         return;
     }
     let id_owned = id.to_owned();
@@ -611,6 +684,9 @@ pub fn fetch_doc(s: &mut State, id: &str) {
                     if let Some(existing) = k.docs.iter_mut().find(|d| d.meta.id == concept.meta.id)
                     {
                         existing.meta = concept.meta.clone();
+                        if k.tree_rows_version > 0 {
+                            rebuild_tree_rows(k);
+                        }
                     }
                     k.current_doc = Some(concept);
                 }
@@ -624,7 +700,7 @@ pub fn fetch_doc(s: &mut State, id: &str) {
 
 /// Sync the knowledge bundle from disk via `methods::KnowledgeSync`.
 pub fn run_sync(s: &mut State, announce: bool) {
-    if !s.rpc.supports_query(&["knowledge_sync"]) {
+    if !query_supported(s, &["knowledge_sync"]) {
         return;
     }
     s.viewers.knowledge.syncing = true;

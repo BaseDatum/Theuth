@@ -506,3 +506,117 @@ Debug build with `RUNE_PERF_WARN=1 RUNE_COMMIT_BUDGET_MS=12 RUNE_PERF_WATCHDOG_M
 | **3D model** (`wgpu 31`, 261 KB `.glb` in Artifact pane) | **`1.99%` CPU**, `0` over-budget, `0` poll-over (render-on-demand only) | **`1.79%` CPU**, `rev=+0`, `0` over-budget, `0` poll-over (`tx.live_only()` unmount) |
 | **Typst live doc** (split editor + engine SVG preview) | **`1.39–1.80%` CPU**, `0` over-budget, `0` poll-over | **`1.20%` CPU**, `0` over-budget, `0` poll-over (`mounted=false` skips `doc.poll` & 1.5 s wakes) |
 
+
+
+---
+
+## Surface 4: library
+
+Integrated all **32 parallel no-compile lanes** (commit `91c50e541` on top of contract + skeleton `624d3eff3` on branch `rune-lib`) covering the Library page, all 14 library sources, Tools/MCP, Skills, Secrets Vault, all 9 viewer suites (Artifacts, Web Archives, Notes + Editor Core/Chrome, Boards, Knowledge, Notebooks, Sources, Terminals, Meetings), Whiteboard (model, canvas, cards, chrome, ink/send), Deck (view, sections, runtime), shared Yjs `doc_sync`, sidebar library parity, and 30 Surface-4 headless scenes.
+
+### Build, Tests & Headless Scenes
+
+- **Build**: `cargo build --workspace` inside `rune-ui/` — **0 errors**, **0 Surface-4 warnings** (`39` pre-existing warnings in Surfaces 1–3 only).
+- **Workspace unit tests**: `cargo test --workspace` — **90/90 passed** (`68` `theuth-rune` incl. new `whiteboard::input::tests` (5) ported from `pan.test.ts` and `viewers::editor::task_key_links::tests::parse_task_keys_handles_multibyte_utf8_and_urls` + `22` `trellis` + `0` `ghostty-term`; up from `84` baseline, 0 dropped).
+- **Headless scenes (`RUNE_STRICT_KEYS=1 RUNE_PERF_WARN=1`)**: **72/72 pass** (`42` existing Surfaces 1–3 + Gaps + `30` new Surface 4 scenes at `1440×900`), **`0` overflows** (`python3 tools/overflow.py`), **`0` duplicate-key panics**, **`0` Perf/Key warnings**.
+- **Visual verification**: All **30** `notes/lib-*.png` headless scenes and all **14** `notes/lib-live-*.png` live captures visually inspected against React originals.
+- **Live read-only verification**: `theuth-rune --live-check` exited **`0`** (`models=348`, `projects=6`, `sessions=4988`, `spaces=1`, `agents=9`, `decks=3 (pinned=1)`, `docs=20`, `live_counts=1`, `attention=63`, `tree_rows=79`, `session_entries=92`, `jobs=32`, `artifacts=9`, `active_shares=17`). All **14** available Surface-4 routes captured live (strictly read-only, ephemeral `THEUTH_OPEN_ROUTE` with `storage = None`, zero `RUNE_PERF_WARN` warnings from Surface 4 code, Vault strictly list/metadata only with zero secret values exposed).
+
+### All 32 Lane Notes-File Edits Applied
+
+| Lane | Notes-File Edits Required | Status | Notes |
+| --- | --- | --- | --- |
+| `doc-sync` | `yrs = "0.24"` dep, `app.rs` `State.doc_sync` + `on_event` + `poll` | **Done** | Wired `doc_sync::on_event` and `doc_sync::poll` (live Yjs `doc_open`/`doc_subscribe`/`doc_update` proven on Note, Board, Whiteboard). |
+| `library-core` | `src/library/mod.rs` sub-modules, `app.rs` `State.library` + `on_key` + `on_event` + `poll`, `wake_keys` | **Done** | Wired `router`, `origin`, `store`, `sources`, `omnibox`, `skills`, `tools`, `secrets`. |
+| `library-sources-a` | Register 7 source adapters (`notes`, `boards`, `knowledge`, `notebooks`, `artifacts`, `web_archives`, `whiteboards`) in `sources/mod.rs` | **Done** | All 7 active in `refresh_all` + `apply_event`. |
+| `library-sources-b` | Register 7 source adapters (`decks`, `meetings`, `briefs`, `skills`, `terminals`, `terminal_history`, `asks`) in `sources/mod.rs` | **Done** | All 7 active in `refresh_all` + `apply_event`. |
+| `library-ui` | Mount `library::view` at `/library`, global `omnibox::view` + `⌘K` shortcut, archive grid, chips, grouping | **Done** | Plus Orchestrator parity items (see below). |
+| `library-panes-wiring` | Route `/library`, `/tools`, `/skills`, `/secrets`, all viewers in `app.rs` & `panes/tile_host.rs` (`TileKind` + `ViewHost::Tile`), `SidebarEntry` navigation | **Done** | `LibraryRoute::MeetingNew` hydrates start form inside pane tiles too. |
+| `library-tools` | Route `/tools`, `tools::ensure_loaded`, Add-MCP modal, server details, categories & builtins tabs | **Done** | Plus Orchestrator parity items (see below). |
+| `library-skills` | Route `/skills`, `skills::ensure_loaded`, local/marketplace/repos views, editor & detail modal | **Done** | Plus Orchestrator parity items (see below). |
+| `secrets-vault-list` | Route `/secrets`, `secrets::ensure_loaded`, local + external vault list, filter/search | **Done** | Strictly list-only during live run; zero secret values exposed. |
+| `secrets-vault-detail` | Secret detail drawer/modal, copy/reveal/edit/delete, audit log | **Done** | Plus Orchestrator parity items (see below). |
+| `secrets-vault-conn` | External connection drawer/wizard (Bitwarden / 1Password / Doppler / Vault / Infisical), test/sync | **Done** | Verified real Bitwarden connection card live (`lib-live-secrets.png`). |
+| `sidebar-library-parity` | Sidebar Library, Vault, pinned Decks (FrontPage), Spaces/Projects/Agents/Inbox entries, `on_event` deck updates | **Done** | Plus Orchestrator parity items (see below). |
+| `viewer-artifacts` | Route `/artifacts/:id`, `artifacts::ensure_loaded`, preview/source/hex/3D/archive/media + details rail | **Done** | Fixed live `art.path` (`ArtifactBytes`/`GetAttachment`) and `art.call_id` (`GetArtifactListing`) bugs; plus Orchestrator parity items. |
+| `viewer-webarchive` | Route `/archive/:id`, `webarchive::ensure_loaded`, 3-tab strip (`Reader` / `Original page` / `Screenshot`) + side rail | **Done** | Plus Orchestrator parity items (see below). |
+| `viewer-notes` | Route `/notes/:id`, `notes::ensure_loaded`, header/footer/snapshots/outline/linked chat | **Done** | Fixed `title-btn` `.grow(0.0)` collapse and `FindBar` outer viewport placement. |
+| `viewer-editor-core` | Block-editor `BlockDoc`, Yjs sync, markdown import/export, inline marks, tables, task-key links | **Done** | Fixed UTF-8 non-char-boundary panic in `task_key_links.rs` on real `·` text (+ unit test); plus Orchestrator parity items. |
+| `viewer-editor-chrome` | `SlashMenu`, `FormatToolbar`, `FindBar`, `MentionMenu`, `TableControls`, `LinkPopover` | **Done** | Plus Orchestrator parity items (see below). |
+| `viewer-board` | Board reader/editor inside `/notes/:id` (task doc kind), status/priority/tags, inline tasks, linked chat | **Done** | Verified live hydration on real board `T-464: native Office files`; plus Orchestrator parity items. |
+| `viewer-knowledge` | Route `/knowledge/*`, `knowledge::ensure_loaded` + `on_event` + `poll` + `on_key`, tree + doc + history + search | **Done** | Fixed startup `DiscoveryPhase` race, virtualized tree via `El::virtual_rows` + off-thread `call_map` for 11,231 live docs, and fixed long H1 wrapping. |
+| `viewer-notebooks` | Route `/notebooks/:id`, `notebooks::ensure_loaded` + `on_event` + `poll`, 3-pane sources/chat/notes + overviews | **Done** | Plus Orchestrator parity items (see below). |
+| `viewer-sources` | Route `/sources/:id`, `sources::ensure_loaded` + `on_event`, YouTube/audio/video/URL/file transcript + Insights + media bar | **Done** | Verified live YouTube source (`lib-live-source.png`). |
+| `viewer-terminals` | Route `/terminals` & `/terminals/:id`, `terminals::ensure_loaded` + `on_event` + `poll`, live PTY + history viewer | **Done** | Fixed startup `DiscoveryPhase` race and long header command truncation; plus Orchestrator parity items. |
+| `viewer-meetings` | Route `/meetings`, `/meetings/new`, `/meetings/:id`, global `bar::view_global` in app shell, `on_event` + `poll` | **Done** | Implemented real segment audio playback (`afplay` on macOS, `paplay`/`aplay` fallback) + global recording bar; plus Orchestrator parity items. |
+| `whiteboard-model` | `State.whiteboard`, `WB_SCHEMA = 1` 7-map Yjs codec, geometry/fit/lod/undo, `store::poll` + `on_event` | **Done** | Added live initial `fit_board` on first hydration from empty; deduplicated ink packing & card anchoring to single copy here. |
+| `whiteboard-canvas` | Pan/zoom/marquee/lasso/frame input state machine, `dragIntent`, ports, links, frames, `pan.test.ts` unit tests | **Done** | Plus Orchestrator parity items (see below). |
+| `whiteboard-cards` | All 14 `CardKind` renderers + `WB_SCHEMA = 1` serde, inspector, version scrubbing, `PageCard`/`WebCard` parity | **Done** | Plus Orchestrator parity items (see below). |
+| `whiteboard-chrome` | Top pill, right-edge 58 px `Cluster` toolbar, `ReplyBubble`, present mode (`Shift+P`/`Esc`), `WhiteboardComposer` | **Done** | Plus Orchestrator parity items (see below). |
+| `whiteboard-ink-send` | Ink tools (Pen/Fine liner/Marker), idle flush via `store::poll`, `marks_tray_view` in composer | **Done** | Deduplicated to model lane's packer/anchoring; mounted `marks_tray_view`. |
+| `deck-view` | Route `/decks/:id`, `deck::ensure_loaded` + `on_event` + `poll`, edition switcher, section stack, reader/editor chrome | **Done** | Plus Orchestrator parity items (see below). |
+| `deck-sections` | Section card renderers (`Brief`/`Metric`/`List`/`Table`/`Chart`/`Diagram`/`Html`/`Markdown`/`Feed`), archive/move/patch | **Done** | Plus Orchestrator parity items (see below). |
+| `deck-runtime` | `deck_runtime` / `deck_script_*` runner, schedule/cron state, runtime panel, output inspection | **Done** | Wired in `deck::on_event` and `deck::poll`. |
+| `library-scenes` | 30 Surface-4 headless scenes registered in `src/scenes.rs` (`library-*`, `viewer-*`) | **Done** | All 30 pass at `1440×900` with 0 overflows and 0 warnings; all 30 PNGs visually inspected. |
+
+### All 19/19 Orchestrator-Review Parity Items Applied
+
+1. **`library-ui`**: Removed invented chrome/badges; exact chip strip, grouping, sort, search, archive grid, empty/loading/error states, and `⌘K` omnibox matching `LibraryPage.tsx`.
+2. **`library-tools`**: Exact Tools/MCP home, Categories/MCP/Builtins tabs, Add-MCP modal, and server inspector matching `ToolsPage.tsx` (follow-up note: the 4 Settings→Tools tabs — `Web search`, `Serve over MCP`, `Computer use`, `Browser` — live in Settings, not Surface 4).
+3. **`library-skills`**: Exact Local / Marketplace / Repos structure, skill viewer/editor, and actions matching `SkillsPage.tsx`.
+4. **`secrets-vault-detail`**: Exact field layout, secret masking/reveal/copy behavior, metadata, and audit/edit/delete flows matching `SecretDetail.tsx` (never auto-reveals values).
+5. **`sidebar-library-parity`**: Exact sidebar Library, Vault, and pinned Deck rows + badges/hover/context menu matching `Sidebar.tsx`.
+6. **`viewer-artifacts`**: Exact Preview/Source/Hex/3D/Archive/Media modes, toolbar actions, copy/export/add-to-whiteboard, and Details rail matching `ArtifactViewer.tsx`.
+7. **`viewer-webarchive`**: Stripped invented `Links`/`Metadata`/`Raw` tabs; kept exact 3-tab strip (`Reader`, `Original page`, `Screenshot`) with disabled `Unavailable (<reason>)` tooltips and sizes, moving outbound links/tags/formats/snapshots solely to the side rail matching `WebArchiveViewer.tsx`.
+8. **`viewer-editor-core`**: Exact markdown block semantics, inline formatting, tables, checklists, mentions, task-key link parsing, and Yjs transaction origins matching `editor/`.
+9. **`viewer-editor-chrome`**: Exact `SlashMenu`, `FormatToolbar`, `FindBar` (portaled to outer scroll viewport), `MentionMenu`, and `LinkPopover` matching `editor/chrome/`.
+10. **`viewer-board`**: Exact task board metadata, status/priority controls, inline task editing, and linked chat dock matching `BoardPage.tsx`.
+11. **`viewer-notebooks`**: Exact 3-pane layout (sources rail, chat/overviews center, notes panel), active notebook chat session sync with `viewer-sources`, and `DocDelete` vs `SourceDelete` wiring matching `NotebookPage.tsx`.
+12. **`viewer-terminals`**: Removed invented `All`/`Live`/`History` filter tabs on `/terminals`, removed invented `Clear`/`Restart`/`Kill` header buttons from live `NodeTerminal` (keeping `Close terminal` only, with `Reconnect`/`Restart` only in disconnected banner), removed invented `Session`/`Command` toggle & PTY-write mode from `TerminalComposer` (session `steer`/`send_input` only), and removed invented `Export` button from `TerminalHistoryViewer` (keeping `Pin`/`Unpin`, `Copy link`, `Delete`) matching `components/cloud/{TerminalsList,NodeTerminal,TerminalComposer,TerminalHistoryViewer}.tsx`.
+13. **`viewer-meetings`**: Mounted global recording bar `bar::view_global` in `app.rs` across all routes; hydrated `LibraryRoute::MeetingNew` start form in pane tiles; implemented real segment audio clip playback via native OS player (`afplay` on macOS, `paplay`/`aplay` fallback) decoding base64 WAV or local path with 150 ms boundary padding and clean stop/temp-file cleanup (`meetings/store.rs:1536-1660`).
+14. **`whiteboard-canvas`**: Ported `input.ts` `dragIntent` (`DragFrom = Pane | Header | Body`, `DragIntent = Pan | Move | Marquee | Lasso | Frame`), ported `pan.test.ts` as 5 Rust unit tests (`whiteboard::input::tests`), enforced no-chrome-on-resting-cursor (toolbars on selection only; port dots only in link mode or hovering selected card edge), and 4 px drag threshold for context menu suppression.
+15. **`whiteboard-cards`**: Extended `CardKind` from 7 to all 14 kinds (`sticky`, `page`, `diagram`, `excerpt`, `diff`, `note`, `terminal`, `web`, `image`, `session`, `view`, `task`, `deck`, `model`) with `WB_SCHEMA = 1` wire serde and real renderers; stripped invented `Open note`/`Open board` buttons from `PageCard` and invented `Go live`/refresh chrome from `WebCard`.
+16. **`whiteboard-chrome`**: Stripped invented selection-action bubble from `Bubble.rs` (keeping only the `ReplyBubble` adapter); stripped invented bottom tool dock from `Cluster.rs` (keeping only the right-edge 58 px vertical glass toolbar with Pen/Fine liner/Marker + Thin/Medium/Thick and exact Add menu); stripped invented `Share` menu and `Stop presenting` pill; reused floating composer dock.
+17. **`whiteboard-ink-send`**: Mounted required `send::marks_tray_view` in `composer.rs`; removed duplicate 6-byte stroke packer & 60% card-anchor logic so all callers share `whiteboard::model` + `whiteboard::geom`; wired `ink::poll_ink_idle` inside `whiteboard::store::poll` alongside viewport animations.
+18. **`deck-view`**: Exact header/edition picker/layout, section controls, and read/edit transitions matching `DeckView.tsx`.
+19. **`deck-sections`**: Exact section kind renderers, HTML sanitization/safety boundaries, history/archive/move/patch controls matching `DeckSection.tsx`.
+
+### Rune API & Integration Discoveries / Corrections
+
+- **`.grow(0.0)` flex-basis collapse**: In Rune/Taffy, `.grow(0.0)` sets `flex_basis = 0.0` with `flex_grow = 0.0`, collapsing content-sized rows (e.g., `notes/{doc_id}/title-btn`) to `0 px + padding`. Never call `.grow(0.0)` — only apply `.grow(1.0)` conditionally when growth is desired.
+- **`FindBar` viewport mounting**: Mount `find_bar::view` as an absolute-positioned sibling of the outer scroll viewport (`editor-viewport`), not inside the 680 px paper column, matching `FindBar.tsx`'s portal so it never overlaps the document H1.
+- **`El::virtual_rows` + `GrowthSpec`**: `.virtual_rows` requires `.growth(GrowthSpec::default())` on the virtual container inside a `.scroll(ScrollSpec::default())` parent, and `.virtual_rows_version(...)` for cache invalidation. Virtualizing `knowledge/tree.rs` + decoding/flattening `KnowledgeList` off-thread via `Rpc::call_map` reduced the live 11,231-doc Knowledge load from a multi-second UI freeze to instantaneous rendering with 0 perf warnings.
+- **`El::clip_x()` / `El::flex_wrap()` / `cx.system_dark()` / `Tok` deref**: Fixed non-existent `.clip()`, `.wrap()` on containers (`.flex_wrap()`), `cx.dark()` (`cx.system_dark()`), `El::pin(l, t, r, b)`, `Color::srgb`, and `Cx::selection_rects()` calls from the no-compile lanes.
+- **Flex row truncation & wrapping**: Long single-line titles inside flex rows (e.g., `TerminalHistoryViewer` header) need `.truncate().min_w(0.0).shrink()` on the text plus `.shrink_by(0.0)` on sibling pills/actions and `.clip_x()` on the title column; long multi-line H1 headings (e.g., `Knowledge` `Document` header) must sit as a direct `.w_full().min_w(0.0).wrap()` child of a `col()` rather than inside a `row().flex_wrap()` alongside badges.
+- **Startup `DiscoveryPhase` race**: `s.rpc.supports_query(...)` returns `false` while `DiscoveryPhase` is `Connecting | Discovering` and `document.is_none()`. Startup/deep-link viewers (`knowledge/mod.rs`, `terminals/store.rs`, matching `library/sources/helpers.rs`) must allow enqueuing during the initial handshake.
+- **Artifact RPC parameter fields**: `methods::ArtifactBytes` and `methods::GetAttachment` take `art.path` (blob path), `methods::GetArtifactListing` takes `art.call_id`, and `methods::ExportArtifact` takes `art.id`.
+- **UTF-8 char-boundary safety**: Byte-indexed URL scanning in `viewers/editor/task_key_links.rs` panicked on multi-byte UTF-8 (`·`) when slicing `text[i..]`; fixed to guard `bytes[i] < 0x80` and match byte prefixes, covered by a unit test.
+
+### Live Engine Read-Only Verification (`notes/lib-live-*.png`)
+
+| Route / Area | Live Engine Data Observed | Screenshot | Status |
+| --- | --- | --- | --- |
+| Library (`/library`) | 12,309 total items across sources | `notes/lib-live-library.png` | Verified, 0 warnings |
+| Tools & MCP (`/tools`) | 13 Categories, 13 MCP servers, 440 Builtins | `notes/lib-live-tools.png` | Verified, 0 warnings |
+| Skills (`/skills`) | 69 local skills (`aeo`, `apps`, `board`, `cells`, …) | `notes/lib-live-skills.png` | Verified, 0 warnings |
+| Secrets Vault (`/secrets`) | 41 local secrets (masked/list-only), 1 Bitwarden conn | `notes/lib-live-secrets.png` | Verified, 0 warnings, 0 secret values exposed |
+| Note (`/notes/agqrxonp5fyqhpawgammnipywm`) | `"Dreaming"` (18,474 words, live `yrs` `doc_sync`) | `notes/lib-live-note.png` | Verified, 0 warnings |
+| Board (`/notes/agri27uw4v2s5jxjrohowm7zwy`) | `"T-464: native Office files"` (live `yrs` `doc_sync`) | `notes/lib-live-board.png` | Verified, 0 warnings |
+| Knowledge (`/knowledge/constraints/...`) | 11,231 docs (virtualized tree + live doc + links/backlinks) | `notes/lib-live-knowledge.png` | Verified, 0 warnings |
+| Notebook (`/notebooks/agqr7s7b3j3nfksvfdhtvahbvm`) | `"Soc platforms"` (source + live embedded chat + note) | `notes/lib-live-notebook.png` | Verified, 0 warnings |
+| Source (`/sources/4pahaupcffnhnkzgliisq3p2cu`) | YouTube source transcript + media bar + Insights tab | `notes/lib-live-source.png` | Verified, 0 warnings |
+| Artifact (`/artifacts/call_4809749055919057957`) | `"Rune Skill (rune.md)"` (36 kB markdown + Details rail) | `notes/lib-live-artifact.png` | Verified, 0 warnings |
+| Terminal History (`/terminals/01MA7X89...`) | Real settled shell job (`68.3 KiB · zstd`, transcript/events) | `notes/lib-live-terminals.png` | Verified, 0 warnings |
+| Meetings (`/meetings/01a1211c-...`) | `"Test five three"` (pipeline, briefs, summary, note, chat) | `notes/lib-live-meetings.png` | Verified, 0 warnings |
+| Whiteboard (`/whiteboards/agrbhmbc...`) | `"Whiteboard Feature Tour"` (live Yjs, auto-fit 43%, cards/links/frame) | `notes/lib-live-whiteboard.png` | Verified, 0 warnings |
+| Deck (`/decks/agriceso...`) | `"My front page"` (Edition 17 live deck) | `notes/lib-live-deck.png` | Verified, 0 warnings |
+| Web Archives (`/archive/:id`) | `0` items in owner's live engine (`total: 0`) | `notes/lib-viewer-webarchive{,-dark}.png`, `notes/lib-library-archive-grid.png` | Headless-verified only (empty live store) |
+| Live PTY Terminal (`NodeTerminal`) | `0` live PTYs running in engine (`terminals_list = []`) | `notes/lib-viewer-terminals{,-dark}.png` + `gaps_scenes::pty_tests` | Headless + local-PTY unit-test verified (no active engine PTY) |
+
+### Behavioural Judgement Calls & Unexercised Paths
+
+- **Read-only engine constraint**: All mutating RPCs (creating/editing/deleting notes, boards, knowledge docs, notebooks, sources, secrets, meetings, whiteboards, decks, skills, MCP servers, terminal kills/pins, and live `knowledge_sync`) were NOT executed against the owner's live engine; write paths were verified via compilation, unit tests, and headless fixtures. `knowledge::ensure_loaded` skips auto-`run_sync` only when `THEUTH_OPEN_ROUTE` is set so live snaps remain strictly read-only.
+- **Meeting segment audio playback**: Implemented via OS-native audio subprocess (`afplay` on macOS, `paplay`/`aplay` fallback on non-macOS) staging base64 WAV payloads to a temp file (or playing a local path directly) with sequence-fenced cancellation and temp-file cleanup, avoiding heavy `rodio`/CPAL crate additions while delivering real audible playback rather than a silent stub. Actual speaker output was not verified against a live recording due to read-only constraints.
+- **Whiteboard initial camera fit**: When a live whiteboard hydrates from empty to non-empty at `Viewport::default()`, `whiteboard/store.rs` runs `fit_board(&ob.board, 1100.0, 760.0)` once (skipped in headless mode so fixture viewports remain deterministic).
+- **Web Archive live detail & Live PTY**: Owner's live engine currently has `0` web archives and `0` active PTY terminals; both viewers are verified visually in headless light/dark scenes (and PTY emulation via local-PTY `ghostty_term` unit test), but live wire hydration of a real archived page or engine-hosted PTY could not be exercised.
+- **Settings→Tools sub-tabs**: `Web search`, `Serve over MCP`, `Computer use`, and `Browser` live in Settings (outside Surface 4) and are tracked as a Settings-surface follow-up.
