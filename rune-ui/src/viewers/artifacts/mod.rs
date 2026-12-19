@@ -22,14 +22,19 @@ use rune::{Cx, El, FileDialogOptions, Key, KeyEvent, PdfPreview, Pixels, TextEdi
 use serde_json::json;
 
 use crate::app::{Route, State};
-use crate::composer_meta::money::{now_ms, when};
+use crate::composer::attach::{AttachKind, AttachRef};
+use crate::composer::drafts::NEW_CHAT_DRAFT_KEY;
+use crate::composer::pastes;
+use crate::composer_meta::money::{fmt_bytes, now_ms, when};
 use crate::library::router::{LibraryRoute, ViewHost, navigate_in_host, parse_view_path};
 use crate::panes::lib_popout::open_popout;
 use crate::panes::lib_tiles;
-use crate::panes::{DropEdge, PopoutTarget, TileKind, TileRecord, open_tile};
+use crate::panes::{PopoutTarget, TileKind, TileRecord};
 use crate::session::artifact_panel::kind_to_str;
 use crate::session::diagram_frame::{b64_decode, decode_raster_pixels, rasterize_svg_pixels};
 use crate::status::{NoticeItem, NoticeKind};
+use crate::whiteboard::add_to_whiteboard;
+use crate::whiteboard::model::{Card, CardKind, CardState};
 use crate::wire;
 use crate::wire::methods;
 use crate::wire::types::{
@@ -184,10 +189,12 @@ pub struct ArtifactsViewerState {
     pub svg_zoom_by_call: BTreeMap<String, f32>,
     /// Per-call toggle for viewing raw source on HTML/Markdown/SVG/App/Model/Scene artifacts.
     pub source_view_calls: BTreeSet<String>,
-    /// Active delete confirmation modal target `call_id`.
-    pub delete_confirm_call_id: Option<String>,
-    /// Locally hidden/deleted artifact `call_id`s (until backend adds a delete RPC).
-    pub hidden_call_ids: BTreeSet<String>,
+    /// Target artifact `call_id` for the "Attach to chat…" picker dialog (`ArtifactCard.tsx:278`).
+    pub chat_picker_call_id: Option<String>,
+    /// Search query inside the "Attach to chat…" picker dialog.
+    pub chat_picker_query: TextEdit,
+    /// True once we have kicked off a lazy `ListSecretConnections` check for "Send with Bitwarden…".
+    pub bw_check_started: bool,
     /// Call ID of the currently viewed detail route (for keyboard handling in `on_key`).
     pub active_call_id: Option<String>,
     /// Most recent toast notice counter for unique ids.
@@ -251,6 +258,20 @@ pub fn ensure_loaded(s: &mut State, call_id: &str) {
     // Ensure list is loaded in background so the version switcher (`versions` of same name/session)
     // has sibling versions available, matching `Viewer.tsx:287-295`.
     ensure_list_loaded(s);
+
+    // Lazily check secret connections once so "Send with Bitwarden…" appears when connected
+    // (`ArtifactCard.tsx:261`), even if the user has not visited `/secrets` yet.
+    if !s.viewers.artifacts.bw_check_started
+        && !s.viewers.secrets.loaded
+        && s.viewers.secrets.connections.is_empty()
+    {
+        s.viewers.artifacts.bw_check_started = true;
+        s.rpc.call::<methods::ListSecretConnections>((), |s, res, _tx| {
+            if let Ok(conns) = res {
+                s.viewers.secrets.connections = conns;
+            }
+        });
+    }
 
     // If we already have the Artifact metadata in cache or list, trigger payload/listing fetch now.
     if let Some(art) = find_artifact(s, call_id).cloned() {
@@ -842,11 +863,7 @@ pub fn versions_of<'a>(s: &'a State, art: &'a Artifact) -> Vec<&'a Artifact> {
         .artifacts
         .list
         .iter()
-        .filter(|x| {
-            !s.viewers.artifacts.hidden_call_ids.contains(&x.call_id)
-                && x.session == art.session
-                && x.name == art.name
-        })
+        .filter(|x| x.session == art.session && x.name == art.name)
         .collect();
     if !out.iter().any(|x| x.call_id == art.call_id) {
         out.push(art);
@@ -866,7 +883,6 @@ pub fn filtered_list(s: &State) -> Vec<&Artifact> {
     let mut items: Vec<&Artifact> = st
         .list
         .iter()
-        .filter(|a| !st.hidden_call_ids.contains(&a.call_id))
         .filter(|a| match st.kind_filter {
             KindFilter::All => true,
             KindFilter::Kind(k) => a.kind == k,
@@ -973,32 +989,287 @@ pub fn reveal_in_finder(s: &mut State, art: &Artifact, tx: &mut Tx) {
     }
 }
 
-/// Open an artifact in a split Trellis pane (`TileKind::Artifact`).
-pub fn open_artifact_in_split(s: &mut State, art: &Artifact, tx: &mut Tx) {
-    let title = if art.title.trim().is_empty() {
+/// Kinds whose bytes are UTF-8 text and offer `Copy` in `ArtifactMenu` (`ArtifactCard.tsx:95-113`).
+pub fn is_text_kind(kind: RpcComposeKind) -> bool {
+    matches!(
+        kind,
+        RpcComposeKind::Markdown
+            | RpcComposeKind::Text
+            | RpcComposeKind::Csv
+            | RpcComposeKind::Html
+            | RpcComposeKind::App
+            | RpcComposeKind::Mermaid
+            | RpcComposeKind::Typst
+    )
+}
+
+/// Kinds that can be placed onto a whiteboard (`ArtifactCard.tsx:275`).
+pub fn is_boardable_kind(kind: RpcComposeKind) -> bool {
+    matches!(
+        kind,
+        RpcComposeKind::Html
+            | RpcComposeKind::Image
+            | RpcComposeKind::Svg
+            | RpcComposeKind::Markdown
+            | RpcComposeKind::Text
+            | RpcComposeKind::Csv
+            | RpcComposeKind::Mermaid
+    )
+}
+
+/// Build the canonical `[attached artifact ...]` reference matching `lib/attach.ts:toRef`.
+pub fn artifact_attach_ref(art: &Artifact) -> AttachRef {
+    let kind_str = kind_to_str(art.kind);
+    let mut parts = vec![kind_str.to_owned(), format!("v{}", art.version)];
+    if let Some(pages) = art.pages {
+        parts.push(format!("{pages} pages"));
+    }
+    parts.push(fmt_bytes(art.bytes));
+    let title = if !art.title.trim().is_empty() {
+        art.title.clone()
+    } else if !art.name.trim().is_empty() {
+        art.name.clone()
+    } else {
+        "Untitled artifact".to_owned()
+    };
+    AttachRef {
+        kind: AttachKind::Artifact,
+        id: art.call_id.clone(),
+        title,
+        meta: parts.join(" · "),
+    }
+}
+
+/// Attach `art` as a reference chip to `target_session` (`None` = new chat draft), optionally
+/// navigating to that chat (used by `Attach to this chat` and `Attach to chat…`).
+pub fn attach_artifact_to_chat(
+    s: &mut State,
+    art: &Artifact,
+    target_session: Option<&str>,
+    navigate_to_chat: bool,
+    tx: &mut Tx,
+) {
+    let r = artifact_attach_ref(art);
+    let draft_key = target_session
+        .filter(|sid| !session_label::is_export_session(sid))
+        .unwrap_or(NEW_CHAT_DRAFT_KEY);
+
+    let mut draft = s.composer.drafts.get(draft_key);
+    let floor = pastes::shelf_floor(s.composer.drafts.shelf_mut(draft_key));
+    let paste_ref = pastes::AttachRef {
+        kind: r.kind.as_str().to_owned(),
+        id: r.id.clone(),
+        title: r.title.clone(),
+        subtitle: (!r.meta.is_empty()).then(|| r.meta.clone()),
+        marker: r.marker(),
+    };
+    let _ = pastes::attach_ref(paste_ref, &mut draft.pastes, floor);
+    s.composer.drafts.set(draft_key, draft);
+
+    let title = r.title.clone();
+    s.attach.add_ref(r);
+
+    if navigate_to_chat {
+        let route = match target_session.filter(|sid| !session_label::is_export_session(sid)) {
+            Some(sid) => {
+                crate::session::ensure_loaded(s, sid);
+                Route::Session(sid.to_owned())
+            }
+            None => Route::NewChat,
+        };
+        crate::app::navigate(s, route, tx);
+    }
+
+    push_toast(s, NoticeKind::Info, format!("Attached \"{title}\" to chat"));
+}
+
+/// Copy a text artifact's UTF-8 contents to the clipboard (`ArtifactCard.tsx:300-310`).
+pub fn copy_artifact_text(s: &mut State, art: &Artifact, tx: &mut Tx) {
+    let cached = match s.viewers.artifacts.payload_cache.get(&art.call_id) {
+        Some(CachedPayload::Ready(DecodedPayload::Text { text, .. })) => Some(text.clone()),
+        Some(CachedPayload::Ready(DecodedPayload::Csv { raw, .. })) => Some(raw.clone()),
+        Some(CachedPayload::Ready(DecodedPayload::Svg { svg, .. })) => Some(svg.clone()),
+        _ => None,
+    };
+    if let Some(txt) = cached {
+        tx.copy(txt);
+        push_toast(s, NoticeKind::Info, "Copied to clipboard");
+        return;
+    }
+
+    let id = art.id.clone();
+    let sess = (!session_label::is_export_session(&art.session)).then(|| art.session.clone());
+    s.rpc
+        .call::<methods::ArtifactBytes>((id, sess), |s, res, tx| match res {
+            Ok(payload) => match b64_decode(&payload.bytes) {
+                Some(raw) => match String::from_utf8(raw) {
+                    Ok(txt) => {
+                        tx.copy(txt);
+                        push_toast(s, NoticeKind::Info, "Copied to clipboard");
+                    }
+                    Err(_) => {
+                        push_toast(s, NoticeKind::Error, "Artifact is not valid UTF-8 text");
+                    }
+                },
+                None => {
+                    push_toast(s, NoticeKind::Error, "Could not decode artifact bytes");
+                }
+            },
+            Err(err) => {
+                push_toast(s, NoticeKind::Error, format!("Could not copy: {err}"));
+            }
+        });
+}
+
+fn build_board_card_from_text(art: &Artifact, raw_text: &str) -> Card {
+    const EXCERPT_MAX: usize = 16_000;
+    let title: String = if art.title.trim().is_empty() {
+        art.name.chars().take(120).collect()
+    } else {
+        art.title.chars().take(120).collect()
+    };
+    let clipped: String = raw_text.chars().take(EXCERPT_MAX).collect();
+    if art.kind == RpcComposeKind::Mermaid {
+        Card {
+            id: String::new(),
+            kind: CardKind::Diagram {
+                lang: "mermaid".to_owned(),
+            },
+            x: 0.0,
+            y: 0.0,
+            w: 360.0,
+            h: 260.0,
+            z: 0,
+            title,
+            body: clipped,
+            colour: None,
+            frame_id: None,
+            state: CardState::Idle,
+        }
+    } else {
+        let end = clipped.lines().count().max(1) as u32;
+        let lang = (art.kind == RpcComposeKind::Markdown).then(|| "markdown".to_owned());
+        Card {
+            id: String::new(),
+            kind: CardKind::Excerpt {
+                path: art.path.clone(),
+                start: 1,
+                end,
+                lang,
+            },
+            x: 0.0,
+            y: 0.0,
+            w: 420.0,
+            h: 300.0,
+            z: 0,
+            title,
+            body: clipped,
+            colour: None,
+            frame_id: None,
+            state: CardState::Idle,
+        }
+    }
+}
+
+/// Open the reusable "Add to whiteboard…" dialog for a boardable artifact
+/// (`ArtifactCard.tsx:280-287` + `place-elsewhere.ts:cardFromArtifact`).
+pub fn add_artifact_to_whiteboard(s: &mut State, art: &Artifact) {
+    let display_name = if art.title.trim().is_empty() {
         art.name.clone()
     } else {
         art.title.clone()
     };
-    let host_sess = if session_label::is_export_session(&art.session) {
-        String::new()
-    } else {
-        art.session.clone()
-    };
-    open_tile(
-        s,
-        TileKind::Artifact,
-        host_sess,
-        Some(art.call_id.clone()),
-        title.clone(),
-        json!({
-            "callId": art.call_id,
-            "artifactId": art.id,
-            "title": title,
-        }),
-        Some(DropEdge::Right),
-        tx,
-    );
+    let title: String = display_name.chars().take(120).collect();
+
+    match art.kind {
+        RpcComposeKind::Html => {
+            let card = Card {
+                id: String::new(),
+                kind: CardKind::Page {
+                    doc_id: format!("{}:{}", art.session, art.call_id),
+                },
+                x: 0.0,
+                y: 0.0,
+                w: 360.0,
+                h: 270.0,
+                z: 0,
+                title,
+                body: String::new(),
+                colour: None,
+                frame_id: None,
+                state: CardState::Idle,
+            };
+            add_to_whiteboard::open_dialog(s, display_name, card);
+        }
+        RpcComposeKind::Image | RpcComposeKind::Svg => {
+            let card = Card {
+                id: String::new(),
+                kind: CardKind::Image {
+                    blob_id: None,
+                    url: Some(format!("artifact://{}/{}", art.session, art.call_id)),
+                    caption: String::new(),
+                },
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 240.0,
+                z: 0,
+                title,
+                body: String::new(),
+                colour: None,
+                frame_id: None,
+                state: CardState::Idle,
+            };
+            add_to_whiteboard::open_dialog(s, display_name, card);
+        }
+        RpcComposeKind::Markdown
+        | RpcComposeKind::Text
+        | RpcComposeKind::Csv
+        | RpcComposeKind::Mermaid => {
+            let cached = match s.viewers.artifacts.payload_cache.get(&art.call_id) {
+                Some(CachedPayload::Ready(DecodedPayload::Text { text, .. })) => Some(text.clone()),
+                Some(CachedPayload::Ready(DecodedPayload::Csv { raw, .. })) => Some(raw.clone()),
+                _ => None,
+            };
+            if let Some(raw_text) = cached {
+                let card = build_board_card_from_text(art, &raw_text);
+                add_to_whiteboard::open_dialog(s, display_name, card);
+                return;
+            }
+            let art_cb = art.clone();
+            let name_cb = display_name;
+            let sess =
+                (!session_label::is_export_session(&art.session)).then(|| art.session.clone());
+            s.rpc.call::<methods::ArtifactBytes>(
+                (art.id.clone(), sess),
+                move |s, res, _tx| match res {
+                    Ok(payload) => match b64_decode(&payload.bytes)
+                        .and_then(|raw| String::from_utf8(raw).ok())
+                    {
+                        Some(raw_text) => {
+                            let card = build_board_card_from_text(&art_cb, &raw_text);
+                            add_to_whiteboard::open_dialog(s, name_cb, card);
+                        }
+                        None => {
+                            push_toast(
+                                s,
+                                NoticeKind::Error,
+                                "Could not decode artifact text for whiteboard",
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        push_toast(
+                            s,
+                            NoticeKind::Error,
+                            format!("Could not load artifact for whiteboard: {err}"),
+                        );
+                    }
+                },
+            );
+        }
+        _ => {}
+    }
 }
 
 /// Pop an artifact out into its own secondary native window (`PopoutTarget::Tile`).
@@ -1178,8 +1449,9 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         LibraryRoute::ArtifactDetail { call_id } => {
             if k.key == Key::Escape {
-                if s.viewers.artifacts.delete_confirm_call_id.is_some() {
-                    s.viewers.artifacts.delete_confirm_call_id = None;
+                if s.viewers.artifacts.chat_picker_call_id.is_some() {
+                    s.viewers.artifacts.chat_picker_call_id = None;
+                    s.viewers.artifacts.chat_picker_query = TextEdit::default();
                     return true;
                 }
                 return false;

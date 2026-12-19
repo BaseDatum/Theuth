@@ -1,10 +1,9 @@
 //! Embedded Web snapshot / live `crate::web` card body.
 //!
 //! Ported from `crates/desktop/ui/src/components/whiteboard/canvas/cards/WebCard.tsx`.
-//! Shows a compact URL bar + static WebKit snapshot/preview by default, with a "Go live" toggle
-//! that mounts a real `crate::web` (`WKWebView`) strictly for the single active live card and
-//! automatically demotes back to the static snapshot when zoomed out below `LodLevel::Full` or
-//! unfocused.
+//! Renders a static WebKit snapshot/preview by default; mounts a live `crate::web` (`WKWebView`)
+//! only while the card is entered (`CardState::Editing`) at `LodLevel::Full`, and demotes back
+//! to the static snapshot when zoomed out or exited.
 //!
 //! Owned by lane `whiteboard-cards`.
 
@@ -99,7 +98,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         return web_info_chip(t, &card.id, if card.title.is_empty() { "Web" } else { &card.title }, &host);
     }
 
-    // Full LOD: URL bar + static snapshot/preview OR single active live `crate::web` surface.
+    // Full LOD: live `crate::web` surface when entered (`CardState::Editing`), static snapshot otherwise.
     let is_live = valid_url.is_some() && web_live::should_mount_live(s, doc_id, card, lod);
     if !is_live
         && let Some(ref u) = valid_url
@@ -118,22 +117,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         web_live::host_of(display_url)
     };
 
-    let url_bar = build_url_bar(
-        t,
-        doc_id,
-        card,
-        valid_url.as_deref(),
-        &host_label,
-        is_live,
-        rt.loading || rt.capturing,
-        aspect,
-        dark,
-    );
-
     let body = match valid_url {
         None => build_invalid_url_body(t, &card.id, raw_url),
         Some(url) if is_live => build_live_body(cx, t, doc_id, card, &url, &rt, aspect, dark),
-        Some(url) => build_snapshot_body(t, doc_id, card, &url, &host_label, &rt),
+        Some(_url) => build_snapshot_body(t, doc_id, card, &host_label, &rt),
     };
 
     col()
@@ -144,164 +131,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         .min_h(0.0)
         .clip_soft(0.0)
         .fill(t.bg_page)
-        .child(url_bar)
         .child(body)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_url_bar(
-    t: &Tok,
-    doc_id: &str,
-    card: &Card,
-    valid_url: Option<&str>,
-    host_label: &str,
-    is_live: bool,
-    busy: bool,
-    aspect: f32,
-    dark: bool,
-) -> El {
-    let mut bar = row()
-        .key(format!("wb-web-bar:{}:{}", doc_id, card.id))
-        .w_full()
-        .h(30.0)
-        .min_w(0.0)
-        .px(8.0)
-        .gap(6.0)
-        .items_center()
-        .fill(t.bg_layer_1)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(web_favicon(t, host_label));
-
-    if is_live {
-        bar = bar.child(
-            el().w(6.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(t.status_success_fg),
-        );
-    }
-
-    bar = bar.child(
-        text(host_label.to_owned())
-            .font(text_px(11.0, 15.0, weight::NORMAL).family(font::MONO))
-            .color(t.fg_secondary)
-            .truncate()
-            .grow(1.0)
-            .min_w(0.0),
-    );
-
-    if let Some(url) = valid_url {
-        // Refresh snapshot preview button
-        let doc_ref = doc_id.to_owned();
-        let cid_ref = card.id.clone();
-        let url_ref = url.to_owned();
-        bar = bar.child(
-            el().key(format!("wb-web-refresh:{}:{}", doc_id, card.id))
-                .role("button")
-                .label("Refresh preview")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w(22.0)
-                .h(22.0)
-                .radius(6.0)
-                .center()
-                .hover_fill(t.bg_layer_2)
-                .press_fill(t.bg_layer_3)
-                .on_press(move |st: &mut State, _tx: &mut Tx| {
-                    web_live::trigger_refresh_snapshot(st, &doc_ref, &cid_ref, &url_ref, aspect, dark);
-                })
-                .child(icons::refresh_cw(
-                    12.0,
-                    if busy { t.fg_accent } else { t.fg_secondary },
-                )),
-        );
-
-        // Go live / Snapshot toggle button
-        let doc_live = doc_id.to_owned();
-        let cid_live = card.id.clone();
-        let next_live = !is_live;
-        let toggle_bg = if is_live {
-            t.status_success_bg
-        } else {
-            t.bg_layer_2
-        };
-        let toggle_border = if is_live {
-            t.status_success_border.alpha(0.5)
-        } else {
-            t.border_subtle
-        };
-        let toggle_fg = if is_live {
-            t.status_success_fg
-        } else {
-            t.fg_secondary
-        };
-        let toggle_label = if is_live { "Live" } else { "Go live" };
-        let toggle_icon = if is_live {
-            icons::eye(11.0, toggle_fg)
-        } else {
-            icons::play(11.0, toggle_fg)
-        };
-        bar = bar.child(
-            row()
-                .key(format!("wb-web-toggle:{}:{}", doc_id, card.id))
-                .role("button")
-                .label(if is_live {
-                    "Switch to static snapshot"
-                } else {
-                    "Go live"
-                })
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .h(20.0)
-                .px(6.0)
-                .gap(4.0)
-                .items_center()
-                .radius(9999.0)
-                .fill(toggle_bg)
-                .border(1.0, toggle_border)
-                .hover_fill(if is_live {
-                    t.status_success_bg
-                } else {
-                    t.bg_layer_3
-                })
-                .press_fill(t.border_default)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    web_live::set_live(st, &doc_live, &cid_live, next_live);
-                    tx.instant();
-                })
-                .child(toggle_icon)
-                .child(
-                    text(toggle_label)
-                        .font(text_px(10.5, 14.0, weight::MEDIUM))
-                        .color(toggle_fg),
-                ),
-        );
-
-        // Open externally in browser
-        let url_open = url.to_owned();
-        bar = bar.child(
-            el().key(format!("wb-web-open:{}:{}", doc_id, card.id))
-                .role("button")
-                .label("Open page in browser")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w(22.0)
-                .h(22.0)
-                .radius(6.0)
-                .center()
-                .hover_fill(t.bg_layer_2)
-                .press_fill(t.bg_layer_3)
-                .on_press(move |_st: &mut State, tx: &mut Tx| {
-                    let _ = tx.open_url(&url_open);
-                })
-                .child(icons::external_link(12.0, t.fg_secondary)),
-        );
-    }
-
-    bar
 }
 
 fn build_invalid_url_body(t: &Tok, card_id: &str, raw_url: &str) -> El {
@@ -439,7 +269,6 @@ fn build_snapshot_body(
     t: &Tok,
     doc_id: &str,
     card: &Card,
-    valid_url: &str,
     host_label: &str,
     rt: &web_live::WebCardRuntime,
 ) -> El {
@@ -456,7 +285,7 @@ fn build_snapshot_body(
             .surface_anchor(Align::Center, Align::Start);
     }
 
-    // Fallback static preview card with optional excerpt + "Go live" CTA.
+    // Fallback static preview card matching WebCard.tsx (double-click to enter live view).
     let title = rt
         .page_title
         .as_deref()
@@ -521,39 +350,6 @@ fn build_snapshot_body(
                 .max_w_full(),
         );
     }
-
-    let doc_go = doc_id.to_owned();
-    let cid_go = card.id.clone();
-    let _url_keep = valid_url;
-    content = content.child(
-        row()
-            .key(format!("wb-web-cta:{}:{}", doc_id, card.id))
-            .role("button")
-            .label("Go live")
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .mt(4.0)
-            .h(26.0)
-            .px(10.0)
-            .gap(5.0)
-            .items_center()
-            .radius(9999.0)
-            .fill(t.bg_layer_1)
-            .border(1.0, t.border_default)
-            .hover_fill(t.bg_layer_2)
-            .press_fill(t.bg_layer_3)
-            .on_press(move |st: &mut State, tx: &mut Tx| {
-                web_live::set_live(st, &doc_go, &cid_go, true);
-                tx.instant();
-            })
-            .child(icons::play(11.0, t.fg_accent))
-            .child(
-                text("Go live")
-                    .font(text_px(11.5, 15.0, weight::MEDIUM))
-                    .color(t.fg_primary),
-            ),
-    );
 
     content
 }

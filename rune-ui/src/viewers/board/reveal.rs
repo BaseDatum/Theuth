@@ -7,9 +7,9 @@
 //!
 //! Owned by lane `viewer-board`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rune::{el, row, text, Cx, El, TextStyle, Tx};
+use rune::{el, row, text, Beat, Cx, Easing, El, LoopSpec, Sequence, TextStyle, Tx};
 
 use crate::app::State;
 use crate::theme::tok;
@@ -18,6 +18,47 @@ use super::anchors::{format_anchor, parse_anchor_loose, Anchor};
 use super::blocks::{memoized_blocks, plain_text, BlockKind, DocBlock};
 use super::live::{ensure_locate, to_locate};
 use super::sections::toc_of;
+
+/// Staggered block entrance matching `board.css` `@keyframes board-rise` (240ms ease-out, +6px -> 0).
+const BOARD_RISE_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).translate(0.0, 6.0),
+    Beat::new(0.24)
+        .opacity(1.0)
+        .translate(0.0, 0.0)
+        .easing(Easing::EASE_OUT),
+];
+
+/// Staggered diagram unit chip entrance matching `board.css` (240ms ease-out fade-in).
+const BOARD_UNIT_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0),
+    Beat::new(0.24).opacity(1.0).easing(Easing::EASE_OUT),
+];
+
+/// One-shot subtle deep-link pulse wash overlay matching `board.css` target reveal (1.5s fade).
+const DEEP_LINK_PULSE_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0),
+    Beat::new(0.18).opacity(1.0).easing(Easing::EASE_OUT),
+    Beat::new(0.65).opacity(0.45).easing(Easing::EASE_IN_OUT),
+    Beat::new(1.0).opacity(0.85).easing(Easing::EASE_IN_OUT),
+    Beat::new(1.5).opacity(0.0).easing(Easing::EASE_OUT),
+];
+
+/// Build the staggered `board-rise` entrance sequence (`40ms` per arrival index, capped at 12).
+pub fn rise_sequence(order: usize) -> Sequence {
+    let delay = (order.min(12) as f64) * 0.04;
+    Sequence::new(BOARD_RISE_BEATS).delay(delay)
+}
+
+/// Build the staggered diagram unit fade-in sequence (`40ms` per unit index, capped at 16).
+pub fn unit_sequence(index: usize) -> Sequence {
+    let delay = (index.min(16) as f64) * 0.04;
+    Sequence::new(BOARD_UNIT_BEATS).delay(delay)
+}
+
+/// Build the one-shot deep-link target pulse sequence (fades out cleanly to opacity 0).
+pub fn pulse_sequence() -> Sequence {
+    Sequence::new(DEEP_LINK_PULSE_BEATS)
+}
 
 /// Per-board reveal & deep-link pulse state.
 #[derive(Clone, Debug, Default)]
@@ -28,10 +69,14 @@ pub struct RevealState {
     pub seen: BTreeSet<String>,
     /// Block IDs that arrived after the initial baseline (live-drawn blocks).
     pub risen: BTreeSet<String>,
+    /// Per-batch arrival stagger order for each live-drawn block ID (`40ms * order`).
+    pub risen_order: BTreeMap<String, usize>,
     /// Most recently arrived block ID, used to label the drawing badge's section.
     pub last_fresh: Option<String>,
     /// Deep-linked block/section/anchor ID currently highlighted.
     pub pulse_target: Option<String>,
+    /// Monotonic generation bumped on every `reveal_anchor` call so re-targeting replays the pulse.
+    pub pulse_gen: u64,
     /// Explicit override when an agent is known to be editing this board.
     pub agent_drawing: bool,
 }
@@ -50,14 +95,21 @@ impl RevealState {
             return Vec::new();
         }
         let fresh = fresh_ids(&self.seen, &ids);
-        for id in &fresh {
+        for (idx, id) in fresh.iter().enumerate() {
             self.seen.insert(id.clone());
             self.risen.insert(id.clone());
+            self.risen_order.insert(id.clone(), idx);
         }
         if let Some(last) = fresh.last() {
             self.last_fresh = Some(last.clone());
         }
         fresh
+    }
+
+    /// Set a deep-link pulse target and bump `pulse_gen` so the pulse animation replays.
+    pub fn trigger_pulse(&mut self, target: String) {
+        self.pulse_target = Some(target);
+        self.pulse_gen = self.pulse_gen.wrapping_add(1);
     }
 }
 
@@ -135,7 +187,13 @@ pub fn view_drawing_badge(
             .fill(t.bg_elevated)
             .border(1.0, t.border_default)
             .shadow(4.0, 12.0, t.fg_primary.alpha(0.08))
-            .child(el().size(6.0, 6.0).radius(9999.0).fill(t.fg_accent))
+            .child(
+                el().key(format!("board-drawing-dot-{doc_id}"))
+                    .size(6.0, 6.0)
+                    .radius(9999.0)
+                    .fill(t.fg_accent)
+                    .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0)),
+            )
             .child(
                 text(label)
                     .font(TextStyle::new(11.5, 500.0).lh(15.0).mono())
@@ -173,7 +231,7 @@ pub fn reveal_anchor(s: &mut State, doc_id: &str, anchor: &str, tx: &mut Tx) {
             ui.collapsed.remove(sec_id);
         }
         ui.active_section = Some(entry.id.clone());
-        ui.reveal.pulse_target = Some(entry.id.clone());
+        ui.reveal.trigger_pulse(entry.id.clone());
         tx.scroll_key_to(format!("board-block-{}", entry.id), 48.0);
         return;
     }
@@ -182,7 +240,7 @@ pub fn reveal_anchor(s: &mut State, doc_id: &str, anchor: &str, tx: &mut Tx) {
     if let Some(sec_id) = enclosing_section_of(&blocks, target_block_id) {
         let ui = s.viewers.board.ui_mut(doc_id);
         ui.collapsed.remove(&sec_id);
-        ui.reveal.pulse_target = Some(target_block_id.to_owned());
+        ui.reveal.trigger_pulse(target_block_id.to_owned());
         tx.scroll_key_to(format!("board-block-{target_block_id}"), 64.0);
         return;
     }
@@ -196,7 +254,7 @@ pub fn reveal_anchor(s: &mut State, doc_id: &str, anchor: &str, tx: &mut Tx) {
                     s.viewers.board.ui_mut(doc_id).collapsed.remove(&sec_id);
                 }
                 let ui = s.viewers.board.ui_mut(doc_id);
-                ui.reveal.pulse_target = Some(id.clone());
+                ui.reveal.trigger_pulse(id.clone());
                 ui.active_anchor = Some(formatted);
                 tx.scroll_key_to(format!("board-block-{id}"), 64.0);
             }
@@ -208,12 +266,12 @@ pub fn reveal_anchor(s: &mut State, doc_id: &str, anchor: &str, tx: &mut Tx) {
                 ui.anchors.pin(parsed, formatted.clone(), None);
                 ui.side_pane_open = true;
                 ui.active_anchor = Some(formatted.clone());
-                ui.reveal.pulse_target = Some(formatted);
+                ui.reveal.trigger_pulse(formatted);
             }
         }
     } else {
         let ui = s.viewers.board.ui_mut(doc_id);
-        ui.reveal.pulse_target = Some(target_block_id.to_owned());
+        ui.reveal.trigger_pulse(target_block_id.to_owned());
         tx.scroll_into_view(format!("board-block-{target_block_id}"));
     }
 }

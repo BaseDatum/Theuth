@@ -1097,6 +1097,13 @@ pub fn unsubscribe_deck(s: &mut State, deck_id: &str, tx: &mut Tx) {
 /// Close an open Deck: unsubscribe its stream, remove its state, and cancel
 /// `WakeKey::DECK_REFRESH` immediately if no remaining open deck needs a refresh timer.
 pub fn close_deck(s: &mut State, deck_id: &str, tx: &mut Tx) {
+    close_deck_without_tx(s, deck_id);
+    rearm_deck_refresh_wake(s, tx);
+}
+
+/// Close an open Deck when `&mut Tx` is unavailable (e.g. from `panes::close_leaves`).
+/// `store::poll` cancels or re-arms `WakeKey::DECK_REFRESH` on the next tick.
+pub fn close_deck_without_tx(s: &mut State, deck_id: &str) {
     if let Some(entry) = s.deck.open.remove(deck_id)
         && let Some(handle_id) = entry.stream_handle
     {
@@ -1106,7 +1113,6 @@ pub fn close_deck(s: &mut State, deck_id: &str, tx: &mut Tx) {
         st.entries.remove(deck_id);
         st.dirty = true;
     });
-    rearm_deck_refresh_wake(s, tx);
 }
 
 fn handle_stream_item(s: &mut State, deck_id: &str, item: Value, tx: &mut Tx) {

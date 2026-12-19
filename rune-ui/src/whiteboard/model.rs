@@ -142,6 +142,7 @@ pub enum InkTool {
     Select,
     Hand,
     Pen,
+    Monoline,
     Highlighter,
     Eraser,
     Lasso,
@@ -153,6 +154,7 @@ impl InkTool {
         match self {
             Self::Highlighter => "marker",
             Self::Pen => "pen",
+            Self::Monoline => "monoline",
             _ => "monoline",
         }
     }
@@ -160,7 +162,8 @@ impl InkTool {
     /// Tolerant parser for Yjs ink tool strings (`monoline` | `pen` | `marker`).
     pub fn from_yjs_str(s: &str) -> Option<Self> {
         match s {
-            "pen" | "monoline" => Some(Self::Pen),
+            "pen" => Some(Self::Pen),
+            "monoline" => Some(Self::Monoline),
             "marker" | "highlighter" => Some(Self::Highlighter),
             "eraser" => Some(Self::Eraser),
             "lasso" => Some(Self::Lasso),
@@ -172,7 +175,7 @@ impl InkTool {
 
     /// True if this tool lays down ink strokes.
     pub fn is_drawing(self) -> bool {
-        matches!(self, Self::Pen | Self::Highlighter)
+        matches!(self, Self::Pen | Self::Monoline | Self::Highlighter)
     }
 }
 
@@ -240,65 +243,110 @@ pub enum CardState {
 pub enum CardKind {
     #[default]
     Sticky,
-    Text,
-    Image {
-        blob_id: Option<String>,
-        url: Option<String>,
-        caption: String,
-    },
     Page {
         doc_id: String,
     },
-    Task {
-        task_id: String,
+    Diagram {
+        lang: String,
     },
-    View {
+    Excerpt {
         path: String,
-        tile_kind: Option<String>,
+        start: u32,
+        end: u32,
+        lang: Option<String>,
+    },
+    Diff {
+        path: Option<String>,
+        base: Option<String>,
+        head: Option<String>,
+    },
+    Note {
+        doc_id: String,
+    },
+    Terminal {
+        pty_id: String,
     },
     Web {
         url: String,
         live: bool,
     },
+    Image {
+        blob_id: Option<String>,
+        url: Option<String>,
+        caption: String,
+    },
+    Session {
+        session_id: String,
+    },
+    View {
+        path: String,
+        tile_kind: Option<String>,
+    },
+    Task {
+        task_id: String,
+    },
+    Deck {
+        doc_id: String,
+        section: Option<String>,
+    },
+    Model {
+        path: Option<String>,
+        artifact_id: Option<String>,
+    },
 }
 
 impl CardKind {
-    /// Whether this Rune card kind maps to an auto-fit-to-content kind in `WB_SCHEMA = 1`.
+    /// Canonical lowercase React/Yjs kind name (`sticky`, `page`, `diagram`, ...).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Sticky => "sticky",
+            Self::Page { .. } => "page",
+            Self::Diagram { .. } => "diagram",
+            Self::Excerpt { .. } => "excerpt",
+            Self::Diff { .. } => "diff",
+            Self::Note { .. } => "note",
+            Self::Terminal { .. } => "terminal",
+            Self::Web { .. } => "web",
+            Self::Image { .. } => "image",
+            Self::Session { .. } => "session",
+            Self::View { .. } => "view",
+            Self::Task { .. } => "task",
+            Self::Deck { .. } => "deck",
+            Self::Model { .. } => "model",
+        }
+    }
+
+    /// Whether this Rune card kind maps to an auto-fit-to-content kind in `WB_SCHEMA = 1` (`fit.ts`).
     pub fn fits_content(&self) -> bool {
         matches!(
             self,
-            Self::Image { .. } | Self::Page { .. } | Self::Task { .. } | Self::Text
+            Self::Page { .. }
+                | Self::Diagram { .. }
+                | Self::Excerpt { .. }
+                | Self::Note { .. }
+                | Self::Image { .. }
+                | Self::Task { .. }
+                | Self::Model { .. }
         )
     }
 
-    /// Infer the canonical Yjs `WB_SCHEMA = 1` kind string when writing a Rune card.
-    pub fn to_wb_kind(&self, body: &str) -> WbCardKind {
+    /// Canonical Yjs `WB_SCHEMA = 1` kind for this Rune card.
+    pub fn to_wb_kind(&self, _body: &str) -> WbCardKind {
         match self {
             Self::Sticky => WbCardKind::Sticky,
-            Self::Text => {
-                if parse_fenced_diagram(body).is_some() {
-                    WbCardKind::Diagram
-                } else {
-                    WbCardKind::Sticky
-                }
-            }
-            Self::Image { .. } => WbCardKind::Image,
-            Self::Page { doc_id } => {
-                if doc_id.contains(':') {
-                    WbCardKind::Page
-                } else {
-                    WbCardKind::Note
-                }
-            }
-            Self::Task { .. } => WbCardKind::Task,
-            Self::View { path, tile_kind } => match tile_kind.as_deref() {
-                Some("deck") if path.starts_with("/decks/") => WbCardKind::Deck,
-                Some("session") if path.starts_with("/c/") => WbCardKind::Session,
-                Some("terminal") if path.starts_with("/terminals/") => WbCardKind::Terminal,
-                Some("model") if path.starts_with("/artifacts/") => WbCardKind::Model,
-                _ => WbCardKind::View,
-            },
+            Self::Page { .. } => WbCardKind::Page,
+            Self::Diagram { .. } => WbCardKind::Diagram,
+            Self::Excerpt { .. } => WbCardKind::Excerpt,
+            Self::Diff { .. } => WbCardKind::Diff,
+            Self::Note { .. } => WbCardKind::Note,
+            Self::Terminal { .. } => WbCardKind::Terminal,
             Self::Web { .. } => WbCardKind::Web,
+            Self::Image { .. } => WbCardKind::Image,
+            Self::Session { .. } => WbCardKind::Session,
+            Self::View { .. } => WbCardKind::View,
+            Self::Task { .. } => WbCardKind::Task,
+            Self::Deck { .. } => WbCardKind::Deck,
+            Self::Model { .. } => WbCardKind::Model,
         }
     }
 }
@@ -1308,18 +1356,13 @@ pub fn pack_stroke_points(origin: [f64; 2], pts: &[[f64; 4]]) -> Vec<u8> {
         }
 
         let (dx, dy, d) = if i == 0 {
-            (0, 0, 0)
+            (qx, qy, 0)
         } else {
             (qx - px, qy - py, pack_dt(t, pt))
         };
         push_packed_pt(&mut out, dx, dy, p, d);
-        if i == 0 {
-            px = 0;
-            py = 0;
-        } else {
-            px = qx;
-            py = qy;
-        }
+        px = qx;
+        py = qy;
         pt = t;
         prev = Some(cur);
     }

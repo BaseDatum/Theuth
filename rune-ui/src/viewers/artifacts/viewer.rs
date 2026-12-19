@@ -45,15 +45,17 @@ use crate::session::model3d_card;
 use crate::session::surface::openui::view_openui_fence;
 use crate::session::typst_card;
 use crate::session::{CardCtx, Entry, EntryKind, ToolStatus};
+use crate::sidebar::session_tree::is_root_chat;
 use crate::status::NoticeKind;
 use crate::theme::{radius, sp, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
 use crate::theme_kit::kit;
 use crate::ui::{
     BadgeContent, BadgeProps, BadgeVariant, ButtonContent, ButtonProps, ButtonSize, ButtonVariant,
-    DialogFooterProps, DialogProps, DropdownEntry, DropdownMenuItemProps, DropdownMenuProps,
-    InputProps, SelectEntry, SelectOption, SelectProps, SelectSize, badge_with, button_with,
-    dialog_description, dialog_footer, dialog_header, dialog_title, dialog_with,
-    dropdown_menu_item, dropdown_menu_with, input_with, select_with, tooltip,
+    CommandDialogProps, CommandGroupProps, CommandInputProps, CommandItemProps, CommandListProps,
+    CommandProps, DropdownEntry, DropdownMenuItemProps, DropdownMenuProps, InputProps, SelectEntry,
+    SelectOption, SelectProps, SelectSize, badge_with, button_with, command, command_dialog,
+    command_empty, command_group, command_input, command_item, command_list, command_score,
+    command_separator, dropdown_menu_item, dropdown_menu_with, input_with, select_with, tooltip,
 };
 use crate::viewers::artifacts::{
     self, CSV_CAP, CachedPayload, DecodedPayload, KindFilter, ParsedCsv, SearchMatchState,
@@ -101,11 +103,7 @@ pub fn view_list(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
     let st = &s.viewers.artifacts;
     let now = now_ms();
 
-    let visible_total = st
-        .list
-        .iter()
-        .filter(|a| !st.hidden_call_ids.contains(&a.call_id))
-        .count();
+    let visible_total = st.list.len();
     let items: Vec<Artifact> = artifacts::filtered_list(s).into_iter().cloned().collect();
     let filtered_count = items.len();
 
@@ -380,11 +378,7 @@ fn build_kind_chips(s: &State, cx: &Cx<State>, visible_total: usize) -> El {
     ));
 
     for &k in ALL_KINDS {
-        let count = st
-            .list
-            .iter()
-            .filter(|a| !st.hidden_call_ids.contains(&a.call_id) && a.kind == k)
-            .count();
+        let count = st.list.iter().filter(|a| a.kind == k).count();
         if count == 0 && active != KindFilter::Kind(k) {
             continue;
         }
@@ -497,7 +491,6 @@ fn render_list_row(
 
     let call_open = art.call_id.clone();
     let host_open = host.clone();
-    let art_split = art.clone();
     let art_popout = art.clone();
     let art_export = art.clone();
 
@@ -515,18 +508,6 @@ fn render_list_row(
             .label(a11y)
             .child(icon_el)
     };
-
-    let split_btn = tooltip(
-        icon_btn(
-            format!("art-row:split:{}", art.call_id),
-            "Open in split",
-            icons::columns_2(13.0, t.fg_secondary),
-        )
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            artifacts::open_artifact_in_split(s, &art_split, tx);
-        }),
-        "Open in split",
-    );
 
     let pop_btn = if !in_popout {
         tooltip(
@@ -561,7 +542,6 @@ fn render_list_row(
         .gap(sp(1.0))
         .shrink_by(0.0)
         .group_opacity(0.0, 1.0)
-        .child(split_btn)
         .child(pop_btn)
         .child(dl_btn);
 
@@ -687,7 +667,8 @@ pub fn view_detail(s: &State, cx: &mut Cx<State>, call_id: &str, host: &ViewHost
 
     let versions = artifacts::versions_of(s, art);
     let (win_w, _win_h) = cx.window_size();
-    let rail_default = win_w >= 1024.0 && !host.is_tiled();
+    // Details rail starts closed in solo popout windows (`Viewer.tsx:704`: `useState(!popped)`).
+    let rail_default = !in_popout && win_w >= 1024.0 && !host.is_tiled();
     let rail_open = s
         .viewers
         .artifacts
@@ -736,7 +717,7 @@ pub fn view_detail(s: &State, cx: &mut Cx<State>, call_id: &str, host: &ViewHost
             .child(main_pane)
     };
 
-    let delete_modal = view_delete_dialog(s, cx, art, host);
+    let chat_picker_modal = view_chat_picker_dialog(s, cx, art);
 
     let mut root = col()
         .key(format!("artifact:detail:{call_id}"))
@@ -748,7 +729,14 @@ pub fn view_detail(s: &State, cx: &mut Cx<State>, call_id: &str, host: &ViewHost
     if let Some(band) = back_band {
         root = root.child(band);
     }
-    root.child(header).child(workspace_row).child(delete_modal)
+    root = root
+        .child(header)
+        .child(workspace_row)
+        .child(chat_picker_modal);
+    if let Some(send_modal) = crate::viewers::secrets::send_dialog::view(s, cx) {
+        root = root.child(send_modal);
+    }
+    root
 }
 
 fn view_detail_loading(
@@ -993,29 +981,7 @@ fn view_detail_header(
         el()
     };
 
-    // Text-copy button when artifact has copyable decoded text.
-    let copyable_text = copyable_text_for(s, art);
-    let copy_btn = if let Some(txt) = copyable_text.clone() {
-        tooltip(
-            button_with(
-                cx,
-                ButtonContent::El(icons::copy(14.0, t.fg_secondary)),
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                    .key(format!("artifact:hdr:copy:{call_id}"))
-                    .a11y_label("Copy content"),
-            )
-            .press_on_return()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.copy(txt.clone());
-                artifacts::push_toast(s, NoticeKind::Info, "Copied to clipboard");
-            }),
-            "Copy content",
-        )
-    } else {
-        el()
-    };
-
-    // Reveal in Finder (desktop local files)
+    // Reveal in Finder (desktop local files, `ArtifactCard.tsx:352-374`)
     let has_local_path = art
         .origin
         .as_deref()
@@ -1042,24 +1008,7 @@ fn view_detail_header(
         el()
     };
 
-    // Open in split pane
-    let art_split = art.clone();
-    let split_btn = tooltip(
-        button_with(
-            cx,
-            ButtonContent::El(icons::columns_2(14.0, t.fg_secondary)),
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                .key(format!("artifact:hdr:split:{call_id}"))
-                .a11y_label("Open in split pane"),
-        )
-        .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            artifacts::open_artifact_in_split(s, &art_split, tx);
-        }),
-        "Open in split pane",
-    );
-
-    // Popout window button (hidden when already solo popout)
+    // Popout window button (hidden when already solo popout, `Viewer.tsx:802`)
     let art_pop = art.clone();
     let popout_btn = if !in_popout {
         tooltip(
@@ -1080,10 +1029,10 @@ fn view_detail_header(
         el()
     };
 
-    // Export / Actions dropdown menu
-    let export_menu = view_export_dropdown(s, cx, art, copyable_text);
+    // More actions dropdown menu (`ArtifactCard.tsx:288-346`, `explorer = true`)
+    let more_menu = view_artifact_menu(s, cx, art, true, host);
 
-    // Details side-rail toggle (`PanelRight`)
+    // Details side-rail toggle (`PanelRight`, `Viewer.tsx:804-809`)
     let rail_next = !rail_open;
     let rail_btn = tooltip(
         button_with(
@@ -1105,16 +1054,20 @@ fn view_detail_header(
                 ButtonSize::IconXs,
             )
             .key(format!("artifact:hdr:rail:{call_id}"))
-            .a11y_label("Toggle Details rail"),
+            .a11y_label(if rail_open {
+                "Hide details"
+            } else {
+                "Show details"
+            }),
         )
         .press_on_return()
         .on_press(move |s: &mut State, _tx: &mut Tx| {
             s.viewers.artifacts.rail_open_override = Some(rail_next);
         }),
         if rail_open {
-            "Hide Details"
+            "Hide details"
         } else {
-            "Show Details"
+            "Show details"
         },
     );
 
@@ -1164,90 +1117,75 @@ fn view_detail_header(
                 .items_center()
                 .gap(sp(1.5))
                 .shrink_by(0.0)
-                .child(session_label::view(s, cx, &art.session))
                 .child(version_select)
-                .child(copy_btn)
                 .child(reveal_btn)
-                .child(split_btn)
+                .child(session_label::view(s, cx, &art.session))
                 .child(popout_btn)
-                .child(export_menu)
+                .child(more_menu)
                 .child(rail_btn),
         )
 }
 
-fn view_export_dropdown(
+/// Action menu matching `ArtifactCard.tsx:288-346` (`ArtifactMenu`) exact items and order:
+/// `Copy` (text kinds) · `Save as…` · `Open` (local) · `Open in explorer` (when not in explorer) ·
+/// separator · `Attach to this chat` · `Attach to chat…` · `Add to whiteboard…` (boardable kinds) ·
+/// `Send with Bitwarden…` (when Bitwarden connected) · separator · `Copy path`.
+fn view_artifact_menu(
     s: &State,
     cx: &Cx<State>,
     art: &Artifact,
-    copyable_text: Option<String>,
+    in_explorer: bool,
+    host: &ViewHost,
 ) -> El {
     let t = tok(cx);
-    let menu_key = format!("artifact:export-menu:{}", art.call_id);
+    let menu_key = format!("artifact:more-menu:{}", art.call_id);
     let open = s.ui.is_open(&menu_key);
 
     let trigger = button_with(
         cx,
-        icon_text_content(icons::download(13.0, t.fg_primary), "Export", t.fg_primary),
-        ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
+        ButtonContent::El(icons::more_horizontal(15.0, t.fg_secondary)),
+        ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
             .key(format!("{menu_key}/trigger"))
-            .a11y_label("Export artifact menu"),
+            .a11y_label("More"),
     )
     .press_on_return();
 
-    let art_save = art.clone();
-    let art_split = art.clone();
-    let path_copy = art
-        .origin
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .unwrap_or(&art.path)
-        .to_owned();
-    let path_open = path_copy.clone();
-    let cid_del = art.call_id.clone();
+    let mut entries: Vec<DropdownEntry> = Vec::new();
 
-    let mut entries = vec![DropdownEntry::Item(dropdown_menu_item(
-        cx,
-        &menu_key,
-        format!("{menu_key}/save"),
-        "Save as…",
-        DropdownMenuItemProps::default().icon(icons::download(14.0, t.fg_secondary)),
-        move |s: &mut State, tx: &mut Tx| {
-            artifacts::export_artifact(s, &art_save, tx);
-        },
-    ))];
-
-    if let Some(txt) = copyable_text {
+    if artifacts::is_text_kind(art.kind) {
+        let art_copy = art.clone();
         entries.push(DropdownEntry::Item(dropdown_menu_item(
             cx,
             &menu_key,
             format!("{menu_key}/copy"),
-            "Copy content",
-            DropdownMenuItemProps::default().icon(icons::copy(14.0, t.fg_secondary)),
+            "Copy",
+            DropdownMenuItemProps::default(),
             move |s: &mut State, tx: &mut Tx| {
-                tx.copy(txt.clone());
-                artifacts::push_toast(s, NoticeKind::Info, "Copied to clipboard");
+                artifacts::copy_artifact_text(s, &art_copy, tx);
             },
         )));
     }
 
-    if !path_copy.is_empty() {
+    let art_save = art.clone();
+    entries.push(DropdownEntry::Item(dropdown_menu_item(
+        cx,
+        &menu_key,
+        format!("{menu_key}/save"),
+        "Save as…",
+        DropdownMenuItemProps::default(),
+        move |s: &mut State, tx: &mut Tx| {
+            artifacts::export_artifact(s, &art_save, tx);
+        },
+    )));
+
+    if !art.path.is_empty() {
+        let path_open = art.path.clone();
         entries.push(DropdownEntry::Item(dropdown_menu_item(
             cx,
             &menu_key,
-            format!("{menu_key}/copy-path"),
-            "Copy path",
-            DropdownMenuItemProps::default().icon(icons::copy(14.0, t.fg_secondary)),
-            move |s: &mut State, tx: &mut Tx| {
-                tx.copy(path_copy.clone());
-                artifacts::push_toast(s, NoticeKind::Info, "Path copied");
-            },
-        )));
-        entries.push(DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &menu_key,
-            format!("{menu_key}/open-default"),
-            "Open in default app",
-            DropdownMenuItemProps::default().icon(icons::external_link(14.0, t.fg_secondary)),
+            format!("{menu_key}/open"),
+            "Open",
+            DropdownMenuItemProps::default(),
             move |s: &mut State, tx: &mut Tx| {
                 if let Err(err) = tx.open_path(Path::new(&path_open)) {
                     artifacts::push_toast(
@@ -1260,29 +1198,102 @@ fn view_export_dropdown(
         )));
     }
 
-    entries.push(DropdownEntry::Item(dropdown_menu_item(
-        cx,
-        &menu_key,
-        format!("{menu_key}/split"),
-        "Open in split pane",
-        DropdownMenuItemProps::default().icon(icons::columns_2(14.0, t.fg_secondary)),
-        move |s: &mut State, tx: &mut Tx| {
-            artifacts::open_artifact_in_split(s, &art_split, tx);
-        },
-    )));
+    if !in_explorer {
+        let cid_exp = art.call_id.clone();
+        let host_exp = host.clone();
+        entries.push(DropdownEntry::Item(dropdown_menu_item(
+            cx,
+            &menu_key,
+            format!("{menu_key}/explorer"),
+            "Open in explorer",
+            DropdownMenuItemProps::default(),
+            move |s: &mut State, tx: &mut Tx| {
+                navigate_in_host(s, &host_exp, &format!("/artifacts/{cid_exp}"), tx);
+            },
+        )));
+    }
 
     entries.push(DropdownEntry::Separator);
 
+    let art_attach_this = art.clone();
     entries.push(DropdownEntry::Item(dropdown_menu_item(
         cx,
         &menu_key,
-        format!("{menu_key}/delete"),
-        "Delete…",
-        DropdownMenuItemProps::default()
-            .destructive()
-            .icon(icons::trash_2(14.0, t.status_danger_fg)),
+        format!("{menu_key}/attach-this"),
+        "Attach to this chat",
+        DropdownMenuItemProps::default(),
+        move |s: &mut State, tx: &mut Tx| {
+            let sess = (!session_label::is_export_session(&art_attach_this.session))
+                .then(|| art_attach_this.session.clone());
+            artifacts::attach_artifact_to_chat(s, &art_attach_this, sess.as_deref(), false, tx);
+        },
+    )));
+
+    let cid_picker = art.call_id.clone();
+    entries.push(DropdownEntry::Item(dropdown_menu_item(
+        cx,
+        &menu_key,
+        format!("{menu_key}/attach-chat"),
+        "Attach to chat…",
+        DropdownMenuItemProps::default(),
         move |s: &mut State, _tx: &mut Tx| {
-            s.viewers.artifacts.delete_confirm_call_id = Some(cid_del.clone());
+            s.viewers.artifacts.chat_picker_call_id = Some(cid_picker.clone());
+            s.viewers.artifacts.chat_picker_query = TextEdit::default();
+        },
+    )));
+
+    if artifacts::is_boardable_kind(art.kind) {
+        let art_wb = art.clone();
+        entries.push(DropdownEntry::Item(dropdown_menu_item(
+            cx,
+            &menu_key,
+            format!("{menu_key}/whiteboard"),
+            "Add to whiteboard…",
+            DropdownMenuItemProps::default(),
+            move |s: &mut State, _tx: &mut Tx| {
+                artifacts::add_artifact_to_whiteboard(s, &art_wb);
+            },
+        )));
+    }
+
+    let has_bitwarden = s
+        .viewers
+        .secrets
+        .connections
+        .iter()
+        .any(|c| c.backend == "bw");
+    if has_bitwarden {
+        let art_bw = art.clone();
+        entries.push(DropdownEntry::Item(dropdown_menu_item(
+            cx,
+            &menu_key,
+            format!("{menu_key}/send-bw"),
+            "Send with Bitwarden…",
+            DropdownMenuItemProps::default(),
+            move |s: &mut State, _tx: &mut Tx| {
+                crate::viewers::secrets::send_dialog::open_for_file(
+                    s,
+                    format!("artifact:{}", art_bw.id),
+                    format!("artifact {}", art_bw.name),
+                    Some(art_bw.bytes),
+                    None,
+                );
+            },
+        )));
+    }
+
+    entries.push(DropdownEntry::Separator);
+
+    let path_copy = art.path.clone();
+    entries.push(DropdownEntry::Item(dropdown_menu_item(
+        cx,
+        &menu_key,
+        format!("{menu_key}/copy-path"),
+        "Copy path",
+        DropdownMenuItemProps::default(),
+        move |s: &mut State, tx: &mut Tx| {
+            tx.copy(path_copy.clone());
+            artifacts::push_toast(s, NoticeKind::Info, "Path copied");
         },
     )));
 
@@ -1295,7 +1306,7 @@ fn view_export_dropdown(
         DropdownMenuProps::default()
             .side(Side::Bottom)
             .align(Align::End)
-            .min_width(184.0),
+            .min_width(192.0),
     )
 }
 
@@ -3013,87 +3024,193 @@ fn rail_copyable(cx: &Cx<State>, key: &str, label: &str, value: &str) -> El {
 }
 
 // ============================================================================
-// 5. Delete Confirmation Dialog & Helpers
+// 5. Attach-to-Chat Picker Dialog & Helpers (`ArtifactCard.tsx:278`)
 // ============================================================================
 
-fn view_delete_dialog(s: &State, cx: &Cx<State>, art: &Artifact, host: &ViewHost) -> El {
+fn view_chat_picker_dialog(s: &State, cx: &Cx<State>, art: &Artifact) -> El {
     let call_id = art.call_id.as_str();
-    let open = s.viewers.artifacts.delete_confirm_call_id.as_deref() == Some(call_id);
-    let cid_confirm = call_id.to_owned();
-    let name_confirm = art.name.clone();
-    let host_after = host.clone();
-
-    let content = col()
-        .gap(sp(4.0))
-        .child(dialog_header(vec![
-            dialog_title(
-                cx,
-                Some(&format!("artifact:del:title:{call_id}")),
-                format!("Remove \"{}\"?", art.name),
-            ),
-            dialog_description(
-                cx,
-                Some(&format!("artifact:del:desc:{call_id}")),
-                "This removes the artifact from the viewer list in this session. Permanent server-side deletion is not yet exposed by the engine RPC.",
-            ),
-        ]))
-        .child(dialog_footer(
-            cx,
-            vec![
-                button_with(
-                    cx,
-                    ButtonContent::Text("Cancel".into()),
-                    ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                        .key(format!("artifact:del:cancel:{call_id}")),
-                )
-                .press_on_return()
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    s.viewers.artifacts.delete_confirm_call_id = None;
-                }),
-                button_with(
-                    cx,
-                    ButtonContent::Text("Remove".into()),
-                    ButtonProps::new(ButtonVariant::Destructive, ButtonSize::Sm)
-                        .key(format!("artifact:del:ok:{call_id}")),
-                )
-                .press_on_return()
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.viewers.artifacts.delete_confirm_call_id = None;
-                    s.viewers
-                        .artifacts
-                        .hidden_call_ids
-                        .insert(cid_confirm.clone());
-                    s.viewers.artifacts.list_version =
-                        s.viewers.artifacts.list_version.wrapping_add(1);
-                    artifacts::push_toast(
-                        s,
-                        NoticeKind::Info,
-                        format!("Removed {name_confirm} from view"),
-                    );
-                    navigate_in_host(s, &host_after, "/library", tx);
-                }),
-            ],
-            DialogFooterProps::default(),
-        ));
-
-    dialog_with(
-        cx,
-        format!("artifact:del-dialog:{call_id}"),
-        open,
-        content,
-        DialogProps::default().max_width(420.0).on_close(|s, _tx| {
-            s.viewers.artifacts.delete_confirm_call_id = None;
-        }),
-    )
-}
-
-fn copyable_text_for(s: &State, art: &Artifact) -> Option<String> {
-    match s.viewers.artifacts.payload_cache.get(&art.call_id) {
-        Some(CachedPayload::Ready(DecodedPayload::Text { text, .. })) => Some(text.clone()),
-        Some(CachedPayload::Ready(DecodedPayload::Csv { raw, .. })) => Some(raw.clone()),
-        Some(CachedPayload::Ready(DecodedPayload::Svg { svg, .. })) => Some(svg.clone()),
-        _ => None,
+    if s.viewers.artifacts.chat_picker_call_id.as_deref() != Some(call_id) {
+        return el().key(format!("artifact:chat-picker-closed:{call_id}"));
     }
+
+    let t = tok(cx);
+    let cmd_key = format!("artifact:chat-picker-cmd:{call_id}");
+    let query = s.viewers.artifacts.chat_picker_query.text.trim().to_owned();
+
+    let sessions = &s.sidebar.store.sessions;
+    let mut ranked: Vec<(&crate::wire::types::SessionSummary, f32)> = sessions
+        .iter()
+        .filter(|sess| is_root_chat(sess, sessions))
+        .filter_map(|sess| {
+            let label = if sess.title.trim().is_empty() {
+                "Untitled chat"
+            } else {
+                sess.title.as_str()
+            };
+            if query.is_empty() {
+                Some((sess, 1.0))
+            } else {
+                let score_title = command_score(label, &query);
+                let score_proj = sess
+                    .project
+                    .as_deref()
+                    .map(|p| command_score(p, &query))
+                    .unwrap_or(0.0);
+                let best = score_title.max(score_proj);
+                if best > 0.0 { Some((sess, best)) } else { None }
+            }
+        })
+        .collect();
+    if !query.is_empty() {
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+    ranked.truncate(40);
+
+    let mut item_values: Vec<String> = vec!["__new_chat__".to_owned()];
+    for (sess, _) in &ranked {
+        item_values.push(sess.id.clone());
+    }
+
+    let art_new = art.clone();
+    let art_select = art.clone();
+
+    let new_chat_row = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(icons::message_square_plus(14.0, t.fg_accent))
+        .child(
+            text("New chat")
+                .font(text_sm(weight::MEDIUM))
+                .color(t.foreground)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+
+    let mut list_children: Vec<El> = vec![command_group(
+        cx,
+        CommandGroupProps::default(),
+        vec![command_item(
+            s,
+            cx,
+            &cmd_key,
+            "__new_chat__",
+            new_chat_row,
+            CommandItemProps::default().default_selected(true),
+            move |st: &mut State, tx: &mut Tx| {
+                st.viewers.artifacts.chat_picker_call_id = None;
+                st.viewers.artifacts.chat_picker_query = TextEdit::default();
+                artifacts::attach_artifact_to_chat(st, &art_new, None, true, tx);
+            },
+        )],
+    )];
+
+    if !ranked.is_empty() {
+        list_children.push(command_separator(cx));
+        let mut chat_items: Vec<El> = Vec::with_capacity(ranked.len());
+        for (sess, _) in &ranked {
+            let title = if sess.title.trim().is_empty() {
+                "Untitled chat".to_owned()
+            } else {
+                sess.title.clone()
+            };
+            let proj = sess.project.clone();
+            let sid = sess.id.clone();
+            let art_item = art.clone();
+
+            let mut item_row = row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(icons::message_square(13.0, t.fg_tertiary))
+                .child(
+                    text(title)
+                        .font(text_sm(weight::NORMAL))
+                        .color(t.foreground)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                );
+            if let Some(p) = proj {
+                item_row = item_row.child(
+                    text(p)
+                        .font(text_xs(weight::NORMAL))
+                        .color(t.fg_tertiary),
+                );
+            }
+
+            chat_items.push(command_item(
+                s,
+                cx,
+                &cmd_key,
+                sess.id.clone(),
+                item_row,
+                CommandItemProps::default(),
+                move |st: &mut State, tx: &mut Tx| {
+                    st.viewers.artifacts.chat_picker_call_id = None;
+                    st.viewers.artifacts.chat_picker_query = TextEdit::default();
+                    artifacts::attach_artifact_to_chat(st, &art_item, Some(&sid), true, tx);
+                },
+            ));
+        }
+        list_children.push(command_group(
+            cx,
+            CommandGroupProps::default().heading("Recent chats"),
+            chat_items,
+        ));
+    } else if !query.is_empty() {
+        list_children.push(command_empty(cx, "No matching chats"));
+    }
+
+    let cmd_el = command(
+        cx,
+        &cmd_key,
+        CommandProps::default()
+            .item_values(item_values)
+            .on_select(move |st: &mut State, val: &str, tx: &mut Tx| {
+                st.viewers.artifacts.chat_picker_call_id = None;
+                st.viewers.artifacts.chat_picker_query = TextEdit::default();
+                if val == "__new_chat__" {
+                    artifacts::attach_artifact_to_chat(st, &art_select, None, true, tx);
+                } else {
+                    artifacts::attach_artifact_to_chat(st, &art_select, Some(val), true, tx);
+                }
+            }),
+        vec![
+            command_input(
+                cx,
+                &cmd_key,
+                &s.viewers.artifacts.chat_picker_query,
+                CommandInputProps::default()
+                    .placeholder("Search chats to attach artifact…")
+                    .autofocus(true)
+                    .height(44.0)
+                    .a11y_label("Search chats"),
+                |st: &mut State| &mut st.viewers.artifacts.chat_picker_query,
+            ),
+            command_list(
+                &cmd_key,
+                CommandListProps::default().max_height(Some(320.0)),
+                list_children,
+            ),
+        ],
+    );
+
+    command_dialog(
+        cx,
+        format!("artifact:chat-picker-dialog:{call_id}"),
+        true,
+        cmd_el,
+        CommandDialogProps::default()
+            .title("Attach to chat")
+            .description("Choose a chat to attach this artifact to.")
+            .max_width(480.0)
+            .on_close(|st: &mut State, _tx: &mut Tx| {
+                st.viewers.artifacts.chat_picker_call_id = None;
+                st.viewers.artifacts.chat_picker_query = TextEdit::default();
+            }),
+    )
 }
 
 fn kind_display_label(k: RpcComposeKind) -> &'static str {

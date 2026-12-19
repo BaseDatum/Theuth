@@ -33,7 +33,7 @@ use crate::ui::{
 };
 use crate::viewers::editor::{
     blocks::{self, DocBlock, DocBlockKind},
-    code_block, file_block, find_bar, formatting_toolbar, frontmatter_block, guest_attachments,
+    code_block, file_block, find_bar, find_plugin, formatting_toolbar, frontmatter_block,
     image_block, image_lightbox, note_images, note_links, reveal, shortcuts, task_key_links,
 };
 
@@ -127,8 +127,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, editable: bool) -> El {
         if let Some(toolbar_el) = formatting_toolbar::view(s, cx, doc_id) {
             root = root.child(toolbar_el);
         }
-    } else if let Some(guest_el) = guest_attachments::view(s, cx, doc_id) {
-        root = root.child(guest_el);
     }
 
     // Inline `⌘K` Link URL bar when active
@@ -317,11 +315,17 @@ fn view_block_row(
         .radius(radius::MD)
         .hover_group();
 
-    // Reveal highlight pulse background / ring
+    // Reveal highlight pulse background / ring, or block custom background color
     if pulse > 0.01 {
         outer = outer
             .fill(t.bg_layer_2)
             .border(1.0, t.fg_accent);
+    } else if let Some(bg_col) = blocks::block_extra(doc_id, &block.id)
+        .background_color
+        .as_deref()
+        .and_then(|name| formatting_toolbar::resolve_background_color(name, t))
+    {
+        outer = outer.fill(bg_col);
     }
 
     // Hover-revealed side gutter (`+` add block + `grip_vertical` drag/action handle)
@@ -683,8 +687,20 @@ fn view_inactive_text_block(
 ) -> El {
     let t = tok(cx);
     let style = text_style_for_kind(&block.kind);
+    let extra = blocks::block_extra(doc_id, &block.id);
+    let text_align = match extra.text_alignment.as_deref() {
+        Some("center") => Align::Center,
+        Some("right") => Align::End,
+        _ => Align::Start,
+    };
     let is_checked = matches!(block.kind, DocBlockKind::CheckListItem { checked: true });
-    let fg = if is_checked {
+    let fg = if let Some(custom_fg) = extra
+        .text_color
+        .as_deref()
+        .and_then(|name| formatting_toolbar::resolve_text_color(name, t))
+    {
+        custom_fg
+    } else if is_checked {
         t.fg_tertiary
     } else if matches!(block.kind, DocBlockKind::Quote) {
         t.fg_secondary
@@ -693,10 +709,13 @@ fn view_inactive_text_block(
     };
 
     let body_el = if block.text.is_empty() {
-        text(if editable { " " } else { "" }).font(style).color(t.fg_tertiary)
-        .w_full()
+        text(if editable { " " } else { "" })
+            .font(style)
+            .color(t.fg_tertiary)
+            .align(text_align)
+            .w_full()
     } else {
-        render_inline_rich_text(s, cx, doc_id, &block.id, &block.text, style, fg)
+        render_inline_rich_text(s, cx, doc_id, &block.id, &block.text, style, fg, text_align)
     };
 
     let mut content = row()
@@ -732,7 +751,45 @@ fn view_inactive_text_block(
     content
 }
 
-/// Render rich inline text segments splitting out `[[note]]` links and `TASK-123` key pills.
+/// Render a text slice applying any overlapping Find match highlight spans.
+fn render_segment_with_highlights(
+    seg: &str,
+    seg_offset: usize,
+    match_ranges: &[(std::ops::Range<usize>, bool)],
+    style: TextStyle,
+    fg: rune::Color,
+    t: &Tok,
+) -> El {
+    let seg_end = seg_offset + seg.len();
+    let mut spans = Vec::new();
+    for (r, is_active) in match_ranges {
+        let lo = r.start.max(seg_offset);
+        let hi = r.end.min(seg_end);
+        if lo < hi {
+            let rel_lo = lo - seg_offset;
+            let rel_hi = hi - seg_offset;
+            if seg.is_char_boundary(rel_lo) && seg.is_char_boundary(rel_hi) {
+                let sp = if *is_active {
+                    rune::Span::new(rel_lo, rel_hi)
+                        .bg(t.fg_accent, 1.5)
+                        .color(t.fg_inverse)
+                } else {
+                    rune::Span::new(rel_lo, rel_hi).bg(t.fg_accent.alpha(0.25), 1.5)
+                };
+                spans.push(sp);
+            }
+        }
+    }
+    if spans.is_empty() {
+        text(seg).font(style).color(fg)
+    } else {
+        rune::rich(seg, spans).font(style).color(fg)
+    }
+}
+
+/// Render rich inline text segments splitting out `[[note]]` links and `TASK-123` key pills,
+/// and applying inline Find match highlight spans when the Find bar is active.
+#[allow(clippy::too_many_arguments)]
 fn render_inline_rich_text(
     s: &State,
     cx: &Cx<State>,
@@ -741,12 +798,18 @@ fn render_inline_rich_text(
     raw: &str,
     style: TextStyle,
     fg: rune::Color,
+    text_align: Align,
 ) -> El {
     #[derive(Clone)]
     enum InlineToken {
         NoteLink(usize, usize, String),
         TaskKey(usize, usize, String),
     }
+
+    let t = tok(cx);
+    let find_active = s.viewers.editor.find.open
+        && s.viewers.editor.find.active_doc_id.as_deref() == Some(doc_id)
+        && !s.viewers.editor.find.matches.is_empty();
 
     let mut tokens: Vec<InlineToken> = Vec::new();
     for (a, b, target) in note_links::parse_note_links(raw) {
@@ -764,14 +827,50 @@ fn render_inline_rich_text(
     }
 
     if tokens.is_empty() {
-        return text(raw).font(style).color(fg).w_full().wrap();
+        if find_active {
+            let spans = find_plugin::highlight_spans_for_block(
+                &s.viewers.editor.find.matches,
+                s.viewers.editor.find.active_index,
+                block_id,
+                t,
+            );
+            if !spans.is_empty() {
+                return rune::rich(raw, spans)
+                    .font(style)
+                    .color(fg)
+                    .align(text_align)
+                    .w_full()
+                    .wrap();
+            }
+        }
+        return text(raw)
+            .font(style)
+            .color(fg)
+            .align(text_align)
+            .w_full()
+            .wrap();
     }
+
+    let match_ranges = if find_active {
+        find_plugin::match_spans_for_block(
+            &s.viewers.editor.find.matches,
+            s.viewers.editor.find.active_index,
+            block_id,
+        )
+    } else {
+        Vec::new()
+    };
 
     tokens.sort_by_key(|tok| match tok {
         InlineToken::NoteLink(a, _, _) | InlineToken::TaskKey(a, _, _) => *a,
     });
 
     let mut flow = row().w_full().min_w(0.0).flex_wrap().items_center().gap(4.0);
+    flow = match text_align {
+        Align::Center => flow.justify_center(),
+        Align::End => flow.justify_end(),
+        _ => flow,
+    };
     let mut cursor = 0usize;
     for (i, tok) in tokens.into_iter().enumerate() {
         match tok {
@@ -779,7 +878,14 @@ fn render_inline_rich_text(
                 if a > cursor {
                     let seg = raw[cursor..a].trim_end();
                     if !seg.is_empty() {
-                        flow = flow.child(text(seg).font(style).color(fg));
+                        flow = flow.child(render_segment_with_highlights(
+                            seg,
+                            cursor,
+                            &match_ranges,
+                            style,
+                            fg,
+                            t,
+                        ));
                     }
                 }
                 flow = flow.child(note_links::view_note_link_pill(
@@ -793,7 +899,14 @@ fn render_inline_rich_text(
                 if a > cursor {
                     let seg = raw[cursor..a].trim_end();
                     if !seg.is_empty() {
-                        flow = flow.child(text(seg).font(style).color(fg));
+                        flow = flow.child(render_segment_with_highlights(
+                            seg,
+                            cursor,
+                            &match_ranges,
+                            style,
+                            fg,
+                            t,
+                        ));
                     }
                 }
                 flow = flow.child(task_key_links::view_task_key_pill(
@@ -807,9 +920,18 @@ fn render_inline_rich_text(
         }
     }
     if cursor < raw.len() {
-        let tail = raw[cursor..].trim_start();
-        if !tail.is_empty() {
-            flow = flow.child(text(tail).font(style).color(fg));
+        let slice = &raw[cursor..];
+        let trimmed = slice.trim_start();
+        let lead = slice.len() - trimmed.len();
+        if !trimmed.is_empty() {
+            flow = flow.child(render_segment_with_highlights(
+                trimmed,
+                cursor + lead,
+                &match_ranges,
+                style,
+                fg,
+                t,
+            ));
         }
     }
     flow

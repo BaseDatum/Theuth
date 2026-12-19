@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rune::{el, row, text, Cursor, Cx, El, TextStyle};
+use rune::{el, row, text, Cursor, Cx, El, LoopSpec, TextStyle};
 
 use crate::app::State;
 use crate::icons;
@@ -400,6 +400,22 @@ pub fn view_live_pill(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El>
         )
     };
 
+    let mut dot = el()
+        .key(format!("board-live-dot-{doc_id}"))
+        .size(6.0, 6.0)
+        .radius(9999.0)
+        .fill(dot_color);
+    if verifying {
+        dot = dot.looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0));
+    }
+
+    let mut refresh_icon = icons::refresh_cw(11.0, fg);
+    if verifying {
+        refresh_icon = refresh_icon
+            .key(format!("board-live-spin-{doc_id}"))
+            .looping(LoopSpec::rotation(1.0).essential(true));
+    }
+
     let doc_id_owned = doc_id.to_owned();
     Some(
         row()
@@ -414,13 +430,13 @@ pub fn view_live_pill(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El>
             .cursor(Cursor::Pointer)
             .hover_fill(t.bg_layer_3)
             .help("Check anchors against the working tree")
-            .child(el().size(6.0, 6.0).radius(9999.0).fill(dot_color))
+            .child(dot)
             .child(
                 text(label)
                     .font(TextStyle::new(11.0, 500.0).lh(14.0).mono())
                     .color(fg),
             )
-            .child(icons::refresh_cw(11.0, fg))
+            .child(refresh_icon)
             .on_press(move |s: &mut State| {
                 if let Some(ch) = s.doc_sync.channels.get(&doc_id_owned) {
                     let blocks = memoized_blocks(&doc_id_owned, &ch.doc, ch.revision);

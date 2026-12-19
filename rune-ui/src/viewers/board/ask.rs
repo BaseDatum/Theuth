@@ -362,7 +362,7 @@ pub fn place_of_stale(stale: &[(&str, &Located)]) -> Place {
 }
 
 /// Compose a `[board …]` ask draft, seed the NoteChat composer, and open the chat panel (`askBoard`).
-pub fn ask_board(s: &mut State, doc_id: &str, place: Place, _tx: &mut Tx) {
+pub fn ask_board(s: &mut State, doc_id: &str, place: Place, tx: &mut Tx) {
     let r = BoardRef {
         doc: doc_id.to_owned(),
         block: place.block,
@@ -373,18 +373,55 @@ pub fn ask_board(s: &mut State, doc_id: &str, place: Place, _tx: &mut Tx) {
         let ui = s.viewers.board.ui_mut(doc_id);
         ui.ask_draft = composed.clone();
         ui.selection = None;
+        ui.selection_dragging = false;
     }
     // Prefill the note's bound composer draft and open the NoteChat panel.
+    let linked_sid = {
+        let note_ui = s.viewers.notes.by_id.entry(doc_id.to_owned()).or_default();
+        note_ui.chat_draft = rune::TextEdit::new(&composed);
+        note_ui.chat_open = true;
+        note_ui.linked_session_id.clone()
+    };
     s.composer
         .clear_editor_to(&format!("note:{doc_id}"), &composed);
-    let note_ui = s.viewers.notes.by_id.entry(doc_id.to_owned()).or_default();
-    note_ui.chat_draft = rune::TextEdit::new(&composed);
-    note_ui.chat_open = true;
+    if let Some(sid) = linked_sid {
+        s.composer.clear_editor_to(&sid, &composed);
+    }
+    tx.focus_when_shown(format!("notes/{doc_id}/chat/input"), false);
+}
+
+/// Compute the AskFloat `(left, top)` position relative to `host_key` from Rune's live
+/// text-selection bounding rects (`Cx::selection_rects` + `Cx::window_layout`), matching
+/// `Ask.tsx`'s placement at the bottom-right edge of the selection bounding box (`+8px` below).
+/// Returns `None` when no live selection rects are available (e.g. headless programmatic selection).
+pub fn selection_anchor_in_host(cx: &Cx<State>, host_key: &str) -> Option<(f32, f32)> {
+    let rects = cx.selection_rects();
+    if rects.is_empty() {
+        return None;
+    }
+    let host = cx.window_layout(host_key)?;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in rects {
+        if r[2] > 0.0 || r[3] > 0.0 {
+            max_x = max_x.max(r[0] + r[2]);
+            max_y = max_y.max(r[1] + r[3]);
+        }
+    }
+    if !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    let left = (max_x - host[0]).clamp(8.0, (host[2] - 88.0).max(8.0));
+    let top = (max_y - host[1] + 8.0).clamp(8.0, (host[3] - 36.0).max(8.0));
+    Some((left, top))
 }
 
 /// Render the floating `"Ask"` pill beside an active text selection inside the board reader.
 pub fn view_ask_float(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
     let ui = s.viewers.board.by_doc.get(doc_id)?;
+    if ui.selection_dragging {
+        return None;
+    }
     let place = ui.selection.as_ref()?.clone();
     let t = tok(cx);
     let doc_id_owned = doc_id.to_owned();

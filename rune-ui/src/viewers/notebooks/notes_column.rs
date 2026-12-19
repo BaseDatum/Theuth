@@ -15,21 +15,21 @@
 
 use std::collections::BTreeMap;
 
-use rune::{Align, Color, Cursor, Cx, El, PointerPress, ScrollSpec, Side, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, Cx, El, ScrollSpec, Side, Tx, col, el, row, text};
 
 use crate::app::State;
 use crate::icons;
 use crate::library::router::ViewHost;
 use crate::panes::lib_popout;
 use crate::sidebar::workspaces::active_lens;
-use crate::theme::{Tok, radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{Tok, radius, text_px, text_sm, text_xs, tok, weight};
 use crate::ui::button::{ButtonContent, ButtonProps, ButtonSize, ButtonVariant, button_with};
 use crate::ui::dropdown_menu::{
     DropdownEntry, DropdownItemVariant, DropdownMenuItemProps, DropdownMenuProps,
     dropdown_menu_item, dropdown_menu_with,
 };
-use crate::ui::tooltip::{TooltipOptions, tooltip_with};
 use crate::viewers::notebooks::{overviews_section, store};
+use crate::viewers::sources::source_card;
 use crate::wire::types::{ContextItem2, ContextLevel, ContextStatus, DocKind, ItemKind};
 
 /// Frozen contract signature: renders the Notes column for `notebook_id`.
@@ -56,7 +56,12 @@ pub fn view_with_host(
         .collect();
     let all_note_ids: Vec<String> = note_items.iter().map(|it| it.item.clone()).collect();
 
-    let estimate = nb.estimate_by_notebook.get(notebook_id);
+    let estimate = s
+        .viewers
+        .sources
+        .estimates
+        .get(notebook_id)
+        .or_else(|| nb.estimate_by_notebook.get(notebook_id));
     let est_map: BTreeMap<&str, &ContextItem2> = estimate
         .map(|e| {
             e.items
@@ -67,32 +72,11 @@ pub fn view_with_host(
         })
         .unwrap_or_default();
 
-    let total_note_tokens: u32 = est_map
-        .values()
-        .fold(0u32, |acc, ci| acc.saturating_add(ci.tokens));
-
-    // Determine whether all notes share the same effective context level for BulkRow highlight.
-    let mut uniform_level: Option<ContextLevel> = None;
-    let mut first = true;
-    for item in &note_items {
-        let lvl = est_map
-            .get(item.item.as_str())
-            .map(|e| e.level)
-            .or_else(|| {
-                nb.context_defaults
-                    .get(notebook_id)
-                    .and_then(|m| m.get(&item.item))
-                    .map(|r| r.level)
-            })
-            .unwrap_or(ContextLevel::Summary);
-        if first {
-            uniform_level = Some(lvl);
-            first = false;
-        } else if uniform_level != Some(lvl) {
-            uniform_level = None;
-            break;
-        }
-    }
+    let total_note_tokens: Option<u32> = estimate.map(|_| {
+        est_map
+            .values()
+            .fold(0u32, |acc, ci| acc.saturating_add(ci.tokens))
+    });
 
     // ---- Header (`Notes · N` + `+ New note`) ----
     let nb_id_new = nb_id.clone();
@@ -138,84 +122,14 @@ pub fn view_with_host(
 
     // ---- BulkRow (`all notes: [off|mention|summary|full] ~tokens`) ----
     if !note_items.is_empty() {
-        let mut segs = row()
-            .items_center()
-            .radius(radius::SM)
-            .border(1.0, t.border_subtle)
-            .fill(t.layer_1)
-            .padding(1.5)
-            .gap(1.0);
-
-        for level in store::CONTEXT_LEVELS {
-            let active = uniform_level == Some(level);
-            let nb_id_bulk = nb_id.clone();
-            let ids_bulk = all_note_ids.clone();
-            segs = segs.child(
-                row()
-                    .key(format!("notebooks/{notebook_id}/notes/bulk/{level:?}"))
-                    .px(5.0)
-                    .py(2.0)
-                    .radius(3.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if active { t.layer_3 } else { Color::TRANSPARENT })
-                    .hover_fill(if active { t.layer_3 } else { t.layer_2 })
-                    .child(
-                        text(store::context_level_label(level))
-                            .font(text_px(10.5, 14.7, if active {
-                                weight::MEDIUM
-                            } else {
-                                weight::NORMAL
-                            }))
-                            .color(if active {
-                                t.fg_primary
-                            } else {
-                                t.fg_tertiary
-                            }),
-                    )
-                    .on_press(move |st: &mut State, _tx: &mut Tx| {
-                        store::set_all_context_level(
-                            st,
-                            nb_id_bulk.clone(),
-                            ids_bulk.clone(),
-                            ItemKind::Note,
-                            level,
-                        );
-                    }),
-            );
-        }
-
-        let mut bulk_row = row()
-            .key(format!("notebooks/{notebook_id}/notes/bulk-row"))
-            .w_full()
-            .px(12.0)
-            .py(6.0)
-            .gap(6.0)
-            .items_center()
-            .justify_between()
-            .shrink_by(0.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-            .child(
-                row()
-                    .items_center()
-                    .gap(6.0)
-                    .child(
-                        text("all notes:")
-                            .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
-                            .color(t.fg_tertiary)
-                            .shrink_by(0.0),
-                    )
-                    .child(segs),
-            );
-        if total_note_tokens > 0 {
-            bulk_row = bulk_row.child(
-                text(format!("~{}", store::fmt_tokens(total_note_tokens)))
-                    .font(text_xs_mono(crate::theme::weight::NORMAL))
-                    .color(t.fg_tertiary)
-                    .shrink_by(0.0),
-            );
-        }
-
-        column = column.child(bulk_row);
+        column = column.child(source_card::bulk_row(
+            cx,
+            notebook_id,
+            "all notes:",
+            ItemKind::Note,
+            &all_note_ids,
+            total_note_tokens,
+        ));
     }
 
     // ---- Scrollable notes list + OverviewsSection ----
@@ -262,21 +176,26 @@ pub fn view_with_host(
             });
 
             let est = est_map.get(doc_id.as_str()).copied();
+            let remembered_src = s
+                .viewers
+                .sources
+                .context_defaults
+                .get(notebook_id)
+                .and_then(|m| m.get(&doc_id))
+                .map(|&(_, lvl)| lvl);
+            let remembered_nb = nb
+                .context_defaults
+                .get(notebook_id)
+                .and_then(|m| m.get(&doc_id))
+                .map(|r| r.level);
             let effective = est
                 .map(|e| e.level)
-                .or_else(|| {
-                    nb.context_defaults
-                        .get(notebook_id)
-                        .and_then(|m| m.get(&doc_id))
-                        .map(|r| r.level)
-                })
+                .or(remembered_src)
+                .or(remembered_nb)
                 .unwrap_or(ContextLevel::Summary);
-            let pinned = est.map(|e| e.pinned).unwrap_or_else(|| {
-                nb.context_defaults
-                    .get(notebook_id)
-                    .is_some_and(|m| m.contains_key(&doc_id))
-            });
-            let tokens = est.map(|e| e.tokens).unwrap_or(0);
+            let pinned = est
+                .map(|e| e.pinned)
+                .unwrap_or(remembered_src.is_some() || remembered_nb.is_some());
             let status = est.map(|e| e.status);
 
             // Subtitle / badges row
@@ -448,7 +367,7 @@ pub fn view_with_host(
                 .child(top_click)
                 .child(menu_el);
 
-            let dial = note_dial(t, &nb_id, &doc_id, effective, pinned, tokens);
+            let dial = source_card::dial(cx, &nb_id, &doc_id, ItemKind::Note, effective, pinned);
 
             let card = col()
                 .key(format!("notebooks/{notebook_id}/notes/card/{doc_id}"))
@@ -509,109 +428,4 @@ fn pill(label: &str, bg: Color, fg: Color, border: Color) -> El {
         .fill(bg)
         .border(1.0, border)
         .child(text(label.to_owned()).font(text_px(10.0, 14.0, crate::theme::weight::NORMAL)).color(fg))
-}
-
-/// 4-segment context dial (`off | mention | summary | full`) with pinned dot, reset button,
-/// right-click reset, and token estimate.
-fn note_dial(
-    t: &Tok,
-    notebook_id: &str,
-    doc_id: &str,
-    effective: ContextLevel,
-    pinned: bool,
-    tokens: u32,
-) -> El {
-    let mut segs = row()
-        .items_center()
-        .radius(radius::SM)
-        .border(1.0, t.border_subtle)
-        .fill(t.background)
-        .padding(1.5)
-        .gap(1.0);
-
-    for level in store::CONTEXT_LEVELS {
-        let active = effective == level;
-        let nb_set = notebook_id.to_owned();
-        let doc_set = doc_id.to_owned();
-        let nb_clear = notebook_id.to_owned();
-        let doc_clear = doc_id.to_owned();
-        segs = segs.child(
-            row()
-                .key(format!(
-                    "notebooks/{notebook_id}/notes/dial/{doc_id}/{level:?}"
-                ))
-                .px(5.0)
-                .py(1.5)
-                .radius(3.0)
-                .cursor(Cursor::Pointer)
-                .fill(if active { t.layer_3 } else { Color::TRANSPARENT })
-                .hover_fill(if active { t.layer_3 } else { t.layer_2 })
-                .child(
-                    text(store::context_level_label(level))
-                        .font(text_px(10.5, 14.7, if active {
-                            weight::MEDIUM
-                        } else {
-                            weight::NORMAL
-                        }))
-                        .color(if active {
-                            t.fg_primary
-                        } else {
-                            t.fg_tertiary
-                        }),
-                )
-                .on_press(move |st: &mut State, _tx: &mut Tx| {
-                    store::set_context_level(
-                        st,
-                        nb_set.clone(),
-                        doc_set.clone(),
-                        ItemKind::Note,
-                        level,
-                    );
-                })
-                .on_secondary_press(move |st: &mut State, _pt: PointerPress, _tx: &mut Tx| {
-                    store::clear_context_level(st, nb_clear.clone(), doc_clear.clone());
-                }),
-        );
-    }
-
-    let mut left = row().items_center().gap(5.0).child(segs);
-    if pinned {
-        let nb_rst = notebook_id.to_owned();
-        let doc_rst = doc_id.to_owned();
-        let reset_btn = tooltip_with(
-            row()
-                .key(format!("notebooks/{notebook_id}/notes/dial-reset/{doc_id}"))
-                .items_center()
-                .gap(2.0)
-                .px(4.0)
-                .py(1.5)
-                .radius(radius::SM)
-                .cursor(Cursor::Pointer)
-                .hover_fill(t.layer_3)
-                .child(el().w(5.0).h(5.0).radius(radius::FULL).fill(t.fg_accent))
-                .child(icons::x(10.0, t.fg_tertiary))
-                .on_press(move |st: &mut State, _tx: &mut Tx| {
-                    store::clear_context_level(st, nb_rst.clone(), doc_rst.clone());
-                }),
-            "Pinned — click to reset to automatic default",
-            TooltipOptions::default().side(Side::Top),
-        );
-        left = left.child(reset_btn);
-    }
-
-    let mut dial_row = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(6.0)
-        .child(left);
-    if tokens > 0 {
-        dial_row = dial_row.child(
-            text(format!("~{}", store::fmt_tokens(tokens)))
-                .font(text_xs_mono(crate::theme::weight::NORMAL))
-                .color(t.fg_tertiary)
-                .shrink_by(0.0),
-        );
-    }
-    dial_row
 }

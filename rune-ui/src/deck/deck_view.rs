@@ -35,7 +35,7 @@ use crate::ui::{
 };
 use crate::wire::methods;
 use crate::wire::types::{
-    ArticleStatus, ArticleStatusBadge, DeckDetail, DeckMeshStatus, DeckSection, DeckSnapshot,
+    ArticleStatus, ArticleStatusBadge, DeckDetail, DeckMeshStatus, DeckSection,
     DeckSourceStatus, DecksRuntimeState, FrontpageGetResult, FrontpageSearchResult,
     RecordStoryInput, RuntimeControlOp, RuntimeSummaryState, ScriptCheckResult, ScriptMode,
     ScriptStatus, SectionBindReport, SectionKind, SectionRevision, SourceHealthState,
@@ -245,9 +245,6 @@ pub struct DeckPageUiState {
 
     // Deep-link aged-out banner dismissal
     pub aged_out_dismissed: Option<String>,
-
-    // Optional snapshot pin cache
-    pub pinned_snapshot: Option<DeckSnapshot>,
 }
 
 /// Complete view-layer state for all `deck-view` surfaces, stored on `DeckState::view`.
@@ -377,26 +374,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn reload_deck_detail(s: &mut State, deck_id: String) {
-    let did_cb = deck_id.clone();
-    s.rpc
-        .call::<methods::DeckGet>((deck_id,), move |st, res, _tx| match res {
-            Ok(detail) => {
-                let entry = st.deck.open.entry(did_cb.clone()).or_default();
-                entry.deck_id = did_cb.clone();
-                entry.loading = false;
-                entry.error = None;
-                if let Some(ref frame) = detail.live_frame {
-                    entry.live_data = Some(frame.data.clone());
-                }
-                entry.detail = Some(detail);
-            }
-            Err(err) => {
-                if let Some(entry) = st.deck.open.get_mut(&did_cb) {
-                    entry.loading = false;
-                    entry.error = Some(err.to_string());
-                }
-            }
-        });
+    store::refresh_detail(s, &deck_id);
 }
 
 fn runtime_summary_badge(t: &Tok, state: RuntimeSummaryState) -> (&'static str, Color, Color) {
@@ -962,7 +940,11 @@ fn view_pending_approval_banner(
     page: &DeckPageUiState,
     is_viewer: bool,
 ) -> Option<El> {
-    let ap = detail.runtime.pending_approval.as_ref()?;
+    let live_snap = store::live_snapshot(deck_id);
+    let ap = live_snap
+        .pending_approval
+        .as_ref()
+        .or(detail.runtime.pending_approval.as_ref())?;
     let t = tok(cx);
     let busy = page.approval_busy.is_some();
     let args_pretty = serde_json::to_string_pretty(&ap.args).unwrap_or_else(|_| "{}".to_string());
@@ -1128,19 +1110,21 @@ fn view_script_drawer(
                     .font(text_sm(weight::SEMIBOLD))
                     .color(t.fg_primary),
             )
-            .child(
+            .child({
+                let live_snap = store::live_snapshot(deck_id);
+                let live_rt = live_snap.runtime.as_ref().unwrap_or(&detail.runtime);
                 text(format!(
                     "rev {} · {} · epoch {} · failures {}",
                     active_rev
                         .map(|r| r.to_string())
                         .unwrap_or_else(|| "—".to_string()),
                     mode_label,
-                    detail.runtime.run_epoch,
-                    detail.runtime.consecutive_failures,
+                    live_rt.run_epoch,
+                    live_rt.consecutive_failures,
                 ))
                 .font(text_xs_mono(weight::NORMAL))
-                .color(t.fg_tertiary),
-            )
+                .color(t.fg_tertiary)
+            })
             .child(spacer())
             .child(
                 button_with(
@@ -1248,8 +1232,9 @@ fn view_script_drawer(
             .or(detail.pending_script.as_ref())
             .map(|sc| sc.mode)
             .unwrap_or(ScriptMode::Oneshot);
-        let cur_interval = detail.runtime_summary.interval_secs;
-        let cur_cron = detail.runtime_summary.cron.clone();
+        let rt_summary = store::runtime_summary_for_deck(s, deck_id);
+        let cur_interval = rt_summary.interval_secs;
+        let cur_cron = rt_summary.cron.clone();
 
         let propose_btn = button_with(
             cx,
@@ -2809,14 +2794,13 @@ pub fn view(
         detail.doc.title.clone()
     };
 
-    // Detect FrontPage config in live_data or last_snapshot
-    let live_payload = entry
-        .live_data
-        .as_ref()
-        .or_else(|| detail.live_frame.as_ref().map(|f| &f.data))
-        .or_else(|| detail.last_snapshot.as_ref().map(|sn| &sn.data));
+    // Live runtime state from deck::store (single source of truth)
+    let live_snap = store::live_snapshot(deck_id);
+    let rt_summary = store::runtime_summary_for_deck(s, deck_id);
+    let bind_reports = store::bind_reports_for_deck(s, deck_id);
+    let live_payload_val = store::effective_live_data(s, deck_id, None);
     let frontpage_cfg: Option<FrontPageConfig> =
-        frontpage_settings::extract_frontpage_config(live_payload);
+        frontpage_settings::extract_frontpage_config(live_payload_val.as_ref());
 
     // Sticky Header
     let title_el = if page.editing_title && !is_viewer {
@@ -2907,7 +2891,7 @@ pub fn view(
     };
 
     // Status cluster
-    let (rs_label, rs_fg, rs_bg) = runtime_summary_badge(t, detail.runtime_summary.state);
+    let (rs_label, rs_fg, rs_bg) = runtime_summary_badge(t, rt_summary.state);
     let mut status_cluster = row()
         .items_center()
         .gap(6.0)
@@ -2927,14 +2911,14 @@ pub fn view(
                 ),
         );
 
-    if let Some(ref last_at) = detail.runtime_summary.last_frame_at {
+    if let Some(ref last_at) = rt_summary.last_frame_at {
         status_cluster = status_cluster.child(
             text(format!("updated {}", format_relative_iso(last_at)))
                 .font(text_px(11.0, 14.0, weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     }
-    if let Some(ref next_at) = detail.runtime_summary.next_run_at {
+    if let Some(ref next_at) = rt_summary.next_run_at {
         if let Some(cd) = format_countdown_iso(next_at) {
             status_cluster = status_cluster.child(
                 text(format!("next {cd}"))
@@ -2992,15 +2976,7 @@ pub fn view(
                     ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs),
                 )
                 .on_press(move |st: &mut State, _tx: &mut Tx| {
-                    if let Some(e) = st.deck.open.get_mut(&did_live) {
-                        e.selected_snapshot_id = None;
-                    }
-                    st.deck
-                        .view
-                        .per_deck
-                        .entry(did_live.clone())
-                        .or_default()
-                        .pinned_snapshot = None;
+                    store::set_pinned_snapshot(st, &did_live, None);
                 }),
             );
     }
@@ -3010,7 +2986,11 @@ pub fn view(
     let has_active_script = detail.active_script.is_some();
 
     if !is_viewer && has_active_script {
-        let rt_state = detail.runtime.state;
+        let rt_state = live_snap
+            .runtime
+            .as_ref()
+            .map(|r| r.state)
+            .unwrap_or(detail.runtime.state);
         let run_op_btn = |id_sfx: &str,
                           label: &str,
                           icon: El,
@@ -3555,7 +3535,11 @@ pub fn view(
     root = root.child(sticky_header);
 
     // Optional Mesh bar
-    if let Some(ref mesh) = detail.runtime.mesh {
+    if let Some(mesh) = live_snap
+        .mesh_status
+        .as_ref()
+        .or(detail.runtime.mesh.as_ref())
+    {
         root = root.child(view_mesh_bar(s, cx, deck_id, mesh));
     }
 
@@ -3819,7 +3803,7 @@ pub fn view(
     }
 
     // Readable script error banner
-    if let Some(ref last_err) = detail.runtime_summary.last_error {
+    if let Some(ref last_err) = rt_summary.last_error {
         let did_retry = deck_id.to_string();
         let mut err_row = row()
             .key(format!("deck/runtime-err/{deck_id}"))
@@ -3975,8 +3959,7 @@ pub fn view(
 
         if let Some((fidx, fsec)) = focused_pair {
             let did_unfocus = deck_id.to_string();
-            let rep = detail
-                .bind_report
+            let rep = bind_reports
                 .iter()
                 .find(|r| r.section_id == fsec.id);
 
@@ -4063,8 +4046,7 @@ pub fn view(
                         cur_col = 0;
                         cur_row += 1;
                     }
-                    let rep = detail
-                        .bind_report
+                    let rep = bind_reports
                         .iter()
                         .find(|r| r.section_id == sec.id);
                     let card = view_section_card(
@@ -4095,8 +4077,7 @@ pub fn view(
                     .w_full()
                     .gap(14.0);
                 for (i, sec) in sections.iter().enumerate() {
-                    let rep = detail
-                        .bind_report
+                    let rep = bind_reports
                         .iter()
                         .find(|r| r.section_id == sec.id);
                     stack = stack.child(view_section_card(

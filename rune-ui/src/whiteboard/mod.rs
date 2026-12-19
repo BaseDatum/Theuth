@@ -76,6 +76,7 @@ pub enum WhiteboardTool {
     Hand,
     Lasso,
     Pen,
+    FineLiner,
     Marker,
     Eraser,
     Frame,

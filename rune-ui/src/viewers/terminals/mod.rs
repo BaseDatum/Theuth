@@ -142,11 +142,9 @@ pub struct TerminalsState {
     pub terminal_prefs: BTreeMap<String, store::TerminalSessionPrefs>,
     pub live_nodes: BTreeMap<String, node_terminal::LiveTerminalEntry>,
     pub composer_editors: BTreeMap<String, TextEdit>,
-    pub composer_histories: BTreeMap<String, composer_model::ComposerHistory>,
     pub composer_busy: BTreeSet<String>,
     pub composer_reply: BTreeMap<String, terminal_composer::ComposerReply>,
     pub composer_session_menu: Option<String>,
-    pub list_filter: terminals_list::ListFilterTab,
 }
 
 /// Lifecycle startup hook (`crate::viewers::start`).

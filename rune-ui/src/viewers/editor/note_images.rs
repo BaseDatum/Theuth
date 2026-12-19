@@ -207,16 +207,46 @@ pub fn ensure_image(s: &mut State, doc_id: &str, attachment_id: &str) {
         return;
     }
 
-    // External http(s) URLs: fetch bytes on background thread if not an attachment path.
+    // External http(s) URLs: fetch bytes and rasterize off the UI thread (`noteImages.ts`).
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        // Remote URLs cannot be fetched synchronously without an HTTP client here; mark clearly
-        // or allow opening externally.
-        IMAGE_CACHE.with(|c| {
-            c.borrow_mut().insert(
-                key,
-                ImageLoadState::Error("External image preview unavailable — click to open".to_owned()),
+        if rune::is_headless() {
+            IMAGE_CACHE.with(|c| {
+                c.borrow_mut().insert(
+                    key,
+                    ImageLoadState::Error("External image fetch disabled in headless mode".to_owned()),
+                );
+            });
+            return;
+        }
+        let url_bg = trimmed.to_owned();
+        let is_svg = url_bg
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(&url_bg)
+            .to_ascii_lowercase()
+            .ends_with(".svg");
+        let key_apply = key.clone();
+        if crate::bg::handle().is_some() {
+            crate::bg::spawn_then(
+                "theuth-editor-http-image",
+                move || fetch_remote_image_and_rasterize(&url_bg, is_svg),
+                move |s2, result, tx2| {
+                    match result {
+                        Ok((byte_len, raster)) => apply_raster_result(&key_apply, byte_len, Ok(raster)),
+                        Err(msg) => apply_raster_result(&key_apply, 0, Err(msg)),
+                    }
+                    bump_image_rev(s2, tx2);
+                },
             );
-        });
+        } else {
+            let result = fetch_remote_image_and_rasterize(&url_bg, is_svg);
+            match result {
+                Ok((byte_len, raster)) => apply_raster_result(&key, byte_len, Ok(raster)),
+                Err(msg) => apply_raster_result(&key, 0, Err(msg)),
+            }
+            let rev = s.ui.highlighted_index("editor-image-rev");
+            s.ui.set_highlighted_index("editor-image-rev", rev.wrapping_add(1));
+        }
         return;
     }
 
@@ -293,6 +323,46 @@ fn dispatch_rasterize(s: &mut State, key: String, bytes: Vec<u8>, is_svg: bool) 
     }
 }
 
+fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "--max-filesize",
+            "20971520",
+            "--proto",
+            "=http,https",
+            "--",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to fetch remote image: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr.trim();
+        return Err(if msg.is_empty() {
+            format!("HTTP image fetch failed (exit {})", output.status)
+        } else {
+            msg.to_owned()
+        });
+    }
+    if output.stdout.is_empty() {
+        return Err("Remote image returned empty body".to_owned());
+    }
+    Ok(output.stdout)
+}
+
+fn fetch_remote_image_and_rasterize(
+    url: &str,
+    is_svg: bool,
+) -> Result<(usize, (u32, u32, Vec<u8>)), String> {
+    let bytes = fetch_remote_bytes(url)?;
+    let len = bytes.len();
+    let raster = rasterize_image_bytes(&bytes, is_svg)?;
+    Ok((len, raster))
+}
+
 fn rasterize_image_bytes(bytes: &[u8], is_svg: bool) -> Result<(u32, u32, Vec<u8>), String> {
     let looks_svg = is_svg
         || bytes
@@ -350,16 +420,17 @@ pub fn upload_attachment_bytes(
         });
 }
 
-/// Download a file attachment's raw bytes via `DocGetAttachment` / `GetAttachment` and invoke `on_done`.
+/// Download a file attachment's raw bytes via `DocGetAttachment` / `GetAttachment` (or off-thread
+/// HTTP(S) fetch for remote URLs) and invoke `on_done`.
 pub fn fetch_file_bytes(
     s: &mut State,
     doc_id: &str,
     url: &str,
     on_done: impl FnOnce(&mut State, Result<Vec<u8>, String>, &mut Tx) + Send + 'static,
 ) {
-    let key = cache_key(doc_id, url);
+    let trimmed = url.trim();
+    let key = cache_key(doc_id, trimmed);
     if let Some(cached) = FILE_BYTES_CACHE.with(|c| c.borrow().get(&key).cloned()) {
-        // Defer via bg if needed, or return directly through an immediate callback path.
         let mut dummy_done = Some(on_done);
         if let Some(cb) = dummy_done.take() {
             if crate::bg::handle().is_some() {
@@ -373,7 +444,27 @@ pub fn fetch_file_bytes(
         return;
     }
 
-    let rel_path = url.trim().trim_start_matches("./").to_owned();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let url_bg = trimmed.to_owned();
+        let key_store = key.clone();
+        if crate::bg::handle().is_some() {
+            crate::bg::spawn_then(
+                "theuth-editor-http-file",
+                move || fetch_remote_bytes(&url_bg),
+                move |s2, res, tx2| {
+                    if let Ok(ref bytes) = res {
+                        FILE_BYTES_CACHE.with(|c| {
+                            c.borrow_mut().insert(key_store, bytes.clone());
+                        });
+                    }
+                    on_done(s2, res, tx2);
+                },
+            );
+        }
+        return;
+    }
+
+    let rel_path = trimmed.trim_start_matches("./").to_owned();
     let key_store = key.clone();
     s.rpc.call::<methods::DocGetAttachment>(
         (doc_id.to_owned(), rel_path),

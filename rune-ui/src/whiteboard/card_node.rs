@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, LoopSpec, Phase, PointerButton, Tx, col, el, row, text,
+    Color, Cursor, Cx, Drag, El, Phase, PointerButton, Tx, WheelEvent, col, el, row, text,
 };
 
 use crate::app::State;
@@ -18,9 +18,9 @@ use crate::theme::{tok, weight};
 use super::cards;
 use super::geom::screen_to_world;
 use super::input::{
-    ActiveGesture, CARD_MIN_H, CARD_MIN_W, InlineEditTarget, MIN_ZOOM, QuickConnectMenu,
-    ResizeHandle, build_overlay_shape, commit_card_resize, compute_snap_guides,
-    create_link_if_valid, find_nearest_port, frame_colour_token, start_inline_edit,
+    ActiveGesture, CARD_MIN_H, CARD_MIN_W, DragFrom, DragIntent, InlineEditTarget, MIN_ZOOM,
+    QuickConnectMenu, ResizeHandle, build_overlay_shape, commit_card_resize, compute_snap_guides,
+    create_link_if_valid, drag_intent, find_nearest_port, frame_colour_token, start_inline_edit,
     view_inline_editor, with_runtime,
 };
 use super::link_edge::port_world_pos;
@@ -45,6 +45,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         && ob.selected_cards.len() == 1
         && ob.selected_frames.is_empty()
         && ob.selected_links.is_empty();
+    let suppress_chrome = super::whiteboard_view::board_chrome(doc_id).present_mode
+        || ob.tool == WhiteboardTool::Hand;
 
     let (
         is_dragging_this,
@@ -167,7 +169,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         surface = surface.border(1.5, t.destructive);
     } else if is_agent_updating {
         surface = surface
-            .border(1.5, t.fg_accent.alpha(0.75))
+            .border(1.5, t.fg_accent.alpha(0.6))
             .border_dash(5.0, 4.0);
     } else {
         surface = surface
@@ -189,52 +191,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         surface = surface.opacity(0.42);
     }
 
-    // Cursor & drag/double-click on card surface (disabled during inline body editing)
-    if !is_editing {
-        let doc_drag = doc_id.to_string();
-        let cid_drag = card.id.clone();
-        let doc_dbl = doc_id.to_string();
-        let cid_dbl = card.id.clone();
-        let card_body_init = card.body.clone();
-        let card_title_init = card.title.clone();
-        let editable_body = matches!(card.kind, CardKind::Sticky | CardKind::Text);
-
-        let card_cursor = match ob.tool {
-            WhiteboardTool::Hand => Cursor::Grab,
-            WhiteboardTool::Link => Cursor::Crosshair,
-            _ => Cursor::Move,
-        };
-        surface = surface
-            .cursor(card_cursor)
-            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-                handle_card_drag(s, &doc_drag, &cid_drag, d, tx);
-            })
-            .on_double_press(move |s: &mut State, tx: &mut Tx| {
-                if editable_body {
-                    start_inline_edit(
-                        s,
-                        &doc_dbl,
-                        InlineEditTarget::CardBody {
-                            card_id: cid_dbl.clone(),
-                        },
-                        card_body_init.clone(),
-                        true,
-                        tx,
-                    );
-                } else {
-                    start_inline_edit(
-                        s,
-                        &doc_dbl,
-                        InlineEditTarget::CardTitle {
-                            card_id: cid_dbl.clone(),
-                        },
-                        card_title_init.clone(),
-                        false,
-                        tx,
-                    );
-                }
-            });
-    }
+    let editable_body = matches!(card.kind, CardKind::Sticky);
+    let body_cursor = match ob.tool {
+        WhiteboardTool::Hand => Cursor::Grab,
+        WhiteboardTool::Link => Cursor::Crosshair,
+        _ if is_selected => Cursor::Move,
+        _ => Cursor::Grab,
+    };
+    let header_cursor = match ob.tool {
+        WhiteboardTool::Hand => Cursor::Grab,
+        WhiteboardTool::Link => Cursor::Crosshair,
+        _ => Cursor::Move,
+    };
 
     // Build interior content by LOD level
     match lod {
@@ -246,40 +214,104 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
             } else {
                 kind_label(&card.kind)
             };
+            if !is_editing {
+                let doc_drag = doc_id.to_string();
+                let cid_drag = card.id.clone();
+                surface = surface
+                    .cursor(body_cursor)
+                    .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
+                    .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                        handle_card_drag(s, &doc_drag, &cid_drag, DragFrom::Body, d, tx);
+                    });
+            }
             surface = surface.center().padding(10.0).child(
-                text(label).font(crate::theme::text_px(13.0, 17.0, weight::SEMIBOLD))
+                text(label)
+                    .font(crate::theme::text_px(13.0, 17.0, weight::SEMIBOLD))
                     .color(fg_color)
                     .max_lines(2)
                     .truncate(),
             );
         }
         LodLevel::Compact | LodLevel::Full => {
-            // Header bar (30px) — always rendered for non-sticky, or for sticky with title / editing title / updating
-            let show_header = !is_sticky
-                || !card.title.is_empty()
-                || editing_title.is_some()
-                || is_agent_updating
-                || is_error;
+            // Header bar (30px) — always rendered for non-sticky, or for sticky with title / editing title
+            let show_header = !is_sticky || !card.title.is_empty() || editing_title.is_some();
             if show_header {
-                surface = surface.child(build_card_header(
+                let mut hdr = build_card_header(
                     doc_id,
                     card,
                     is_sticky,
-                    is_agent_updating,
                     is_error,
                     fg_color,
                     editing_title,
                     &t,
-                ));
+                );
+                if !is_editing {
+                    let doc_drag = doc_id.to_string();
+                    let cid_drag = card.id.clone();
+                    hdr = hdr
+                        .cursor(header_cursor)
+                        .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
+                        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                            handle_card_drag(s, &doc_drag, &cid_drag, DragFrom::Header, d, tx);
+                        });
+                }
+                surface = surface.child(hdr);
             }
 
-            // Body area
+            // Body area — one wheel layer at a time: only entered cards consume wheel events;
+            // un-entered card bodies pan when unselected and move when selected (`input.ts`).
             let mut body_wrap = col()
                 .key(format!("wb:{doc_id}:card:{}:body", card.id))
                 .grow(1.0)
                 .min_h(0.0)
                 .w_full()
                 .clip_soft(0.0);
+
+            if is_editing {
+                body_wrap = body_wrap.on_wheel(|_s: &mut State, _ev: WheelEvent, _tx: &mut Tx| true);
+            } else {
+                let doc_drag = doc_id.to_string();
+                let cid_drag = card.id.clone();
+                let doc_dbl = doc_id.to_string();
+                let cid_dbl = card.id.clone();
+                let card_body_init = card.body.clone();
+                let card_title_init = card.title.clone();
+                body_wrap = body_wrap
+                    .cursor(body_cursor)
+                    .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
+                    .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                        handle_card_drag(s, &doc_drag, &cid_drag, DragFrom::Body, d, tx);
+                    })
+                    .on_double_press(move |s: &mut State, tx: &mut Tx| {
+                        if editable_body {
+                            start_inline_edit(
+                                s,
+                                &doc_dbl,
+                                InlineEditTarget::CardBody {
+                                    card_id: cid_dbl.clone(),
+                                },
+                                card_body_init.clone(),
+                                true,
+                                tx,
+                            );
+                        } else if let Some(ob) = s.whiteboard.open.get_mut(&doc_dbl)
+                            && let Some(c) = ob.board.cards.get_mut(&cid_dbl)
+                        {
+                            c.state = CardState::Editing;
+                        } else {
+                            start_inline_edit(
+                                s,
+                                &doc_dbl,
+                                InlineEditTarget::CardTitle {
+                                    card_id: cid_dbl.clone(),
+                                },
+                                card_title_init.clone(),
+                                false,
+                                tx,
+                            );
+                        }
+                    });
+            }
 
             if let Some(session) = editing_body {
                 body_wrap = body_wrap.padding(10.0).child(view_inline_editor(
@@ -299,24 +331,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         }
     }
 
-    // AgentUpdating shimmer pulse overlay strip along the top edge
-    if is_agent_updating {
-        surface = surface.child(
-            el()
-                .key(format!("wb:{doc_id}:card:{}:shimmer", card.id))
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h(3.0)
-                .fill(t.fg_accent)
-                .looping(LoopSpec::opacity(1.6, 0.0, 0.25, 0.90)),
-        );
-    }
-
     wrapper = wrapper.child(surface);
 
-    // 4 Port Dots (North / East / South / West) — visible on hover, selection, or Link mode
-    if !is_editing && lod != LodLevel::Schematic {
-        let always_show_ports = is_selected || link_active;
+    // 4 Port Dots (North / East / South / West) — ONLY in Link mode (always visible)
+    // or on a hovered selected card edge (never on unselected hover, never in Hand/Present).
+    if !is_editing && !suppress_chrome && lod != LodLevel::Schematic && (link_active || is_selected)
+    {
+        let always_show_ports = link_active;
         for port in PORTS {
             wrapper = wrapper.child(build_port_dot(
                 doc_id,
@@ -329,15 +350,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         }
     }
 
-    // 8 Resize Handles when selected (and not inline-editing)
-    if is_selected && !is_editing && !is_any_drag {
+    // 8 Resize Handles when selected (and not inline-editing / Hand / Present)
+    if is_selected && !is_editing && !is_any_drag && !suppress_chrome {
         for handle in ResizeHandle::ALL {
             wrapper = wrapper.child(build_resize_handle(doc_id, card, handle, &t));
         }
     }
 
-    // Floating CardToolbar when sole selected card (and not dragging / editing body)
-    if single_card_selected && !is_any_drag && editing_body.is_none() {
+    // Floating CardToolbar when sole selected card (selection-driven only; never in Hand/Present)
+    if single_card_selected && !is_any_drag && editing_body.is_none() && !suppress_chrome {
         wrapper = wrapper.child(build_card_toolbar(
             doc_id,
             card,
@@ -385,7 +406,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
                 })
                 .child(icons::eye_off(11.0, t.fg_tertiary))
                 .child(
-                    text(label).font(crate::theme::text_px(10.5, 14.0, weight::MEDIUM))
+                    text(label)
+                        .font(crate::theme::text_px(10.5, 14.0, weight::MEDIUM))
                         .color(t.fg_secondary)
                         .nowrap(),
                 ),
@@ -396,15 +418,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
 }
 
 fn kind_label(kind: &CardKind) -> &'static str {
-    match kind {
-        CardKind::Sticky => "Sticky",
-        CardKind::Text => "Note",
-        CardKind::Image { .. } => "Image",
-        CardKind::Page { .. } => "Page",
-        CardKind::Task { .. } => "Task",
-        CardKind::View { .. } => "View",
-        CardKind::Web { .. } => "Web",
-    }
+    cards::bodies::kind_name(kind)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -412,7 +426,6 @@ fn build_card_header(
     doc_id: &str,
     card: &Card,
     is_sticky: bool,
-    is_agent_updating: bool,
     is_error: bool,
     fg_color: Color,
     editing_title: Option<&super::input::InlineEditSession>,
@@ -471,7 +484,8 @@ fn build_card_header(
                 );
             })
             .child(
-                text(display).font(crate::theme::text_px(12.0, 16.0, weight::SEMIBOLD))
+                text(display)
+                    .font(crate::theme::text_px(12.0, 16.0, weight::SEMIBOLD))
                     .color(if card.title.is_empty() {
                         fg_color.alpha(0.55)
                     } else {
@@ -484,29 +498,7 @@ fn build_card_header(
 
     header = header.child(title_area);
 
-    if is_agent_updating {
-        header = header.child(
-            row()
-                .items_center()
-                .gap(4.0)
-                .px(6.0)
-                .py(1.5)
-                .radius(999.0)
-                .fill(t.fg_accent.alpha(0.14))
-                .child(
-                    el()
-                        .size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(t.fg_accent)
-                        .looping(LoopSpec::opacity(1.2, 0.0, 0.25, 1.0)),
-                )
-                .child(
-                    text("Updating").font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
-                        .color(t.fg_accent)
-                        .nowrap(),
-                ),
-        );
-    } else if is_error {
+    if is_error {
         header = header.child(
             el()
                 .px(6.0)
@@ -514,14 +506,16 @@ fn build_card_header(
                 .radius(999.0)
                 .fill(t.destructive.alpha(0.14))
                 .child(
-                    text("Error").font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
+                    text("Error")
+                        .font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                         .color(t.destructive)
                         .nowrap(),
                 ),
         );
     } else if !is_sticky {
         header = header.child(
-            text(kind_label(&card.kind)).font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
+            text(kind_label(&card.kind))
+                .font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                 .color(t.fg_tertiary)
                 .nowrap(),
         );
@@ -530,32 +524,48 @@ fn build_card_header(
     header
 }
 
-fn handle_card_drag(s: &mut State, doc_id: &str, card_id: &str, d: &mut Drag, tx: &mut Tx) {
-    if tx.button() == PointerButton::Middle {
-        return;
-    }
-    let tool = s
+fn handle_card_drag(
+    s: &mut State,
+    doc_id: &str,
+    card_id: &str,
+    from: DragFrom,
+    d: &mut Drag,
+    tx: &mut Tx,
+) {
+    let (tool, selected) = s
         .whiteboard
         .open
         .get(doc_id)
-        .map(|ob| ob.tool)
-        .unwrap_or(WhiteboardTool::Select);
+        .map(|ob| (ob.tool, ob.selected_cards.contains(card_id)))
+        .unwrap_or((WhiteboardTool::Select, false));
     let space_held = with_runtime(doc_id, Default::default(), |rt| rt.space_held);
+    let btn: u8 = if tx.button() == PointerButton::Middle { 1 } else { 0 };
 
-    // If Hand tool or Space held, let pan happen from card body as well!
-    if space_held || tool == WhiteboardTool::Hand {
-        handle_pan_from_card(s, doc_id, d, tx);
-        return;
-    }
-
-    // If Link tool is active, dragging from a card connects to another card
-    if tool == WhiteboardTool::Link {
+    // If Link tool is active (and not panning via Space/Middle), dragging connects cards
+    if tool == WhiteboardTool::Link && !space_held && btn != 1 {
         handle_link_drag_from_port(s, doc_id, card_id, Port::East, d, tx);
         return;
     }
 
+    // For Move/Up, continue whichever gesture Phase::Down initiated (Pan vs CardDrag)
+    if d.phase != Phase::Down {
+        let is_pan = with_runtime(doc_id, Default::default(), |rt| {
+            matches!(rt.active_gesture, ActiveGesture::Pan { .. })
+        });
+        if is_pan {
+            handle_pan_from_card(s, doc_id, Some(card_id), tool, space_held, btn, d, tx);
+            return;
+        }
+    }
+
     match d.phase {
         Phase::Down => {
+            let intent = drag_intent(from, tool, space_held, btn, tx.mods().shift, selected);
+            if intent == DragIntent::Pan {
+                handle_pan_from_card(s, doc_id, Some(card_id), tool, space_held, btn, d, tx);
+                return;
+            }
+
             let Some((vp, card_ids, frame_ids, orig_bounds)) =
                 s.whiteboard.open.get_mut(doc_id).map(|ob| {
                     let shift = tx.mods().shift;
@@ -690,7 +700,17 @@ fn handle_card_drag(s: &mut State, doc_id: &str, card_id: &str, d: &mut Drag, tx
     }
 }
 
-fn handle_pan_from_card(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
+#[allow(clippy::too_many_arguments)]
+fn handle_pan_from_card(
+    s: &mut State,
+    doc_id: &str,
+    clicked_card_id: Option<&str>,
+    tool: WhiteboardTool,
+    space_held: bool,
+    btn: u8,
+    d: &mut Drag,
+    tx: &mut Tx,
+) {
     let vp = s
         .whiteboard
         .open
@@ -726,8 +746,30 @@ fn handle_pan_from_card(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) 
                 rt.committed_vp = rt.live_vp;
                 rt.live_vp
             });
+            let moved = d.dx.hypot(d.dy) > 3.0;
             if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
                 ob.viewport = final_vp;
+                // A tap/click below drag threshold on an unselected card's body selects the card
+                if !moved
+                    && !d.cancelled()
+                    && btn == 0
+                    && !space_held
+                    && tool != WhiteboardTool::Hand
+                    && let Some(cid) = clicked_card_id
+                {
+                    if tx.mods().shift {
+                        if ob.selected_cards.contains(cid) {
+                            ob.selected_cards.remove(cid);
+                        } else {
+                            ob.selected_cards.insert(cid.to_string());
+                        }
+                    } else {
+                        ob.selected_cards.clear();
+                        ob.selected_frames.clear();
+                        ob.selected_links.clear();
+                        ob.selected_cards.insert(cid.to_string());
+                    }
+                }
             }
         }
     }
@@ -1077,7 +1119,7 @@ fn build_card_toolbar(
     let cid_edit = card.id.clone();
     let body_init = card.body.clone();
     let title_init = card.title.clone();
-    let editable_body = matches!(card.kind, CardKind::Sticky | CardKind::Text);
+    let editable_body = matches!(card.kind, CardKind::Sticky);
 
     let doc_dim = doc_id.to_string();
     let cid_dim = card.id.clone();
@@ -1144,9 +1186,9 @@ fn build_card_toolbar(
         .child(open_btn)
         .child(edit_btn);
 
-    // "Open in pane" button for View / Page cards
+    // "Open in pane" button for navigable card kinds
     match &card.kind {
-        CardKind::View { path, .. } => {
+        CardKind::View { path, .. } if !path.is_empty() => {
             let nav_path = path.clone();
             bar = bar.child(
                 toolbar_btn(
@@ -1160,13 +1202,57 @@ fn build_card_toolbar(
                 }),
             );
         }
-        CardKind::Page { doc_id: page_doc } => {
+        CardKind::Page { doc_id: page_doc } | CardKind::Note { doc_id: page_doc }
+            if !page_doc.is_empty() =>
+        {
             let nav_path = format!("/notes/{page_doc}");
             bar = bar.child(
                 toolbar_btn(
                     format!("wb:{doc_id}:card:{}:tb:page", card.id),
                     icons::external_link(12.0, t.fg_secondary),
                     "Open page",
+                    t,
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::app::navigate_view(s, nav_path.clone(), tx);
+                }),
+            );
+        }
+        CardKind::Task { task_id } if !task_id.is_empty() => {
+            let nav_path = format!("/tasks/{task_id}");
+            bar = bar.child(
+                toolbar_btn(
+                    format!("wb:{doc_id}:card:{}:tb:task", card.id),
+                    icons::external_link(12.0, t.fg_secondary),
+                    "Open task",
+                    t,
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::app::navigate_view(s, nav_path.clone(), tx);
+                }),
+            );
+        }
+        CardKind::Session { session_id } if !session_id.is_empty() => {
+            let nav_path = format!("/sessions/{session_id}");
+            bar = bar.child(
+                toolbar_btn(
+                    format!("wb:{doc_id}:card:{}:tb:session", card.id),
+                    icons::external_link(12.0, t.fg_secondary),
+                    "Open session",
+                    t,
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::app::navigate_view(s, nav_path.clone(), tx);
+                }),
+            );
+        }
+        CardKind::Deck { doc_id: deck_doc, .. } if !deck_doc.is_empty() => {
+            let nav_path = format!("/decks/{deck_doc}");
+            bar = bar.child(
+                toolbar_btn(
+                    format!("wb:{doc_id}:card:{}:tb:deck", card.id),
+                    icons::external_link(12.0, t.fg_secondary),
+                    "Open deck",
                     t,
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {

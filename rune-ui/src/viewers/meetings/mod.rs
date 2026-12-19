@@ -493,7 +493,7 @@ pub fn ensure_loaded(s: &mut State, meeting_id: &str) {
         s.viewers.meetings.review_speaker_filter = None;
         s.viewers.meetings.review_search.clear();
         s.viewers.meetings.review_error = None;
-        s.viewers.meetings.review_playing_seg = None;
+        store::stop_segment_audio(s);
         s.viewers.meetings.bump_review();
     }
     if !s.viewers.meetings.manifests.contains_key(meeting_id)
@@ -585,6 +585,10 @@ pub fn on_key(s: &mut State, k: &KeyEvent, _tx: &mut Tx) -> bool {
             m.review_selected.clear();
             m.review_anchor = None;
             m.bump_review();
+            return true;
+        }
+        if m.review_playing_seg.is_some() || m.review_playing_loading.is_some() {
+            store::stop_segment_audio(s);
             return true;
         }
     }

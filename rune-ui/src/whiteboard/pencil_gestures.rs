@@ -6,13 +6,12 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use rune::Tx;
 
 use crate::app::State;
-use crate::doc_sync::{self, DocOrigin};
 
 use super::WhiteboardTool;
 use super::ink_pack::{Pt4, bbox_of3};
@@ -453,39 +452,17 @@ pub fn apply_gesture(
             if targets.is_empty() {
                 return false;
             }
-            let strokes_to_del = targets.strokes.clone();
-            let cards_to_del = targets.cards.clone();
-            if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
-                for sid in &strokes_to_del {
-                    ob.board.ink.remove(sid);
-                }
-                for cid in &cards_to_del {
-                    ob.board.cards.remove(cid);
-                    ob.selected_cards.remove(cid);
-                }
-                ob.yjs_revision = ob.yjs_revision.wrapping_add(1);
+            if !targets.strokes.is_empty() {
+                super::ops::erase_ink_strokes(s, doc_id, &targets.strokes, tx);
             }
-            let _ = doc_sync::transact_local(
-                s,
-                doc_id,
-                DocOrigin::Owner,
-                |txn| {
-                    use yrs::{Map as _, WriteTxn as _};
-                    if !strokes_to_del.is_empty() {
-                        let ink_map = txn.get_or_insert_map("ink");
-                        for sid in &strokes_to_del {
-                            let _ = ink_map.remove(txn, sid);
-                        }
-                    }
-                    if !cards_to_del.is_empty() {
-                        let cards_map = txn.get_or_insert_map("cards");
-                        for cid in &cards_to_del {
-                            let _ = cards_map.remove(txn, cid);
-                        }
-                    }
-                },
-                tx,
-            );
+            if !targets.cards.is_empty() {
+                if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
+                    ob.selected_cards = targets.cards.into_iter().collect();
+                    ob.selected_frames.clear();
+                    ob.selected_links.clear();
+                }
+                super::ops::delete_selection(s, doc_id, tx);
+            }
             true
         }
         PencilGesture::StraightLine | PencilGesture::None => false,

@@ -1,6 +1,5 @@
 //! Web Archive viewer UI (`Reader`, `Original page` via `crate::web`, `Screenshot` via
-//! `rune_kit::media_viewer`, `Links`, `Metadata`, `Raw` via `rune_kit::syntax`, plus top bar,
-//! snapshot switcher, tags editor, side rail, and delete confirmation dialog).
+//! `rune_kit::media_viewer`, plus top bar, side rail, and delete confirmation dialog).
 //!
 //! Ports `crates/desktop/ui/src/routes/archives.$id.tsx` and
 //! `crates/desktop/ui/src/components/webarchive/WebArchiveViewer.tsx`.
@@ -12,12 +11,10 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use rune::{
-    Align, Color, Cursor, Cx, El, ImageLimits, Key, KeyEvent, LoopSpec, Pixels, ScrollSpec, Side,
-    Span, SurfaceFit, TextStyle, Tx, col, el, rich, row, spacer, text, text_input,
+    Align, Color, Cursor, Cx, El, ImageLimits, LoopSpec, Pixels, ScrollSpec, Side, Span,
+    SurfaceFit, TextStyle, Tx, col, el, rich, row, spacer, text,
 };
-use rune_kit::markdown::{Case, find as md_find};
 use rune_kit::media_viewer::{MediaViewer, MediaViewerState};
-use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::app::State;
@@ -38,27 +35,21 @@ use crate::ui::dropdown_menu::{
 };
 use crate::ui::tooltip::tooltip;
 use crate::viewers::webarchive::types::{
-    DeleteTarget, FORMAT_PAGE_HTML, FORMAT_READER_HTML, FORMAT_READER_MD, FORMAT_SHOT,
-    RawFormatSource, ToastTone, build_sandboxed_srcdoc, capture_source_label, capture_via_label,
-    decode_base64_bytes, format_archive_date, format_bytes, format_cache_key, is_format_usable,
-    lookup_cached_format, reader_html_to_markdown, sanitize_reader_html_client, site_badge_color,
-    site_initial, split_display_url,
+    DeleteTarget, FORMAT_PAGE_HTML, FORMAT_READER_HTML, FORMAT_READER_MD, FORMAT_SHOT, ToastTone,
+    build_sandboxed_srcdoc, capture_source_label, decode_base64_bytes, format_archive_date,
+    format_bytes, format_cache_key, is_format_usable, lookup_cached_format,
+    reader_html_to_markdown, sanitize_reader_html_client, site_badge_color, site_initial,
+    split_display_url,
 };
 use crate::viewers::webarchive::{
-    ArchiveOpenRecord, ArchiveUiState, ArchiveViewerTab, active_formats, active_snapshot, add_tag,
-    adjust_shot_zoom, confirm_delete, copy_archive_link, fetch_detail, fetch_format, navigate_back,
-    on_web_loading, open_live_url, recapture, remove_tag, select_raw_source, select_snapshot,
-    select_tab, set_page_zoom_for_key, toggle_later,
+    ArchiveOpenRecord, ArchiveUiState, ArchiveViewerTab, active_formats, active_snapshot,
+    confirm_delete, copy_archive_link, fetch_detail, fetch_format, navigate_back, on_web_loading,
+    open_live_url, recapture, select_snapshot, select_tab, set_page_zoom_for_key, toggle_later,
 };
 use crate::web::{WebEvent, WebHeight, WebSandbox, WebSource, WebSpec, web_view};
-use crate::wire::types::{
-    ArtifactManifest, CaptureSource, FormatEntry, Formats, OutboundLink, WebArchiveDetail,
-    WebArchiveSnapshotRow,
-};
+use crate::wire::types::{ArtifactManifest, Formats, WebArchiveDetail, WebArchiveSnapshotRow};
 
 thread_local! {
-    /// Cached built-in syntax highlighter shared across frames for the `Raw` tab.
-    static BUILTIN_HIGHLIGHTER: Highlighter = Highlighter::builtin();
     /// Lightweight fallback decode cache used only when a headless fixture pre-seeds `formats["shot"]`
     /// without invoking `ensure_loaded` first.
     static HEADLESS_SHOT_CACHE: RefCell<HashMap<String, Option<Pixels>>> =
@@ -66,8 +57,6 @@ thread_local! {
 }
 
 const RAIL_WIDTH: f32 = 268.0;
-const RAW_HIGHLIGHT_MAX_BYTES: usize = 128 * 1024;
-const RAW_DISPLAY_MAX_BYTES: usize = 512 * 1024;
 
 /// Top-level Web Archive viewer entry point (`archives.$id.tsx` + `WebArchiveViewer.tsx`).
 pub fn view(
@@ -346,12 +335,11 @@ fn render_loaded_viewer(
         shell = shell.child(render_toast_banner(cx, archive_id, toast.tone, &toast.message));
     }
 
-    // 3. Format segmented tabs + search / zoom toolbar
+    // 3. Format segmented tabs (`Reader`, `Original page`, `Screenshot`) + Page zoom controls
     shell = shell.child(render_format_tab_bar(
         cx,
         archive_id,
         rec,
-        detail,
         formats,
         ui,
         &web_key,
@@ -359,15 +347,6 @@ fn render_loaded_viewer(
 
     // 4. Main content pane + collapsible right rail
     let content_el = match rec.active_tab {
-        ArchiveViewerTab::Reader => render_reader_tab(
-            cx,
-            archive_id,
-            rec,
-            detail,
-            formats,
-            snap_id_opt,
-            ui,
-        ),
         ArchiveViewerTab::Page => render_page_tab(
             cx,
             archive_id,
@@ -387,17 +366,10 @@ fn render_loaded_viewer(
             snap_id_opt,
             ui,
         ),
-        ArchiveViewerTab::Links => render_links_tab(cx, archive_id, detail, ui),
-        ArchiveViewerTab::Meta => render_meta_tab(
-            cx,
-            archive_id,
-            rec,
-            detail,
-            active_snap,
-            formats,
-            ui,
-        ),
-        ArchiveViewerTab::Text => render_raw_tab(
+        ArchiveViewerTab::Reader
+        | ArchiveViewerTab::Links
+        | ArchiveViewerTab::Meta
+        | ArchiveViewerTab::Text => render_reader_tab(
             cx,
             archive_id,
             rec,
@@ -430,11 +402,9 @@ fn render_loaded_viewer(
         body_row = body_row.child(render_side_rail(
             cx,
             archive_id,
-            rec,
             detail,
             active_snap,
             formats,
-            ui,
         ));
     }
 
@@ -982,13 +952,12 @@ fn render_toast_banner(cx: &Cx<State>, archive_id: &str, tone: ToastTone, messag
         )
 }
 
-/// Format tab strip (`Reader` | `Original page` | `Screenshot` | `Links` | `Metadata` | `Raw`)
-/// with inline search input and Page/Shot zoom controls.
+/// Format tab strip (`Reader` | `Original page` | `Screenshot`) with `Original page` zoom controls,
+/// matching `WebArchiveViewer.tsx`.
 fn render_format_tab_bar(
     cx: &Cx<State>,
     archive_id: &str,
     rec: &ArchiveOpenRecord,
-    detail: &WebArchiveDetail,
     formats: Option<&Formats>,
     ui: Option<&ArchiveUiState>,
     web_key: &str,
@@ -999,11 +968,6 @@ fn render_format_tab_bar(
     });
     let page_available = formats.is_some_and(|f| is_format_usable(Some(&f.page_html)));
     let shot_available = formats.is_some_and(|f| is_format_usable(Some(&f.shot)));
-    let links_count = detail
-        .manifest
-        .as_ref()
-        .and_then(|m| m.links.as_ref())
-        .map_or(0, Vec::len);
 
     let reader_size = formats.map_or(0, |f| {
         f.reader_html.bytes.unwrap_or(0) + f.reader_md.bytes.unwrap_or(0)
@@ -1021,7 +985,7 @@ fn render_format_tab_bar(
         .and_then(|f| f.shot.reason.as_deref().or(Some(f.shot.status.as_str())))
         .unwrap_or("off");
 
-    let tab_specs: [(ArchiveViewerTab, &str, bool, Option<String>, Option<&str>); 6] = [
+    let tab_specs: [(ArchiveViewerTab, &str, bool, Option<String>, Option<&str>); 3] = [
         (
             ArchiveViewerTab::Reader,
             "Reader",
@@ -1043,16 +1007,13 @@ fn render_format_tab_bar(
             (shot_size > 0).then(|| format_bytes(shot_size)),
             (!shot_available).then_some(shot_reason),
         ),
-        (
-            ArchiveViewerTab::Links,
-            "Links",
-            true,
-            (links_count > 0).then(|| links_count.to_string()),
-            None,
-        ),
-        (ArchiveViewerTab::Meta, "Metadata", true, None, None),
-        (ArchiveViewerTab::Text, "Raw", true, None, None),
     ];
+
+    let effective_tab = match rec.active_tab {
+        ArchiveViewerTab::Page => ArchiveViewerTab::Page,
+        ArchiveViewerTab::Shot => ArchiveViewerTab::Shot,
+        _ => ArchiveViewerTab::Reader,
+    };
 
     let mut tabs_row = row()
         .key(format!("webarchive/{archive_id}/tab-list"))
@@ -1064,7 +1025,7 @@ fn render_format_tab_bar(
         .scroll_x();
 
     for (tab, label, available, badge, reason) in tab_specs {
-        let active = rec.active_tab == tab;
+        let active = effective_tab == tab;
         let aid_tab = archive_id.to_owned();
         let label_color = if active {
             t.fg_primary
@@ -1132,99 +1093,22 @@ fn render_format_tab_bar(
         tabs_row = tabs_row.child(btn);
     }
 
-    // Right side of tab strip: search toggle/input + Page or Shot zoom controls
+    // Right side of tab strip: Page zoom controls only (`WebArchiveViewer.tsx` lines 649–675).
     let mut right_tools = row()
         .key(format!("webarchive/{archive_id}/tab-tools"))
         .items_center()
         .gap(4.0)
-        .pb(4.0);
+        .pb(6.0);
 
-    let search_open = ui.is_some_and(|u| u.search_open);
-    if matches!(
-        rec.active_tab,
-        ArchiveViewerTab::Reader | ArchiveViewerTab::Links | ArchiveViewerTab::Text
-    ) {
-        if search_open {
-            let search_edit = ui.map(|u| &u.search_edit).cloned().unwrap_or_default();
-            let aid_edit = archive_id.to_owned();
-            let aid_close = archive_id.to_owned();
-            let search_box = row()
-                .key(format!("webarchive/{archive_id}/search-box"))
-                .h(26.0)
-                .w(196.0)
-                .px(8.0)
-                .gap(6.0)
-                .items_center()
-                .radius(radius::SM)
-                .fill(t.bg_page)
-                .border(1.0, t.border_default)
-                .child(icons::search(12.0, t.fg_tertiary))
-                .child(
-                    text_input(&search_edit, text_xs(weight::NORMAL))
-                        .key(format!("webarchive/{archive_id}/search-input"))
-                        .single_line()
-                        .align_y(Align::Center)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .color(t.fg_primary)
-                        .caret(t.fg_primary, t.fg_accent.alpha(0.25))
-                        .placeholder("Find in archive…", t.fg_tertiary)
-                        .on_edit(move |st: &mut State| {
-                            &mut st.viewers.webarchive.ui_mut(&aid_edit).search_edit
-                        })
-                        .on_input_change(|_st: &mut State, tx: &mut Tx| {
-                            tx.instant();
-                        }),
-                )
-                .child(
-                    button_with(
-                        cx,
-                        ButtonContent::Icon(icons::x(12.0, t.fg_tertiary)),
-                        ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                            .key(format!("webarchive/{archive_id}/search-close"))
-                            .a11y_label("Close search"),
-                    )
-                    .size(18.0, 18.0)
-                    .on_press(move |st: &mut State, tx: &mut Tx| {
-                        let u = st.viewers.webarchive.ui_mut(&aid_close);
-                        u.search_open = false;
-                        u.search_edit.replace_text("");
-                        tx.instant();
-                    }),
-                );
-            right_tools = right_tools.child(search_box);
-        } else {
-            let aid_open = archive_id.to_owned();
-            right_tools = right_tools.child(tooltip(
-                button_with(
-                    cx,
-                    ButtonContent::Icon(icons::search(14.0, t.fg_secondary)),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                        .key(format!("webarchive/{archive_id}/search-open"))
-                        .a11y_label("Find in archive"),
-                )
-                .size(26.0, 26.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    st.viewers.webarchive.ui_mut(&aid_open).search_open = true;
-                    tx.focus_when_shown(format!("webarchive/{aid_open}/search-input"), true);
-                    tx.instant();
-                }),
-                "Find (⌘F)",
-            ));
-        }
-    }
-
-    if rec.active_tab == ArchiveViewerTab::Page && page_available {
+    if effective_tab == ArchiveViewerTab::Page && page_available {
         let page_zoom = ui.map_or(100, |u| u.page_zoom);
         let aid_out = archive_id.to_owned();
-        let aid_rst = archive_id.to_owned();
         let aid_in = archive_id.to_owned();
         let wk_out = web_key.to_owned();
-        let wk_rst = web_key.to_owned();
         let wk_in = web_key.to_owned();
 
         right_tools = right_tools
-            .child(tooltip(
+            .child(
                 button_with(
                     cx,
                     ButtonContent::Icon(icons::zoom_out(14.0, t.fg_secondary)),
@@ -1247,23 +1131,19 @@ fn render_format_tab_bar(
                         tx,
                     );
                 }),
-                "Zoom out (⌘-)",
-            ))
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(format!("{page_zoom}%")),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                        .key(format!("webarchive/{archive_id}/page-zoom-reset"))
-                        .a11y_label("Reset zoom to 100%"),
-                )
-                .h(24.0)
-                .px(6.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    set_page_zoom_for_key(st, &aid_rst, Some(&wk_rst), 100, tx);
-                }),
             )
-            .child(tooltip(
+            .child(
+                row()
+                    .w(40.0)
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        text(format!("{page_zoom}%"))
+                            .font(text_px(11.0, 14.0, weight::NORMAL).family(font::MONO))
+                            .color(t.fg_secondary),
+                    ),
+            )
+            .child(
                 button_with(
                     cx,
                     ButtonContent::Icon(icons::zoom_in(14.0, t.fg_secondary)),
@@ -1286,59 +1166,7 @@ fn render_format_tab_bar(
                         tx,
                     );
                 }),
-                "Zoom in (⌘+)",
-            ));
-    } else if rec.active_tab == ArchiveViewerTab::Shot && shot_available {
-        let shot_zoom_pct = ui
-            .map(|u| (u.shot_viewer.camera().zoom * 100.0).round() as u32)
-            .unwrap_or(100);
-        let aid_out = archive_id.to_owned();
-        let aid_rst = archive_id.to_owned();
-        let aid_in = archive_id.to_owned();
-
-        right_tools = right_tools
-            .child(tooltip(
-                button_with(
-                    cx,
-                    ButtonContent::Icon(icons::zoom_out(14.0, t.fg_secondary)),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                        .key(format!("webarchive/{archive_id}/shot-zoom-out"))
-                        .a11y_label("Zoom out screenshot"),
-                )
-                .size(24.0, 24.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    adjust_shot_zoom(st, &aid_out, Some(0.8), tx);
-                }),
-                "Zoom out (⌘-)",
-            ))
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(format!("{shot_zoom_pct}%")),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                        .key(format!("webarchive/{archive_id}/shot-zoom-reset"))
-                        .a11y_label("Fit screenshot to viewport"),
-                )
-                .h(24.0)
-                .px(6.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    adjust_shot_zoom(st, &aid_rst, None, tx);
-                }),
-            )
-            .child(tooltip(
-                button_with(
-                    cx,
-                    ButtonContent::Icon(icons::zoom_in(14.0, t.fg_secondary)),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                        .key(format!("webarchive/{archive_id}/shot-zoom-in"))
-                        .a11y_label("Zoom in screenshot"),
-                )
-                .size(24.0, 24.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    adjust_shot_zoom(st, &aid_in, Some(1.25), tx);
-                }),
-                "Zoom in (⌘+)",
-            ));
+            );
     }
 
     row()
@@ -1422,11 +1250,6 @@ fn render_reader_tab(
             .map(|p| reader_html_to_markdown(&sanitize_reader_html_client(&p.data)))
     };
 
-    let search_query = ui
-        .filter(|u| u.search_open)
-        .map(|u| u.search_edit.text.trim().to_owned())
-        .filter(|q| !q.is_empty());
-
     let article_body = if let Some(md_src) = resolved_md {
         let md_style = MarkdownStyle::from_kit(&k)
             .text(t.fg_primary)
@@ -1446,7 +1269,7 @@ fn render_reader_tab(
             .paragraph_margin(0.0, 14.0);
 
         let aid_link = archive_id.to_owned();
-        let mut md = Markdown::new(md_src.clone())
+        Markdown::new(md_src)
             .key(format!(
                 "webarchive/{archive_id}/reader-md/{}",
                 snap_id.unwrap_or("latest")
@@ -1457,14 +1280,8 @@ fn render_reader_tab(
             .on_link_key(archive_id)
             .on_link_tx::<State>(move |st, href, tx| {
                 open_live_url(st, &aid_link, href, tx);
-            });
-
-        if let Some(ref q) = search_query {
-            let matches = md_find(&md_src, q, Case::Insensitive);
-            md = md.highlights(matches);
-        }
-
-        md.render(&md_style)
+            })
+            .render(&md_style)
     } else if is_loading {
         col()
             .key(format!("webarchive/{archive_id}/reader-loading"))
@@ -1842,807 +1659,15 @@ fn decode_shot_headless_cached(cache_key: &str, b64: &str) -> Option<Pixels> {
     })
 }
 
-/// `Links` tab: searchable list of outbound links extracted from the snapshot manifest.
-fn render_links_tab(
-    cx: &Cx<State>,
-    archive_id: &str,
-    detail: &WebArchiveDetail,
-    ui: Option<&ArchiveUiState>,
-) -> El {
-    let t = tok(cx);
-    let all_links: &[OutboundLink] = detail
-        .manifest
-        .as_ref()
-        .and_then(|m| m.links.as_deref())
-        .unwrap_or(&[]);
-
-    let query = ui
-        .filter(|u| u.search_open)
-        .map(|u| u.search_edit.text.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let filtered: Vec<&OutboundLink> = if query.is_empty() {
-        all_links.iter().collect()
-    } else {
-        all_links
-            .iter()
-            .filter(|l| {
-                l.text.to_ascii_lowercase().contains(&query)
-                    || l.url.to_ascii_lowercase().contains(&query)
-            })
-            .collect()
-    };
-
-    let mut content = col()
-        .key(format!("webarchive/{archive_id}/links-list"))
-        .w_full()
-        .max_w(780.0)
-        .min_w(0.0)
-        .px(24.0)
-        .py(20.0)
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .pb(4.0)
-                .child(
-                    text(if query.is_empty() {
-                        format!("OUTBOUND LINKS · {}", all_links.len())
-                    } else {
-                        format!(
-                            "OUTBOUND LINKS · {} OF {}",
-                            filtered.len(),
-                            all_links.len()
-                        )
-                    })
-                    .font(text_px(11.0, 14.0, weight::SEMIBOLD))
-                    .color(t.fg_tertiary),
-                )
-                .child(
-                    text("Links open the live site in your browser.")
-                        .font(text_xs(weight::NORMAL))
-                        .color(t.fg_tertiary),
-                ),
-        );
-
-    if filtered.is_empty() {
-        content = content.child(
-            col()
-                .w_full()
-                .py(36.0)
-                .items_center()
-                .gap(6.0)
-                .child(icons::link(20.0, t.fg_tertiary))
-                .child(
-                    text(if all_links.is_empty() {
-                        "No outbound links captured in this snapshot."
-                    } else {
-                        "No links match your search."
-                    })
-                    .font(text_sm(weight::NORMAL))
-                    .color(t.fg_secondary),
-                ),
-        );
-    } else {
-        for (idx, lnk) in filtered.iter().enumerate() {
-            let aid_open = archive_id.to_owned();
-            let url_open = lnk.url.clone();
-            let url_copy = lnk.url.clone();
-            let aid_copy = archive_id.to_owned();
-            let label = if lnk.text.trim().is_empty() {
-                lnk.url.as_str()
-            } else {
-                lnk.text.as_str()
-            };
-
-            let open_row = row()
-                .key(format!("webarchive/{archive_id}/link-row/{idx}"))
-                .role("button")
-                .label(format!("Open {label}"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .items_start()
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    open_live_url(st, &aid_open, &url_open, tx);
-                })
-                .child(
-                    el()
-                        .pt(2.0)
-                        .child(icons::external_link(13.0, t.fg_accent)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(label)
-                                .font(text_px(13.0, 18.0, weight::MEDIUM))
-                                .color(t.fg_primary)
-                                .wrap(),
-                        )
-                        .child(
-                            text(&lnk.url)
-                                .font(text_px(11.0, 15.0, weight::NORMAL).family(font::MONO))
-                                .color(t.fg_secondary)
-                                .truncate(),
-                        ),
-                );
-
-            let copy_btn = tooltip(
-                button_with(
-                    cx,
-                    ButtonContent::Icon(icons::copy(13.0, t.fg_secondary)),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                        .key(format!("webarchive/{archive_id}/link-copy/{idx}"))
-                        .a11y_label("Copy link URL"),
-                )
-                .size(26.0, 26.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    tx.copy(url_copy.clone());
-                    crate::viewers::webarchive::show_toast(
-                        st,
-                        &aid_copy,
-                        ToastTone::Success,
-                        "Copied link URL",
-                        tx,
-                    );
-                    tx.instant();
-                }),
-                "Copy URL",
-            );
-
-            content = content.child(
-                row()
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(radius::SM)
-                    .fill(t.bg_layer_1)
-                    .hover_fill(t.bg_layer_2.alpha(0.55))
-                    .border(1.0, t.border_subtle)
-                    .child(open_row)
-                    .child(copy_btn),
-            );
-        }
-    }
-
-    col()
-        .key(format!("webarchive/{archive_id}/links-scroll"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .items_center()
-        .scroll(ScrollSpec::default())
-        .child(content)
-}
-
-/// `Metadata` tab: HTTP response metadata (`HttpMeta`), capture provenance, interactive tags
-/// editor, full per-format status table, and skipped assets breakdown.
-fn render_meta_tab(
-    cx: &Cx<State>,
-    archive_id: &str,
-    rec: &ArchiveOpenRecord,
-    detail: &WebArchiveDetail,
-    active_snap: Option<&WebArchiveSnapshotRow>,
-    formats: Option<&Formats>,
-    ui: Option<&ArchiveUiState>,
-) -> El {
-    let t = tok(cx);
-    let item = &detail.item;
-    let manifest = detail.manifest.as_ref();
-
-    let mut content = col()
-        .key(format!("webarchive/{archive_id}/meta-content"))
-        .w_full()
-        .max_w(780.0)
-        .min_w(0.0)
-        .px(24.0)
-        .py(20.0)
-        .gap(20.0);
-
-    // HTTP & Capture Summary card
-    let mut capture_rows = col().w_full().gap(6.0);
-    if let Some(m) = manifest {
-        let status_code = m.http.status;
-        let (st_bg, st_fg) = if (200..300).contains(&status_code) {
-            (t.status_success_bg, t.status_success_fg)
-        } else if (300..400).contains(&status_code) {
-            (t.status_info_bg, t.status_info_fg)
-        } else if status_code >= 400 {
-            (t.status_danger_bg, t.status_danger_fg)
-        } else {
-            (t.bg_layer_2, t.fg_secondary)
-        };
-        let http_val = row()
-            .items_center()
-            .gap(8.0)
-            .min_w(0.0)
-            .child(
-                el()
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .fill(st_bg)
-                    .child(
-                        text(format!("HTTP {status_code}"))
-                            .font(text_px(11.0, 14.0, weight::SEMIBOLD).family(font::MONO))
-                            .color(st_fg),
-                    ),
-            )
-            .child(
-                text(if m.http.content_type.is_empty() {
-                    "—"
-                } else {
-                    m.http.content_type.as_str()
-                })
-                .font(text_xs_mono(weight::NORMAL))
-                .color(t.fg_secondary)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-            );
-        capture_rows = capture_rows.child(meta_kv_el(cx, "HTTP", http_val));
-        capture_rows = capture_rows
-            .child(meta_kv_text(cx, "Requested URL", &m.url, true))
-            .child(meta_kv_text(cx, "Final URL", &m.final_url, true))
-            .child(meta_kv_text(cx, "Canonical", &m.canonical, true))
-            .child(meta_kv_text(cx, "Captured at", &m.captured_at, true))
-            .child(meta_kv_text(
-                cx,
-                "Engine / Via",
-                &format!(
-                    "{} · {} ({})",
-                    m.engine,
-                    capture_via_label(m.via),
-                    capture_source_enum_label(m.source)
-                ),
-                false,
-            ))
-            .child(meta_kv_text(
-                cx,
-                "Session mode",
-                if m.credentialed {
-                    "Signed-in (credentialed)"
-                } else {
-                    "Anonymous"
-                },
-                false,
-            ))
-            .child(meta_kv_text(
-                cx,
-                "Words / Reading",
-                &format!(
-                    "{} words · {} min read{}",
-                    m.words,
-                    m.reading_min,
-                    m.lang
-                        .as_deref()
-                        .filter(|l| !l.is_empty())
-                        .map(|l| format!(" · {l}"))
-                        .unwrap_or_default()
-                ),
-                false,
-            ));
-
-        if let Some(sha) = m.text_sha256.as_deref().filter(|s| !s.is_empty()) {
-            capture_rows = capture_rows.child(meta_kv_text(cx, "Text SHA-256", sha, true));
-        }
-        if let Some(note) = m
-            .note
-            .as_deref()
-            .or(item.note.as_deref())
-            .filter(|s| !s.trim().is_empty())
-        {
-            capture_rows = capture_rows.child(meta_kv_text(cx, "Note", note, false));
-        }
-        if let Some(why) = m
-            .why
-            .as_deref()
-            .or(item.why.as_deref())
-            .filter(|s| !s.trim().is_empty())
-        {
-            capture_rows = capture_rows.child(meta_kv_text(cx, "Diagnosis", why, false));
-        }
-    } else {
-        capture_rows = capture_rows
-            .child(meta_kv_text(cx, "URL", &item.url, true))
-            .child(meta_kv_text(
-                cx,
-                "Captured",
-                &format!(
-                    "{} · {}",
-                    format_archive_date(
-                        active_snap
-                            .map(|sn| sn.captured_at)
-                            .unwrap_or(item.captured_at)
-                    ),
-                    active_snap
-                        .map(|sn| sn.engine.as_str())
-                        .unwrap_or(item.engine.as_str())
-                ),
-                false,
-            ))
-            .child(meta_kv_text(
-                cx,
-                "Total size",
-                &format_bytes(active_snap.map(|sn| sn.bytes).unwrap_or(item.bytes)),
-                true,
-            ));
-    }
-
-    content = content.child(
-        meta_section_card(cx, "CAPTURE & HTTP METADATA", capture_rows),
-    );
-
-    // Interactive Tags card
-    let tags_editor = render_tags_editor(cx, archive_id, &item.tags, ui, "meta");
-    content = content.child(meta_section_card(cx, "TAGS", tags_editor));
-
-    // Formats breakdown card
-    if let Some(fmts) = formats {
-        let mut fmt_rows = col().w_full().gap(6.0);
-        let entries: [(&str, &FormatEntry); 7] = [
-            ("Reader Markdown (reader_md)", &fmts.reader_md),
-            ("Reader HTML (reader_html)", &fmts.reader_html),
-            ("Single-file Page (page_html)", &fmts.page_html),
-            ("Screenshot (shot)", &fmts.shot),
-            ("Thumbnail (thumb)", &fmts.thumb),
-            ("PDF (pdf)", &fmts.pdf),
-            ("WARC (warc)", &fmts.warc),
-        ];
-        for (label, entry) in entries {
-            fmt_rows = fmt_rows.child(render_meta_format_row(cx, label, entry));
-        }
-        if let Some(ref img) = fmts.image {
-            fmt_rows = fmt_rows.child(render_meta_format_row(cx, "Direct Image (image)", img));
-        }
-        content = content.child(meta_section_card(cx, "CAPTURED FORMATS", fmt_rows));
-    }
-
-    // Skipped assets card
-    if let Some(skipped) = manifest
-        .and_then(|m| m.skipped.as_deref())
-        .filter(|s| !s.is_empty())
-    {
-        let mut skipped_list = col().w_full().gap(6.0);
-        for asset in skipped.iter().take(40) {
-            skipped_list = skipped_list.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .child(status_tag(cx, &format!("skipped:{}", asset.why)))
-                    .child(
-                        text(&asset.kind)
-                            .font(text_px(11.0, 15.0, weight::MEDIUM).family(font::MONO))
-                            .color(t.fg_secondary)
-                            .w(56.0),
-                    )
-                    .child(
-                        text(&asset.url)
-                            .font(text_px(11.0, 15.0, weight::NORMAL).family(font::MONO))
-                            .color(t.fg_secondary)
-                            .truncate()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .child(
-                        text(
-                            asset
-                                .bytes
-                                .map(format_bytes)
-                                .unwrap_or_else(|| asset.why.clone()),
-                        )
-                        .font(text_px(11.0, 15.0, weight::NORMAL).family(font::MONO))
-                        .color(t.fg_tertiary),
-                    ),
-            );
-        }
-        if let Some(extra) = manifest.and_then(|m| m.skipped_truncated).filter(|&n| n > 0) {
-            skipped_list = skipped_list.child(
-                text(format!("+ {extra} additional skipped assets"))
-                    .font(text_xs(weight::NORMAL))
-                    .color(t.fg_tertiary),
-            );
-        }
-        content = content.child(meta_section_card(
-            cx,
-            &format!("SKIPPED SUBRESOURCES · {}", skipped.len()),
-            skipped_list,
-        ));
-    }
-
-    // Keep unused `rec` reference clean if needed for future draft sync
-    let _ = rec;
-
-    col()
-        .key(format!("webarchive/{archive_id}/meta-scroll"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .items_center()
-        .scroll(ScrollSpec::default())
-        .child(content)
-}
-
-fn render_meta_format_row(cx: &Cx<State>, label: &str, entry: &FormatEntry) -> El {
-    let t = tok(cx);
-    let size_text = entry
-        .bytes
-        .filter(|&b| b > 0)
-        .map(format_bytes)
-        .unwrap_or_else(|| "—".to_owned());
-    let detail_note = entry
-        .reason
-        .as_deref()
-        .or(entry.renderer.as_deref())
-        .unwrap_or("");
-
-    row()
-        .w_full()
-        .py(3.0)
-        .gap(8.0)
-        .items_center()
-        .child(status_tag(cx, &entry.status))
-        .child(
-            text(label)
-                .font(text_xs(weight::MEDIUM))
-                .color(t.fg_primary)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(
-            text(detail_note)
-                .font(text_px(11.0, 14.0, weight::NORMAL))
-                .color(t.fg_tertiary)
-                .truncate()
-                .max_w(180.0),
-        )
-        .child(
-            text(size_text)
-                .font(text_px(11.0, 14.0, weight::NORMAL).family(font::MONO))
-                .color(t.fg_secondary),
-        )
-}
-
-fn meta_section_card(cx: &Cx<State>, heading: &str, body: El) -> El {
-    let t = tok(cx);
-    col()
-        .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(radius::MD)
-        .fill(t.bg_layer_1)
-        .border(1.0, t.border_default)
-        .child(
-            text(heading)
-                .font(text_px(11.0, 14.0, weight::SEMIBOLD))
-                .color(t.fg_tertiary),
-        )
-        .child(body)
-}
-
-fn meta_kv_text(cx: &Cx<State>, label: &str, value: &str, mono: bool) -> El {
-    let t = tok(cx);
-    let val_el = text(if value.is_empty() { "—" } else { value })
-        .font(if mono {
-            text_px(11.5, 16.0, weight::NORMAL).family(font::MONO)
-        } else {
-            text_xs(weight::NORMAL)
-        })
-        .color(t.fg_primary)
-        .wrap()
-        .selectable(true)
-        .grow(1.0)
-        .min_w(0.0);
-    meta_kv_el(cx, label, val_el)
-}
-
-fn meta_kv_el(cx: &Cx<State>, label: &str, value: El) -> El {
-    let t = tok(cx);
-    row()
-        .w_full()
-        .gap(12.0)
-        .items_start()
-        .child(
-            text(label)
-                .font(text_xs(weight::MEDIUM))
-                .color(t.fg_secondary)
-                .w(112.0),
-        )
-        .child(value)
-}
-
-fn capture_source_enum_label(src: CaptureSource) -> &'static str {
-    match src {
-        CaptureSource::Url => "url",
-        CaptureSource::Tile => "web view tile",
-        CaptureSource::Share => "share sheet",
-        CaptureSource::Batch => "batch",
-        CaptureSource::Import => "import",
-    }
-}
-
-/// `Raw` (`Text`) tab: sub-source selector (`Page HTML`, `Reader HTML`, `Reader Markdown`,
-/// `Manifest JSON`), Copy button, and syntax-highlighted code rendered via
-/// `rune_kit::syntax::{Highlighter, SyntaxTheme}` + `rune::rich`.
-fn render_raw_tab(
-    cx: &Cx<State>,
-    archive_id: &str,
-    rec: &ArchiveOpenRecord,
-    detail: &WebArchiveDetail,
-    formats: Option<&Formats>,
-    snap_id: Option<&str>,
-    ui: Option<&ArchiveUiState>,
-) -> El {
-    let t = tok(cx);
-    let k = kit(cx);
-    let raw_source = ui.map_or(RawFormatSource::PageHtml, |u| u.raw_source);
-
-    // Sub-source selector bar
-    let mut sub_tabs = row()
-        .key(format!("webarchive/{archive_id}/raw-subtabs"))
-        .items_center()
-        .gap(4.0)
-        .flex_wrap();
-
-    for src in RawFormatSource::ALL {
-        let selected = src == raw_source;
-        let aid_src = archive_id.to_owned();
-        let pill = button_with(
-            cx,
-            ButtonContent::Text(src.label().to_owned()),
-            ButtonProps::new(
-                if selected {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                },
-                ButtonSize::Xs,
-            )
-            .key(format!("webarchive/{archive_id}/raw-src/{src:?}")),
-        )
-        .h(26.0)
-        .px(10.0)
-        .on_press(move |st: &mut State, tx: &mut Tx| {
-            select_raw_source(st, &aid_src, src, tx);
-        });
-        sub_tabs = sub_tabs.child(pill);
-    }
-
-    // Resolve payload or manifest JSON
-    let (raw_text_opt, is_loading, format_err): (Option<String>, bool, Option<String>) =
-        match raw_source {
-            RawFormatSource::ManifestJson => {
-                let json_str = detail
-                    .manifest
-                    .as_ref()
-                    .and_then(|m| serde_json::to_string_pretty(m).ok())
-                    .or_else(|| serde_json::to_string_pretty(detail).ok());
-                (json_str, false, None)
-            }
-            _ => {
-                let fmt = raw_source.rpc_format().unwrap_or(FORMAT_PAGE_HTML);
-                let cache_key = format_cache_key(snap_id, fmt);
-                let payload = lookup_cached_format(&rec.formats, snap_id, fmt)
-                    .map(|p| p.data.clone());
-                let loading = ui.is_some_and(|u| u.loading_formats.contains(&cache_key));
-                let err = ui.and_then(|u| u.format_errors.get(&cache_key).cloned());
-                (payload, loading, err)
-            }
-        };
-
-    let mut top_bar = row()
-        .key(format!("webarchive/{archive_id}/raw-toolbar"))
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(8.0)
-        .items_center()
-        .fill(t.bg_layer_1)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(sub_tabs)
-        .child(spacer());
-
-    if let Some(ref raw_text) = raw_text_opt {
-        let line_count = raw_text.lines().count();
-        let copy_str = raw_text.clone();
-        let aid_copy = archive_id.to_owned();
-        top_bar = top_bar
-            .child(
-                text(format!(
-                    "{} · {line_count} lines",
-                    format_bytes(raw_text.len() as u64)
-                ))
-                .font(text_px(11.0, 14.0, weight::NORMAL).family(font::MONO))
-                .color(t.fg_tertiary),
-            )
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::IconText {
-                        icon: icons::copy(12.0, t.fg_secondary),
-                        text: "Copy".to_owned(),
-                    },
-                    ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
-                        .key(format!("webarchive/{archive_id}/raw-copy"))
-                        .has_svg(true),
-                )
-                .h(26.0)
-                .px(8.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    tx.copy(copy_str.clone());
-                    crate::viewers::webarchive::show_toast(
-                        st,
-                        &aid_copy,
-                        ToastTone::Success,
-                        format!("Copied {}", raw_source.label()),
-                        tx,
-                    );
-                    tx.instant();
-                }),
-            );
-    }
-
-    let search_query = ui
-        .filter(|u| u.search_open)
-        .map(|u| u.search_edit.text.trim().to_ascii_lowercase())
-        .filter(|q| !q.is_empty());
-
-    let code_body = if let Some(raw_text) = raw_text_opt {
-        let truncated_display = raw_text.len() > RAW_DISPLAY_MAX_BYTES;
-        let display_slice: &str = if truncated_display {
-            let mut end = RAW_DISPLAY_MAX_BYTES;
-            while end > 0 && !raw_text.is_char_boundary(end) {
-                end -= 1;
-            }
-            &raw_text[..end]
-        } else {
-            &raw_text
-        };
-
-        let code_style = text_px(12.0, 18.0, weight::NORMAL).family(font::MONO);
-        let code_el = if display_slice.len() <= RAW_HIGHLIGHT_MAX_BYTES {
-            let syn_theme = SyntaxTheme::from_kit(&k);
-            let spans = BUILTIN_HIGHLIGHTER.with(|hl| {
-                let tokens = hl.highlight(Some(raw_source.syntax_lang()), display_slice);
-                syn_theme.spans(&tokens, 0)
-            });
-            if spans.is_empty() {
-                text(display_slice)
-                    .font(code_style)
-                    .color(t.fg_primary)
-                    .selectable(true)
-            } else {
-                rich(display_slice, spans)
-                    .font(code_style)
-                    .color(t.fg_primary)
-                    .selectable(true)
-            }
-        } else {
-            text(display_slice)
-                .font(code_style)
-                .color(t.fg_primary)
-                .selectable(true)
-        };
-
-        let mut code_wrap = col()
-            .key(format!("webarchive/{archive_id}/raw-code-wrap"))
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .padding(16.0)
-            .gap(10.0)
-            .scroll(ScrollSpec::default());
-
-        if let Some(ref q) = search_query {
-            let hit_count = raw_text.to_ascii_lowercase().matches(q.as_str()).count();
-            code_wrap = code_wrap.child(
-                text(format!("{hit_count} matches for \"{q}\""))
-                    .font(text_px(11.0, 14.0, weight::MEDIUM))
-                    .color(t.fg_accent),
-            );
-        }
-
-        if truncated_display {
-            code_wrap = code_wrap.child(
-                row()
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(6.0)
-                    .items_center()
-                    .radius(radius::SM)
-                    .fill(t.status_info_bg)
-                    .child(icons::info(13.0, t.status_info_fg))
-                    .child(
-                        text(format!(
-                            "Showing first {} of {} (use Copy to copy the full payload).",
-                            format_bytes(display_slice.len() as u64),
-                            format_bytes(raw_text.len() as u64)
-                        ))
-                        .font(text_xs(weight::NORMAL))
-                        .color(t.status_info_fg),
-                    ),
-            );
-        }
-
-        code_wrap.child(
-            el()
-                .w_full()
-                .padding(12.0)
-                .radius(radius::SM)
-                .fill(t.bg_layer_1)
-                .border(1.0, t.border_subtle)
-                .scroll_x()
-                .child(code_el),
-        )
-    } else if is_loading {
-        col()
-            .w_full()
-            .grow(1.0)
-            .padding(20.0)
-            .gap(10.0)
-            .child(el().w_full().h(16.0).radius(radius::SM).fill(t.bg_layer_2))
-            .child(el().w(480.0).h(16.0).radius(radius::SM).fill(t.bg_layer_2))
-            .child(el().w(360.0).h(16.0).radius(radius::SM).fill(t.bg_layer_2))
-    } else if let Some(err) = format_err {
-        render_format_error(
-            cx,
-            archive_id,
-            snap_id,
-            raw_source.rpc_format().unwrap_or(FORMAT_PAGE_HTML),
-            &format!("{} failed to load", raw_source.label()),
-            &err,
-        )
-    } else {
-        let reason = formats.and_then(|f| match raw_source {
-            RawFormatSource::PageHtml => f.page_html.reason.as_deref(),
-            RawFormatSource::ReaderHtml => f.reader_html.reason.as_deref(),
-            RawFormatSource::ReaderMd => f.reader_md.reason.as_deref(),
-            RawFormatSource::ManifestJson => None,
-        });
-        render_format_unavailable(
-            cx,
-            archive_id,
-            &format!("{} is unavailable for this snapshot.", raw_source.label()),
-            reason,
-        )
-    };
-
-    col()
-        .key(format!("webarchive/{archive_id}/raw-root"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(top_bar)
-        .child(code_body)
-}
-
 /// Collapsible 268 px right side rail matching `WebArchiveViewer.tsx` (`railContent`):
-/// Snapshot definition list (Captured, From, Hash, interactive Tags, Project), Formats status rows,
+/// Snapshot definition list (Captured, From, Hash, Tags, Project), Formats status rows,
 /// Snapshot history rows, Outbound links quick list, and security footnote.
 fn render_side_rail(
     cx: &Cx<State>,
     archive_id: &str,
-    _rec: &ArchiveOpenRecord,
     detail: &WebArchiveDetail,
     active_snap: Option<&WebArchiveSnapshotRow>,
     formats: Option<&Formats>,
-    ui: Option<&ArchiveUiState>,
 ) -> El {
     let t = tok(cx);
     let item = &detail.item;
@@ -2685,6 +1710,25 @@ fn render_side_rail(
         snap_dl = snap_dl.child(rail_dl_row(cx, "Hash", &short_hash, false, true));
     }
 
+    let tags_value = if item.tags.is_empty() {
+        text("—")
+            .font(text_xs(weight::NORMAL))
+            .color(t.fg_tertiary)
+    } else {
+        let joined = item
+            .tags
+            .iter()
+            .map(|tg| format!("#{tg}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        text(joined)
+            .font(text_xs(weight::NORMAL))
+            .color(t.fg_accent)
+            .wrap()
+            .grow(1.0)
+            .min_w(0.0)
+    };
+
     snap_dl = snap_dl
         .child(
             row()
@@ -2695,15 +1739,9 @@ fn render_side_rail(
                     text("Tags")
                         .font(text_xs(weight::NORMAL))
                         .color(t.fg_secondary)
-                        .w(68.0)
-                        .pt(2.0),
+                        .w(68.0),
                 )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(render_tags_editor(cx, archive_id, &item.tags, ui, "rail")),
-                ),
+                .child(tags_value),
         )
         .child(rail_dl_row(
             cx,
@@ -2944,23 +1982,6 @@ fn render_side_rail(
             );
         }
         links_col = links_col.child(list_inner);
-
-        if links.len() > 12 {
-            let aid_all = archive_id.to_owned();
-            links_col = links_col.child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(format!("View all {} links", links.len())),
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                        .key(format!("webarchive/{archive_id}/rail-view-all-links")),
-                )
-                .h(24.0)
-                .px(6.0)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    select_tab(st, &aid_all, ArchiveViewerTab::Links, tx);
-                }),
-            );
-        }
         rail = rail.child(links_col);
     }
 
@@ -2982,153 +2003,6 @@ fn render_side_rail(
         .fill(t.bg_layer_1)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border_default)
         .child(rail)
-}
-
-/// Interactive tag pills + remove (`×`) + inline `+ tag` input (`WebArchiveUpdate`).
-fn render_tags_editor(
-    cx: &Cx<State>,
-    archive_id: &str,
-    tags: &[String],
-    ui: Option<&ArchiveUiState>,
-    scope: &str,
-) -> El {
-    let t = tok(cx);
-    let busy = ui.is_some_and(|u| u.tag_busy);
-    let input_open = ui.is_some_and(|u| u.tag_input_open);
-
-    let mut pills = row()
-        .key(format!("webarchive/{archive_id}/tags/{scope}"))
-        .w_full()
-        .gap(4.0)
-        .items_center()
-        .flex_wrap();
-
-    for tag in tags {
-        let aid_rm = archive_id.to_owned();
-        let tag_rm = tag.clone();
-        pills = pills.child(
-            row()
-                .key(format!("webarchive/{archive_id}/tag-pill/{scope}/{tag}"))
-                .h(22.0)
-                .pl(7.0)
-                .pr(4.0)
-                .gap(3.0)
-                .items_center()
-                .radius(radius::FULL)
-                .fill(t.bg_layer_2)
-                .child(
-                    text(format!("#{tag}"))
-                        .font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(t.fg_accent),
-                )
-                .child(
-                    button_with(
-                        cx,
-                        ButtonContent::Icon(icons::x(10.0, t.fg_tertiary)),
-                        ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                            .key(format!(
-                                "webarchive/{archive_id}/tag-remove/{scope}/{tag}"
-                            ))
-                            .disabled(busy)
-                            .a11y_label(format!("Remove tag {tag}")),
-                    )
-                    .size(16.0, 16.0)
-                    .radius(radius::FULL)
-                    .on_press(move |st: &mut State, tx: &mut Tx| {
-                        remove_tag(st, &aid_rm, tag_rm.clone(), tx);
-                    }),
-                ),
-        );
-    }
-
-    if input_open {
-        let tag_edit = ui.map(|u| &u.tag_edit).cloned().unwrap_or_default();
-        let aid_edit = archive_id.to_owned();
-        let aid_chg = archive_id.to_owned();
-        let aid_sub = archive_id.to_owned();
-        let aid_esc = archive_id.to_owned();
-        let input_key = format!("webarchive/{archive_id}/tag-input/{scope}");
-
-        pills = pills.child(
-            row()
-                .key(format!("webarchive/{archive_id}/tag-input-wrap/{scope}"))
-                .h(24.0)
-                .w(116.0)
-                .px(6.0)
-                .gap(4.0)
-                .items_center()
-                .radius(radius::SM)
-                .fill(t.bg_page)
-                .border(1.0, t.border_strong)
-                .child(
-                    text_input(&tag_edit, text_px(11.0, 14.0, weight::NORMAL))
-                        .key(input_key)
-                        .single_line()
-                        .align_y(Align::Center)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .color(t.fg_primary)
-                        .caret(t.fg_primary, t.fg_accent.alpha(0.25))
-                        .placeholder("add tag…", t.fg_tertiary)
-                        .on_edit(move |st: &mut State| {
-                            &mut st.viewers.webarchive.ui_mut(&aid_edit).tag_edit
-                        })
-                        .on_input_change(move |st: &mut State, tx: &mut Tx| {
-                            let val = st.viewers.webarchive.ui_mut(&aid_chg).tag_edit.text.clone();
-                            if let Some(r) = st.viewers.webarchive.by_id.get_mut(&aid_chg) {
-                                r.tag_draft = val;
-                            }
-                            tx.instant();
-                        })
-                        .on_submit(move |st: &mut State, tx: &mut Tx| {
-                            let raw = st.viewers.webarchive.ui_mut(&aid_sub).tag_edit.text.clone();
-                            add_tag(st, &aid_sub, &raw, tx);
-                        })
-                        .on_input_key(move |st: &mut State, k: &KeyEvent, tx: &mut Tx| {
-                            if k.key == Key::Escape {
-                                let u = st.viewers.webarchive.ui_mut(&aid_esc);
-                                u.tag_input_open = false;
-                                u.tag_edit.replace_text("");
-                                tx.instant();
-                                true
-                            } else {
-                                false
-                            }
-                        }),
-                ),
-        );
-    } else {
-        let aid_add = archive_id.to_owned();
-        let focus_key = format!("webarchive/{archive_id}/tag-input/{scope}");
-        pills = pills.child(
-            button_with(
-                cx,
-                ButtonContent::Children(vec![
-                    icons::plus(10.0, t.fg_tertiary),
-                    text("tag")
-                        .font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(t.fg_tertiary),
-                ]),
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                    .key(format!("webarchive/{archive_id}/tag-add-btn/{scope}"))
-                    .disabled(busy)
-                    .has_svg(true)
-                    .a11y_label("Add tag"),
-            )
-            .h(22.0)
-            .px(6.0)
-            .gap(2.0)
-            .radius(radius::FULL)
-            .border(1.0, t.border_default)
-            .on_press(move |st: &mut State, tx: &mut Tx| {
-                st.viewers.webarchive.ui_mut(&aid_add).tag_input_open = true;
-                tx.focus_when_shown(focus_key.clone(), true);
-                tx.instant();
-            }),
-        );
-    }
-
-    pills
 }
 
 /// Delete confirmation modal dialog (`Archive` or single `Snapshot`).

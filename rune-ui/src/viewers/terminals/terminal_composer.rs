@@ -1,8 +1,8 @@
-//! Docked terminal composer for live node terminals and PTY views.
+//! Docked terminal composer for live node terminals.
 //!
-//! Ports `crates/desktop/ui/src/components/cloud/TerminalComposer.tsx` plus direct PTY command
-//! composition backed by [`super::composer_model::ComposerHistory`] (`↑`/`↓` history recall and
-//! `Enter` send).
+//! Ports `crates/desktop/ui/src/components/cloud/TerminalComposer.tsx`:
+//! a terminal is never a chat session or a job — this composer only starts or messages
+//! agent sessions on the terminal's engine (`steer` if running, else `send_input`).
 
 use rune::{
     Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text, text_input,
@@ -12,7 +12,7 @@ use crate::app::{Route, State};
 use crate::icons;
 use crate::library::router::ViewHost;
 use crate::status::NoticeKind;
-use crate::theme::{radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{radius, text_px, text_sm, text_xs, tok, weight};
 use crate::ui::{ButtonProps, ButtonSize, ButtonVariant, button_with};
 use crate::wire::methods;
 use crate::wire::types::Delivery;
@@ -21,7 +21,6 @@ use super::composer_model::{
     create_session_options_for_terminal, sessions_for_engine, terminal_composer_placeholder,
     terminal_composer_ref, with_terminal_attachment,
 };
-use super::node_terminal;
 use super::store;
 
 /// Live assistant reply preview displayed above the docked terminal composer.
@@ -63,116 +62,9 @@ pub fn on_turn_finished(s: &mut State, session_id: &str) {
     }
 }
 
-/// Frozen seam entry point: render a direct command composer bound to `pty_id`.
-pub fn view(s: &State, cx: &mut Cx<State>, pty_id: &str) -> El {
-    let t = tok(cx);
-    let key = format!("pty:{pty_id}");
-    let editor = s
-        .viewers
-        .terminals
-        .composer_editors
-        .get(&key)
-        .cloned()
-        .unwrap_or_default();
-    let history_len = s
-        .viewers
-        .terminals
-        .composer_histories
-        .get(&key)
-        .map(|h| h.entries.len())
-        .unwrap_or(0);
-    let empty = editor.text.trim().is_empty();
-
-    let key_edit = key.clone();
-    let key_change = key.clone();
-    let key_preview = key.clone();
-    let pty_preview = pty_id.to_owned();
-    let key_send = key.clone();
-    let pty_send = pty_id.to_owned();
-
-    let input_el = text_input(&editor, text_xs_mono(weight::NORMAL))
-        .key(format!("term-composer/pty-input/{pty_id}"))
-        .label("Send command to terminal")
-        .w_full()
-        .min_w(0.0)
-        .min_h(28.0)
-        .max_h(112.0)
-        .px(8.0)
-        .py(5.0)
-        .color(t.fg_primary)
-        .placeholder("Type command… (Enter sends, Shift+Enter newline, ↑/↓ history)", t.fg_tertiary)
-        .reveal_caret_on_focus(true)
-        .on_edit(move |s: &mut State| {
-            s.viewers
-                .terminals
-                .composer_editors
-                .entry(key_edit.clone())
-                .or_default()
-        })
-        .on_input_change(move |s: &mut State, _tx: &mut Tx| {
-            if let Some(ed) = s.viewers.terminals.composer_editors.get(&key_change) {
-                s.viewers.terminals.composer_draft = ed.text.clone();
-            }
-            if let Some(hist) = s.viewers.terminals.composer_histories.get_mut(&key_change) {
-                hist.reset();
-            }
-        })
-        .on_key_preview(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            handle_command_keys(s, &key_preview, &pty_preview, None, ev, tx)
-        });
-
-    let send_btn = button_with(
-        cx,
-        vec![icons::arrow_up(
-            13.0,
-            if empty {
-                t.fg_tertiary
-            } else {
-                t.primary_foreground
-            },
-        )],
-        ButtonProps::new(
-            if empty {
-                ButtonVariant::Ghost
-            } else {
-                ButtonVariant::Default
-            },
-            ButtonSize::IconSm,
-        )
-        .key(format!("term-composer/pty-send/{pty_id}"))
-        .disabled(empty)
-        .has_svg(true),
-    )
-    .help("Send command (Enter)")
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        submit_pty_command(s, &key_send, &pty_send, tx);
-    });
-
-    let mut bar = row()
-        .key(format!("term-composer/pty/{pty_id}"))
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .px(10.0)
-        .py(6.0)
-        .fill(t.bg_layer_1)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .child(icons::terminal(13.0, t.fg_tertiary))
-        .child(el().grow(1.0).min_w(0.0).child(input_el));
-    if history_len > 0 {
-        bar = bar.child(
-            text(format!("{history_len} hist"))
-                .font(text_px(10.0, 14.0, weight::NORMAL))
-                .color(t.fg_tertiary),
-        );
-    }
-    bar.child(send_btn)
-}
-
 /// Full docked composer for a live node terminal (`/terminal/:engine/:shell`), porting
 /// `TerminalComposer.tsx` (collapsible glass pill, session selector scoped to the machine,
-/// reply preview bubble, session send + direct shell command mode with `↑`/`↓` history).
+/// reply preview bubble, and session send via `steer`/`send_input`).
 pub fn view_for_node(
     s: &State,
     cx: &mut Cx<State>,
@@ -206,19 +98,15 @@ pub fn view_for_node(
 
     // Collapsed pill state (`TerminalComposer.tsx` collapsed mode).
     if prefs.collapsed {
-        let pill_label = if prefs.command_mode {
-            "Command composer".to_owned()
-        } else {
-            selected_session
-                .map(|sess| {
-                    if sess.title.trim().is_empty() {
-                        sess.id.clone()
-                    } else {
-                        sess.title.clone()
-                    }
-                })
-                .unwrap_or_else(|| format!("Ask about {machine_name}"))
-        };
+        let pill_label = selected_session
+            .map(|sess| {
+                if sess.title.trim().is_empty() {
+                    sess.id.clone()
+                } else {
+                    sess.title.clone()
+                }
+            })
+            .unwrap_or_else(|| format!("Ask about {machine_name}"));
         let tk = term_key.clone();
         return row()
             .key(format!("term-composer/collapsed/{term_key}"))
@@ -248,11 +136,7 @@ pub fn view_for_node(
                         p.collapsed = false;
                         tx.instant();
                     })
-                    .child(if prefs.command_mode {
-                        icons::terminal(13.0, t.fg_accent)
-                    } else {
-                        icons::sparkles(13.0, t.fg_accent)
-                    })
+                    .child(icons::sparkles(13.0, t.fg_accent))
                     .child(
                         text(pill_label)
                             .font(text_xs(weight::MEDIUM))
@@ -370,7 +254,7 @@ pub fn view_for_node(
     }
 
     // 2. Session picker popover list (when open above the card).
-    if menu_open && !prefs.command_mode {
+    if menu_open {
         let tk_new = term_key.clone();
         let mut menu_rows = col()
             .key(format!("term-composer/session-menu/{term_key}"))
@@ -483,156 +367,44 @@ pub fn view_for_node(
         stack = stack.child(menu_rows);
     }
 
-    // 3. Top strip inside composer card: Mode switch + Session selector / Command hint + Collapse.
-    let tk_mode_sess = term_key.clone();
-    let tk_mode_cmd = term_key.clone();
-    let mode_toggle = row()
-        .key(format!("term-composer/mode/{term_key}"))
-        .items_center()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(radius::SM)
-        .fill(t.bg_layer_2.alpha(0.6))
-        .child(
-            row()
-                .key(format!("term-composer/mode-sess/{term_key}"))
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(if !prefs.command_mode {
-                    t.bg_layer_1
-                } else {
-                    Color::TRANSPARENT
-                })
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let p = s
-                        .viewers
-                        .terminals
-                        .terminal_prefs
-                        .entry(tk_mode_sess.clone())
-                        .or_default();
-                    p.command_mode = false;
-                    tx.instant();
-                })
-                .child(icons::bot(
-                    11.0,
-                    if !prefs.command_mode {
-                        t.fg_primary
-                    } else {
-                        t.fg_tertiary
-                    },
-                ))
-                .child(
-                    text("Session")
-                        .font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(if !prefs.command_mode {
-                            t.fg_primary
-                        } else {
-                            t.fg_tertiary
-                        }),
-                ),
-        )
-        .child(
-            row()
-                .key(format!("term-composer/mode-cmd/{term_key}"))
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(if prefs.command_mode {
-                    t.bg_layer_1
-                } else {
-                    Color::TRANSPARENT
-                })
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let p = s
-                        .viewers
-                        .terminals
-                        .terminal_prefs
-                        .entry(tk_mode_cmd.clone())
-                        .or_default();
-                    p.command_mode = true;
-                    s.viewers.terminals.composer_session_menu = None;
-                    tx.instant();
-                })
-                .child(icons::terminal(
-                    11.0,
-                    if prefs.command_mode {
-                        t.fg_primary
-                    } else {
-                        t.fg_tertiary
-                    },
-                ))
-                .child(
-                    text("Command")
-                        .font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(if prefs.command_mode {
-                            t.fg_primary
-                        } else {
-                            t.fg_tertiary
-                        }),
-                ),
-        );
-
+    // 3. Top strip inside composer card: Session selector + Open bound session + Collapse.
     let tk_menu = term_key.clone();
-    let session_chip = if prefs.command_mode {
-        let hist_count = s
-            .viewers
-            .terminals
-            .composer_histories
-            .get(&term_key)
-            .map(|h| h.entries.len())
-            .unwrap_or(0);
-        text(if hist_count > 0 {
-            format!("↑/↓ recall ({hist_count}) · Enter sends")
-        } else {
-            "Enter sends directly to shell".to_owned()
+    let session_label = selected_session
+        .map(|sess| {
+            if sess.title.trim().is_empty() {
+                sess.id.clone()
+            } else {
+                sess.title.clone()
+            }
         })
-        .font(text_px(11.0, 14.0, weight::NORMAL))
-        .color(t.fg_tertiary)
-    } else {
-        let label = selected_session
-            .map(|sess| {
-                if sess.title.trim().is_empty() {
-                    sess.id.clone()
-                } else {
-                    sess.title.clone()
-                }
-            })
-            .unwrap_or_else(|| "New session".to_owned());
-        row()
-            .key(format!("term-composer/session-chip/{term_key}"))
-            .items_center()
-            .gap(4.0)
-            .px(8.0)
-            .py(3.0)
-            .radius(radius::SM)
-            .fill(t.bg_layer_2.alpha(0.55))
-            .hover_fill(t.bg_layer_2)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.viewers.terminals.composer_session_menu.as_deref() == Some(tk_menu.as_str()) {
-                    s.viewers.terminals.composer_session_menu = None;
-                } else {
-                    s.viewers.terminals.composer_session_menu = Some(tk_menu.clone());
-                }
-                tx.instant();
-            })
-            .child(
-                text(label)
-                    .font(text_px(11.0, 14.0, weight::MEDIUM))
-                    .color(t.fg_secondary)
-                    .max_lines(1),
-            )
-            .child(icons::chevron_down(11.0, t.fg_tertiary))
-    };
+        .unwrap_or_else(|| "New session".to_owned());
+    let session_chip = row()
+        .key(format!("term-composer/session-chip/{term_key}"))
+        .items_center()
+        .gap(4.0)
+        .px(8.0)
+        .py(3.0)
+        .radius(radius::SM)
+        .fill(t.bg_layer_2.alpha(0.55))
+        .hover_fill(t.bg_layer_2)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if s.viewers.terminals.composer_session_menu.as_deref() == Some(tk_menu.as_str()) {
+                s.viewers.terminals.composer_session_menu = None;
+            } else {
+                s.viewers.terminals.composer_session_menu = Some(tk_menu.clone());
+            }
+            tx.instant();
+        })
+        .child(
+            text(session_label)
+                .font(text_px(11.0, 14.0, weight::MEDIUM))
+                .color(t.fg_secondary)
+                .max_lines(1),
+        )
+        .child(icons::chevron_down(11.0, t.fg_tertiary));
 
-    let open_bound_session_btn = selected_session.filter(|_| !prefs.command_mode).map(|sess| {
+    let open_bound_session_btn = selected_session.map(|sess| {
         let sid = sess.id.clone();
         button_with(
             cx,
@@ -672,18 +444,14 @@ pub fn view_for_node(
         .w_full()
         .items_center()
         .gap(6.0)
-        .child(mode_toggle)
         .child(session_chip)
         .children(open_bound_session_btn)
         .child(spacer())
         .child(collapse_btn);
 
-    // 4. Multiline text input + send button.
-    let placeholder = if prefs.command_mode {
-        "Write a shell command… (Enter sends, Shift+Enter newline, ↑/↓ history)".to_owned()
-    } else {
-        terminal_composer_placeholder(selected_session.map(|s| s.title.as_str()), &machine_name)
-    };
+    // 4. Multiline text input + send button (session send only).
+    let placeholder =
+        terminal_composer_placeholder(selected_session.map(|s| s.title.as_str()), &machine_name);
 
     let tk_edit = term_key.clone();
     let tk_change = term_key.clone();
@@ -692,21 +460,10 @@ pub fn view_for_node(
     let shell_keys = shell.to_owned();
     let title_keys = title.to_owned();
     let host_keys = host.clone();
-    let command_mode = prefs.command_mode;
 
-    let input_style = if command_mode {
-        text_xs_mono(weight::NORMAL)
-    } else {
-        text_sm(weight::NORMAL)
-    };
-
-    let input_el = text_input(&editor, input_style)
+    let input_el = text_input(&editor, text_sm(weight::NORMAL))
         .key(format!("term-composer/input/{term_key}"))
-        .label(if command_mode {
-            "Shell command"
-        } else {
-            "Message about terminal"
-        })
+        .label("Message about terminal")
         .w_full()
         .min_w(0.0)
         .min_h(32.0)
@@ -728,32 +485,18 @@ pub fn view_for_node(
             if let Some(ed) = s.viewers.terminals.composer_editors.get(&tk_change) {
                 s.viewers.terminals.composer_draft = ed.text.clone();
             }
-            if let Some(hist) = s.viewers.terminals.composer_histories.get_mut(&tk_change) {
-                hist.reset();
-            }
         })
         .on_key_preview(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            if command_mode {
-                handle_command_keys(
-                    s,
-                    &tk_keys,
-                    "",
-                    Some((eng_keys.as_str(), shell_keys.as_str())),
-                    ev,
-                    tx,
-                )
-            } else {
-                handle_session_keys(
-                    s,
-                    &tk_keys,
-                    &eng_keys,
-                    &shell_keys,
-                    &title_keys,
-                    &host_keys,
-                    ev,
-                    tx,
-                )
-            }
+            handle_session_keys(
+                s,
+                &tk_keys,
+                &eng_keys,
+                &shell_keys,
+                &title_keys,
+                &host_keys,
+                ev,
+                tx,
+            )
         });
 
     let tk_send = term_key.clone();
@@ -789,17 +532,9 @@ pub fn view_for_node(
         .disabled(send_disabled)
         .has_svg(true),
     )
-    .help(if command_mode {
-        "Send command to shell (Enter)"
-    } else {
-        "Send message (Enter)"
-    })
+    .help("Send message (Enter)")
     .on_press(move |s: &mut State, tx: &mut Tx| {
-        if command_mode {
-            submit_shell_command(s, &tk_send, &eng_send, &shell_send, tx);
-        } else {
-            send_terminal_message(s, &tk_send, &eng_send, &shell_send, &title_send, &host_send, tx);
-        }
+        send_terminal_message(s, &tk_send, &eng_send, &shell_send, &title_send, &host_send, tx);
     });
 
     let composer_card = col()
@@ -834,115 +569,7 @@ pub fn view_for_node(
         .child(stack)
 }
 
-/// Handle `Enter` (send), `Shift+Enter` (newline), and `↑`/`↓` (history recall) in command mode.
-fn handle_command_keys(
-    s: &mut State,
-    editor_key: &str,
-    pty_id: &str,
-    node_shell: Option<(&str, &str)>,
-    ev: &KeyEvent,
-    tx: &mut Tx,
-) -> bool {
-    if ev.mods.cmd || ev.mods.logo || ev.mods.ctrl || ev.mods.alt {
-        return false;
-    }
-    match ev.key {
-        Key::Enter if !ev.mods.shift => {
-            if let Some((engine, shell)) = node_shell {
-                submit_shell_command(s, editor_key, engine, shell, tx);
-            } else {
-                submit_pty_command(s, editor_key, pty_id, tx);
-            }
-            true
-        }
-        Key::Up => {
-            let current = s
-                .viewers
-                .terminals
-                .composer_editors
-                .get(editor_key)
-                .map(|e| e.text.clone())
-                .unwrap_or_default();
-            // Only cycle history when single-line or cursor is on first line.
-            let focus = s
-                .viewers
-                .terminals
-                .composer_editors
-                .get(editor_key)
-                .map(|e| e.focus)
-                .unwrap_or(0);
-            let on_first_line = !current[..focus.min(current.len())].contains('\n');
-            if !on_first_line {
-                return false;
-            }
-            let recalled = s
-                .viewers
-                .terminals
-                .composer_histories
-                .entry(editor_key.to_owned())
-                .or_default()
-                .prev(&current);
-            if let Some(next_text) = recalled {
-                let ed = s
-                    .viewers
-                    .terminals
-                    .composer_editors
-                    .entry(editor_key.to_owned())
-                    .or_default();
-                let len = next_text.len();
-                ed.replace_text(&next_text);
-                ed.set_caret(len);
-                tx.instant();
-                return true;
-            }
-            false
-        }
-        Key::Down => {
-            let current = s
-                .viewers
-                .terminals
-                .composer_editors
-                .get(editor_key)
-                .map(|e| e.text.clone())
-                .unwrap_or_default();
-            let focus = s
-                .viewers
-                .terminals
-                .composer_editors
-                .get(editor_key)
-                .map(|e| e.focus)
-                .unwrap_or(0);
-            let on_last_line = !current[focus.min(current.len())..].contains('\n');
-            if !on_last_line {
-                return false;
-            }
-            let recalled = s
-                .viewers
-                .terminals
-                .composer_histories
-                .entry(editor_key.to_owned())
-                .or_default()
-                .next();
-            if let Some(next_text) = recalled {
-                let ed = s
-                    .viewers
-                    .terminals
-                    .composer_editors
-                    .entry(editor_key.to_owned())
-                    .or_default();
-                let len = next_text.len();
-                ed.replace_text(&next_text);
-                ed.set_caret(len);
-                tx.instant();
-                return true;
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-/// Handle `Enter` (send) and `↑`/`↓` (history recall) in session chat mode.
+/// Handle `Enter` (send) in the docked terminal session composer (`Shift+Enter` inserts a newline).
 #[allow(clippy::too_many_arguments)]
 fn handle_session_keys(
     s: &mut State,
@@ -957,125 +584,11 @@ fn handle_session_keys(
     if ev.mods.cmd || ev.mods.logo || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
-    match ev.key {
-        Key::Enter if !ev.mods.shift => {
-            send_terminal_message(s, term_key, engine, shell, title, host, tx);
-            true
-        }
-        Key::Up => {
-            let current = s
-                .viewers
-                .terminals
-                .composer_editors
-                .get(term_key)
-                .map(|e| e.text.clone())
-                .unwrap_or_default();
-            if !current.is_empty() && current.contains('\n') {
-                return false;
-            }
-            if let Some(next_text) = s
-                .viewers
-                .terminals
-                .composer_histories
-                .entry(term_key.to_owned())
-                .or_default()
-                .prev(&current)
-            {
-                let ed = s
-                    .viewers
-                    .terminals
-                    .composer_editors
-                    .entry(term_key.to_owned())
-                    .or_default();
-                let len = next_text.len();
-                ed.replace_text(&next_text);
-                ed.set_caret(len);
-                tx.instant();
-                return true;
-            }
-            false
-        }
-        Key::Down => {
-            if let Some(next_text) = s
-                .viewers
-                .terminals
-                .composer_histories
-                .entry(term_key.to_owned())
-                .or_default()
-                .next()
-            {
-                let ed = s
-                    .viewers
-                    .terminals
-                    .composer_editors
-                    .entry(term_key.to_owned())
-                    .or_default();
-                let len = next_text.len();
-                ed.replace_text(&next_text);
-                ed.set_caret(len);
-                tx.instant();
-                return true;
-            }
-            false
-        }
-        _ => false,
+    if ev.key == Key::Enter && !ev.mods.shift {
+        send_terminal_message(s, term_key, engine, shell, title, host, tx);
+        return true;
     }
-}
-
-/// Send the current composer command line + `\r` directly to an owner node shell.
-fn submit_shell_command(s: &mut State, term_key: &str, engine: &str, shell: &str, tx: &mut Tx) {
-    let raw = s
-        .viewers
-        .terminals
-        .composer_editors
-        .get(term_key)
-        .map(|e| e.text.clone())
-        .unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    s.viewers
-        .terminals
-        .composer_histories
-        .entry(term_key.to_owned())
-        .or_default()
-        .push(trimmed.to_owned());
-    if let Some(ed) = s.viewers.terminals.composer_editors.get_mut(term_key) {
-        ed.replace_text("");
-        ed.set_caret(0);
-    }
-    let payload = format!("{trimmed}\r");
-    node_terminal::send_shell_bytes(s, engine, shell, payload.as_bytes());
-    tx.instant();
-}
-
-/// Send the current composer command line + `\r` directly to a PTY tile (`pty_id`).
-fn submit_pty_command(s: &mut State, editor_key: &str, pty_id: &str, tx: &mut Tx) {
-    let raw = s
-        .viewers
-        .terminals
-        .composer_editors
-        .get(editor_key)
-        .map(|e| e.text.clone())
-        .unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    s.viewers
-        .terminals
-        .composer_histories
-        .entry(editor_key.to_owned())
-        .or_default()
-        .push(trimmed.to_owned());
-    if let Some(ed) = s.viewers.terminals.composer_editors.get_mut(editor_key) {
-        ed.replace_text("");
-        ed.set_caret(0);
-    }
-    let payload = format!("{trimmed}\r");
-    node_terminal::send_pty_bytes(s, pty_id, payload.as_bytes());
-    tx.instant();
+    false
 }
 
 /// Send a message to the bound (or newly created) agent session on this terminal's engine,
@@ -1104,12 +617,6 @@ fn send_terminal_message(
         return;
     }
 
-    s.viewers
-        .terminals
-        .composer_histories
-        .entry(term_key.to_owned())
-        .or_default()
-        .push(trimmed.clone());
     if let Some(ed) = s.viewers.terminals.composer_editors.get_mut(term_key) {
         ed.replace_text("");
         ed.set_caret(0);

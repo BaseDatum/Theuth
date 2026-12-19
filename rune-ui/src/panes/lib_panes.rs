@@ -1793,8 +1793,30 @@ pub fn close_leaves(s: &mut State, ids: &[LeafId], remember: bool, by_layout: bo
         }
     }
 
+    let mut closed_deck_ids: Vec<String> = Vec::new();
     for leaf in ids {
         if let Some(tid) = tile_of(leaf) {
+            if let Some(tile) = s.panes.tiles.get(tid) {
+                if tile.kind == crate::panes::TileKind::Deck {
+                    if let Some(did) = tile
+                        .props
+                        .get("id")
+                        .or_else(|| tile.props.get("deckId"))
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                    {
+                        closed_deck_ids.push(did.to_owned());
+                    }
+                } else if tile.kind == crate::panes::TileKind::View {
+                    if let Some(path) = tile.props.get("path").and_then(|v| v.as_str()) {
+                        if let crate::library::router::LibraryRoute::DeckDetail { deck_id, .. } =
+                            crate::library::router::parse_route(path)
+                        {
+                            closed_deck_ids.push(deck_id);
+                        }
+                    }
+                }
+            }
             let pop_key = crate::panes::lib_popout::popout_label(
                 &crate::panes::PopoutTarget::Tile(tid.to_owned()),
             );
@@ -1805,6 +1827,45 @@ pub fn close_leaves(s: &mut State, ids: &[LeafId], remember: bool, by_layout: bo
     }
 
     mirror_from_workspace(s);
+
+    for deck_id in closed_deck_ids {
+        let on_main_route = match &s.route {
+            crate::app::Route::View(p) => matches!(
+                crate::library::router::parse_route(p),
+                crate::library::router::LibraryRoute::DeckDetail { deck_id: ref d, .. }
+                    if d == &deck_id
+            ),
+            _ => false,
+        };
+        let in_other_tile = s.panes.leaves.iter().any(|leaf| {
+            tile_of(leaf)
+                .and_then(|tid| s.panes.tiles.get(tid))
+                .is_some_and(|t| {
+                    (t.kind == crate::panes::TileKind::Deck
+                        && t.props
+                            .get("id")
+                            .or_else(|| t.props.get("deckId"))
+                            .and_then(|v| v.as_str())
+                            == Some(deck_id.as_str()))
+                        || (t.kind == crate::panes::TileKind::View
+                            && t.props
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|p| {
+                                    matches!(
+                                        crate::library::router::parse_route(p),
+                                        crate::library::router::LibraryRoute::DeckDetail {
+                                            deck_id: ref d,
+                                            ..
+                                        } if d == &deck_id
+                                    )
+                                }))
+                })
+        });
+        if !on_main_route && !in_other_tile {
+            crate::deck::store::close_deck_without_tx(s, &deck_id);
+        }
+    }
 
     // Apply neighbor continuity if calculated.
     if let Some(nf) = neighbor_for_focus.filter(|n| s.panes.leaves.contains(n)) {

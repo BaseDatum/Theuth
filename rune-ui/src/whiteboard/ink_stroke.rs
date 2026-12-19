@@ -18,7 +18,7 @@ use super::ink_pack::{
 use super::model::{Board, Card, InkColour, InkStroke, InkTool, Viewport};
 
 /// Minimum share of a stroke's length inside a card to anchor to it (`anchor.ts::ANCHOR_SHARE`).
-pub const ANCHOR_SHARE: f64 = 0.6;
+pub const ANCHOR_SHARE: f64 = super::geom::ANCHOR_SHARE;
 
 /// Default stroke widths per ink tool (`render.ts::DEFAULT_WIDTH`).
 pub const DEFAULT_PEN_WIDTH: f64 = 2.8;
@@ -733,81 +733,21 @@ pub fn stroke_hits_segment(
 // Anchoring & committed stroke construction (`ink/anchor.ts` + `ink/stroke.ts`)
 // ---------------------------------------------------------------------------
 
-/// Length of segment `a -> b` clipped inside axis-aligned box `r` (Liang-Barsky, `anchor.ts`).
+/// Length of segment `a -> b` clipped inside axis-aligned box `r` (delegates to `geom::clipped_length`).
 pub fn clipped_length(ax: f64, ay: f64, bx: f64, by: f64, r: [f64; 4]) -> f64 {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let mut t0 = 0.0_f64;
-    let mut t1 = 1.0_f64;
-    let edges = [
-        (-dx, ax - r[0]),
-        (dx, r[0] + r[2] - ax),
-        (-dy, ay - r[1]),
-        (dy, r[1] + r[3] - ay),
-    ];
-    for (p, q) in edges {
-        if p == 0.0 {
-            if q < 0.0 {
-                return 0.0;
-            }
-            continue;
-        }
-        let t = q / p;
-        if p < 0.0 {
-            if t > t1 {
-                return 0.0;
-            }
-            if t > t0 {
-                t0 = t;
-            }
-        } else {
-            if t < t0 {
-                return 0.0;
-            }
-            if t < t1 {
-                t1 = t;
-            }
-        }
-    }
-    dx.hypot(dy) * (t1 - t0).max(0.0)
+    super::geom::clipped_length(ax, ay, bx, by, r)
 }
 
-/// Share of a polyline's length inside box `r` (`anchor.ts::shareInside`).
+/// Share of a polyline's length inside box `r` (delegates to `geom::share_inside`).
 pub fn share_inside(pts: &[Pt4], r: [f64; 4]) -> f64 {
-    let mut total = 0.0;
-    let mut inside = 0.0;
-    for win in pts.windows(2) {
-        let (ax, ay) = (win[0][0], win[0][1]);
-        let (bx, by) = (win[1][0], win[1][1]);
-        total += (bx - ax).hypot(by - ay);
-        inside += clipped_length(ax, ay, bx, by, r);
-    }
-    if total == 0.0 {
-        if let Some(p) = pts.first()
-            && p[0] >= r[0]
-            && p[0] <= r[0] + r[2]
-            && p[1] >= r[1]
-            && p[1] <= r[1] + r[3]
-        {
-            return 1.0;
-        }
-        return 0.0;
-    }
-    inside / total
+    let pts3: Vec<[f64; 3]> = pts.iter().map(|&[x, y, p, _]| [x, y, p]).collect();
+    super::geom::share_inside(&pts3, r)
 }
 
-/// The card a world-space stroke anchors to (`>= 60%` of length, highest `z` on ties).
+/// The card a world-space stroke anchors to (`>= 60%` of length, highest `z` on ties; delegates to `geom::anchor_card_of`).
 pub fn anchor_of<'a>(pts: &[Pt4], cards: impl Iterator<Item = &'a Card>) -> Option<&'a Card> {
-    let mut best: Option<&'a Card> = None;
-    for c in cards {
-        if share_inside(pts, card_box(c)) < ANCHOR_SHARE {
-            continue;
-        }
-        if best.is_none_or(|b| c.z > b.z) {
-            best = Some(c);
-        }
-    }
-    best
+    let pts3: Vec<[f64; 3]> = pts.iter().map(|&[x, y, p, _]| [x, y, p]).collect();
+    super::geom::anchor_card_of(&pts3, cards)
 }
 
 /// Cards whose bounding box intersects `bb` (`anchor.ts::touching`).
@@ -818,63 +758,23 @@ pub fn touching_cards<'a>(
     cards.filter(|c| box_intersects(bb, card_box(c))).collect()
 }
 
-/// Free stroke IDs whose box touches exactly one card and that card is in `moved_ids` (`anchor.ts::ridersOfMoved`).
+/// Free stroke IDs whose box touches exactly one card and that card is in `moved_ids` (delegates to `geom::riders_of_moved`).
 pub fn riders_of_moved(
     board: &Board,
     moved_ids: &BTreeSet<String>,
     card_of: impl Fn(&str) -> Option<&str>,
-    bb_of: impl Fn(&InkStroke) -> [f64; 4],
+    _bb_of: impl Fn(&InkStroke) -> [f64; 4],
 ) -> Vec<String> {
-    if moved_ids.is_empty() {
-        return Vec::new();
-    }
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut count = 0usize;
-    for id in moved_ids {
-        if let Some(c) = board.cards.get(id) {
-            count += 1;
-            min_x = min_x.min(c.x);
-            min_y = min_y.min(c.y);
-            max_x = max_x.max(c.x + c.w);
-            max_y = max_y.max(c.y + c.h);
-        }
-    }
-    if count == 0 {
-        return Vec::new();
-    }
-    let moved_union = [min_x, min_y, max_x - min_x, max_y - min_y];
-    let cards: Vec<&Card> = board.cards.values().collect();
-    let mut out = Vec::new();
-    for s in board.ink.values() {
-        if card_of(&s.id).is_some() {
-            continue;
-        }
-        let bb = bb_of(s);
-        if !box_intersects(bb, moved_union) {
-            continue;
-        }
-        let mut hit_id: Option<&str> = None;
-        let mut multi = false;
-        for c in &cards {
-            if box_intersects(bb, card_box(c)) {
-                if hit_id.is_some() {
-                    multi = true;
-                    break;
-                }
-                hit_id = Some(c.id.as_str());
-            }
-        }
-        if !multi
-            && let Some(hid) = hit_id
-            && moved_ids.contains(hid)
-        {
-            out.push(s.id.clone());
-        }
-    }
-    out
+    let anchored_stroke_ids: BTreeSet<String> = board
+        .ink
+        .keys()
+        .filter(|sid| card_of(sid).is_some())
+        .cloned()
+        .collect();
+    super::geom::riders_of_moved(board, moved_ids, &anchored_stroke_ids)
+        .into_iter()
+        .map(|(sid, _cid)| sid)
+        .collect()
 }
 
 /// Complete built stroke ready for `Board::ink`, metadata store, and Yjs `ink` map (`ink/stroke.ts`).

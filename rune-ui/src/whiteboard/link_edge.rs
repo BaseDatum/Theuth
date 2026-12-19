@@ -152,29 +152,37 @@ pub fn view_links(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                 .non_scaling_strokes(true),
         );
 
-        // Interactive hit handles along curve (25%, 50%, 75%) so clicking anywhere selects the link
+        // Screen-constant 12px half-width (24px band) hit targets sampled along the Bezier curve
+        // so clicking anywhere within 12 screen px of the link selects it at any zoom level.
+        let suppress_chrome = super::whiteboard_view::board_chrome(doc_id).present_mode
+            || ob.tool == super::WhiteboardTool::Hand;
         let mid = eval_cubic(p0, c1, c2, p3, 0.5);
-        for (idx, t_param) in [(0usize, 0.25_f32), (2usize, 0.75_f32)] {
+        let approx_screen_len = ((p3[0] - p0[0]).hypot(p3[1] - p0[1]) * zoom).max(24.0);
+        let hit_steps = ((approx_screen_len / 18.0).ceil() as usize).clamp(4, 24);
+        let hit_d_world = (24.0 / zoom).clamp(10.0, 240.0);
+        let hit_r_world = hit_d_world * 0.5;
+        for idx in 1..hit_steps {
+            let t_param = idx as f32 / hit_steps as f32;
+            if (t_param - 0.5).abs() < 0.04 {
+                continue;
+            }
             let pt = eval_cubic(p0, c1, c2, p3, t_param);
             let doc_sel = doc_id.to_string();
             let lid_sel = link.id.clone();
             layer = layer.child(
                 el()
                     .key(format!("wb:{doc_id}:link:hit:{}:{idx}", link.id))
-                    .absolute(pt[0], pt[1])
-                    .screen_box(true)
-                    .size(20.0, 20.0)
-                    .offset(-10.0, -10.0)
-                    .radius(10.0)
+                    .absolute(pt[0] - hit_r_world, pt[1] - hit_r_world)
+                    .size(hit_d_world, hit_d_world)
+                    .radius(hit_r_world)
                     .cursor(Cursor::Pointer)
-                    .hover_fill(t.fg_accent.alpha(0.14))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         select_link(s, &doc_sel, &lid_sel, tx.mods().shift);
                     }),
             );
         }
 
-        // Midpoint label pill (or subtle interactive hit pill when unlabelled)
+        // Midpoint label pill (or transparent 24px screen-constant hit disc when unlabelled)
         let editing_this_label = editing_session.as_ref().and_then(|ed| {
             if matches!(&ed.target, InlineEditTarget::LinkLabel { link_id } if link_id == &link.id)
             {
@@ -194,8 +202,8 @@ pub fn view_links(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         );
         layer = layer.child(label_el);
 
-        // Floating LinkToolbar when selected (screen-sized, sits above midpoint)
-        if is_selected {
+        // Floating LinkToolbar when selected (selection-driven only; suppressed in Hand/Present)
+        if is_selected && !suppress_chrome {
             let toolbar = build_link_toolbar(doc_id, link, mid, editing_this_label.is_some(), &t);
             layer = layer.child(toolbar);
         }

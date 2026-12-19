@@ -201,6 +201,21 @@ pub fn ensure_loaded(s: &mut State, doc_id: &str, tx: &mut Tx) {
     s.viewers.notes.active_doc_id = Some(doc_id.to_owned());
     let _ = s.viewers.notes.ui_mut(doc_id);
     crate::doc_sync::ensure_open(s, doc_id, tx);
+    let is_board = s
+        .viewers
+        .notes
+        .docs
+        .iter()
+        .find(|d| d.id == doc_id)
+        .is_some_and(|d| d.kind == DocKind::Board)
+        || s.doc_sync
+            .channels
+            .get(doc_id)
+            .and_then(|c| c.meta.as_ref())
+            .is_some_and(|m| m.kind == "board");
+    if is_board {
+        crate::viewers::board::ensure_verified(s, doc_id);
+    }
 
     // Sync home/server/dual metadata from `DocOpen` if not already known.
     let need_meta = s

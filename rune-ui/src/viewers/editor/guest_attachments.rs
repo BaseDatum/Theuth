@@ -1,28 +1,18 @@
-//! Shared/guest document attachment resolver (LRU cache over `DocGetAttachment`)
-//! and compact attachment chip strip.
+//! Shared/guest document attachment resolver (LRU cache over `DocGetAttachment`).
 //!
 //! Owned by lane `viewer-editor-chrome`.
-//! Port of `crates/desktop/ui/src/components/editor/guestAttachments.ts` plus the
-//! compact document attachment strip UI.
-
-#![allow(dead_code, unused_imports, unused_variables)]
+//! Port of `crates/desktop/ui/src/components/editor/guestAttachments.ts` (pure data-layer
+//! resolver; React renders no separate attachment chip strip).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use base64::Engine as _;
-use rune::{
-    Cursor, Cx, El, FileDialogOptions, ImageLimits, Pixels, Side, Tx, el, row, text,
-};
+use rune::{Cx, El, FileDialogOptions, ImageLimits, Pixels, Tx};
 
 use crate::app::State;
-use crate::icons;
-use crate::theme::{radius, text_xs, text_xs_mono, tok, weight};
-use crate::ui::{TooltipOptions, tooltip_with};
 use crate::wire::methods;
-
-use super::blocks::{DocBlock, DocBlockKind};
 
 /// Default maximum cached attachment payloads across documents (matches `DEFAULT_LRU_MAX` in
 /// `guestAttachments.ts`).
@@ -150,7 +140,6 @@ impl CacheKey {
 #[derive(Clone)]
 struct CachedAttachment {
     bytes: Vec<u8>,
-    mime: String,
     pixels: Option<Pixels>,
 }
 
@@ -296,10 +285,9 @@ pub fn last_error(doc_id: &str, url: &str) -> Option<String> {
 /// Inserts pre-decoded attachment bytes into the LRU cache (useful for seeding or tests).
 pub fn put_cached_bytes(doc_id: &str, url: &str, bytes: Vec<u8>, pixels: Option<Pixels>) {
     let key = CacheKey::new(doc_id, url);
-    let mime = mime_for_path(url).to_owned();
     ATTACHMENT_CACHE.with(|c| {
         c.borrow_mut()
-            .insert(key, CachedAttachment { bytes, mime, pixels });
+            .insert(key, CachedAttachment { bytes, pixels });
     });
 }
 
@@ -370,14 +358,7 @@ pub fn fetch_attachment(s: &State, doc_id: &str, url: &str) {
                                 let mut cache = c.borrow_mut();
                                 match decoded_res {
                                     Ok((bytes, pixels)) => {
-                                        cache.insert(
-                                            key_bg,
-                                            CachedAttachment {
-                                                bytes,
-                                                mime: mime.clone(),
-                                                pixels,
-                                            },
-                                        );
+                                        cache.insert(key_bg, CachedAttachment { bytes, pixels });
                                     }
                                     Err(err) => {
                                         cache.record_failure(&key_bg, err);
@@ -402,7 +383,7 @@ pub fn fetch_attachment(s: &State, doc_id: &str, url: &str) {
 
 /// Prompts the user for a save location and writes attachment bytes off-thread.
 /// Fetches via `DocGetAttachment` on demand when the attachment is not yet in the LRU cache.
-pub fn save_attachment(s: &State, doc_id: &str, url: &str, suggested_name: &str, tx: &mut Tx) {
+pub fn save_attachment(_s: &State, doc_id: &str, url: &str, suggested_name: &str, tx: &mut Tx) {
     let file_name = if suggested_name.trim().is_empty() {
         basename_for_url(url)
     } else {
@@ -511,11 +492,7 @@ pub fn save_attachment(s: &State, doc_id: &str, url: &str, suggested_name: &str,
                                         ATTACHMENT_CACHE.with(|c| {
                                             c.borrow_mut().insert(
                                                 key_bg,
-                                                CachedAttachment {
-                                                    bytes,
-                                                    mime: mime.clone(),
-                                                    pixels,
-                                                },
+                                                CachedAttachment { bytes, pixels },
                                             );
                                         });
                                     }
@@ -553,258 +530,8 @@ fn write_bytes_bg(dest: PathBuf, bytes: Vec<u8>) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Document attachment extraction
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-struct AttachmentChip {
-    block_id: String,
-    url: String,
-    name: String,
-    size: Option<u64>,
-    is_image: bool,
-}
-
-fn collect_attachments(blocks: &[DocBlock], out: &mut Vec<AttachmentChip>) {
-    for block in blocks {
-        match &block.kind {
-            DocBlockKind::File { url, name, size } => {
-                if !url.is_empty() || !name.is_empty() {
-                    let display_name = if name.trim().is_empty() {
-                        basename_for_url(url)
-                    } else {
-                        name.trim().to_owned()
-                    };
-                    out.push(AttachmentChip {
-                        block_id: block.id.clone(),
-                        url: url.clone(),
-                        name: display_name,
-                        size: (*size > 0).then_some(*size),
-                        is_image: is_image_path(url) || is_image_path(name),
-                    });
-                }
-            }
-            DocBlockKind::Image { url, caption } if is_attachment_path(url) => {
-                let display_name = if !caption.trim().is_empty() {
-                    caption.trim().to_owned()
-                } else {
-                    basename_for_url(url)
-                };
-                out.push(AttachmentChip {
-                    block_id: block.id.clone(),
-                    url: url.clone(),
-                    name: display_name,
-                    size: None,
-                    is_image: true,
-                });
-            }
-            _ => {}
-        }
-        if !block.children.is_empty() {
-            collect_attachments(&block.children, out);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Frozen seam: compact attachment chip strip `view`
-// ---------------------------------------------------------------------------
-
-/// Renders the compact attachment chip strip for shared/guest-attached files on `doc_id`.
-///
-/// Returns `None` when the document has no file blocks or guest attachment images.
-pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
-    let doc = s.viewers.editor.docs.get(doc_id)?;
-    let mut items = Vec::new();
-    collect_attachments(&doc.blocks, &mut items);
-    if items.is_empty() {
-        return None;
-    }
-
-    let t = tok(cx);
-    let count = items.len();
-    let base_key = format!("editor-guest-attachments:{doc_id}");
-
-    let header_badge = row()
-        .key(format!("{base_key}/badge"))
-        .items_center()
-        .gap(4.0)
-        .shrink_by(0.0)
-        .child(icons::paperclip(12.0, t.fg_tertiary))
-        .child(
-            text("Attachments")
-                .font(text_xs(weight::MEDIUM))
-                .color(t.fg_tertiary),
-        )
-        .child(
-            el()
-                .px(5.0)
-                .py(1.0)
-                .radius(radius::FULL)
-                .fill(t.bg_layer_2)
-                .border(1.0, t.border_subtle)
-                .child(
-                    text(count.to_string())
-                        .font(text_xs_mono(weight::MEDIUM))
-                        .color(t.fg_secondary),
-                ),
-        );
-
-    let mut strip = row()
-        .key(format!("{base_key}/strip"))
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .gap(6.0)
-        .scroll_x();
-
-    for (idx, item) in items.into_iter().enumerate() {
-        let cached_len = resolve_cached_len(doc_id, &item.url);
-        let loading = is_loading(doc_id, &item.url);
-        let err = last_error(doc_id, &item.url);
-
-        let size_label = if loading {
-            Some("Loading…".to_owned())
-        } else if err.is_some() {
-            Some("Retry".to_owned())
-        } else {
-            item.size
-                .or_else(|| cached_len.map(|n| n as u64))
-                .map(format_bytes)
-        };
-
-        let icon_color = if err.is_some() {
-            t.status_danger_fg
-        } else if item.is_image {
-            t.fg_accent
-        } else {
-            t.fg_secondary
-        };
-        let chip_icon = if item.is_image {
-            icons::image(12.0, icon_color)
-        } else {
-            icons::file(12.0, icon_color)
-        };
-
-        let chip_border = if err.is_some() {
-            t.status_danger_border
-        } else {
-            t.border_subtle
-        };
-        let chip_fill = if err.is_some() {
-            t.status_danger_bg
-        } else {
-            t.bg_layer_2
-        };
-
-        let doc_click = doc_id.to_owned();
-        let url_click = item.url.clone();
-        let name_click = item.name.clone();
-        let is_img = item.is_image;
-
-        let mut chip_body = row()
-            .key(format!("{base_key}/chip-{idx}-{}", item.block_id))
-            .role("button")
-            .label(format!("Attachment {}", item.name))
-            .shrink_by(0.0)
-            .items_center()
-            .gap(5.0)
-            .h(24.0)
-            .px(8.0)
-            .radius(radius::MD)
-            .fill(chip_fill)
-            .border(1.0, chip_border)
-            .hover(t.bg_layer_3)
-            .hover_border(t.border_default)
-            .cursor(Cursor::Pointer)
-            .press_on_return()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if is_img {
-                    super::image_lightbox::open_for_doc(s, &doc_click, &url_click, tx);
-                } else if is_attachment_path(&url_click)
-                    && resolve_cached_bytes(&doc_click, &url_click).is_none()
-                    && !is_loading(&doc_click, &url_click)
-                {
-                    fetch_attachment(s, &doc_click, &url_click);
-                    save_attachment(s, &doc_click, &url_click, &name_click, tx);
-                } else {
-                    save_attachment(s, &doc_click, &url_click, &name_click, tx);
-                }
-            })
-            .child(chip_icon)
-            .child(
-                text(item.name.clone())
-                    .font(text_xs(weight::MEDIUM))
-                    .color(if err.is_some() {
-                        t.status_danger_fg
-                    } else {
-                        t.fg_primary
-                    })
-                    .max_w(160.0)
-                    .truncate(),
-            );
-
-        if let Some(sz) = size_label {
-            chip_body = chip_body.child(
-                text(sz)
-                    .font(text_xs_mono(weight::NORMAL))
-                    .color(if err.is_some() {
-                        t.status_danger_fg
-                    } else {
-                        t.fg_tertiary
-                    }),
-            );
-        }
-
-        // Compact download action button inside each chip.
-        let doc_dl = doc_id.to_owned();
-        let url_dl = item.url.clone();
-        let name_dl = item.name.clone();
-        let dl_btn = el()
-            .key(format!("{base_key}/dl-{idx}-{}", item.block_id))
-            .role("button")
-            .label(format!("Download {}", item.name))
-            .size(18.0, 18.0)
-            .center()
-            .radius(radius::SM)
-            .hover(t.bg_layer_1)
-            .cursor(Cursor::Pointer)
-            .press_on_return()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                save_attachment(s, &doc_dl, &url_dl, &name_dl, tx);
-            })
-            .child(icons::download(11.0, t.fg_tertiary));
-
-        chip_body = chip_body.child(dl_btn);
-
-        let tip = if let Some(ref e) = err {
-            format!("{} — {} (click to retry)", item.name, e)
-        } else if is_img {
-            format!("{} — click to preview", item.name)
-        } else {
-            format!("{} — click to download", item.name)
-        };
-
-        strip = strip.child(tooltip_with(
-            chip_body,
-            tip,
-            TooltipOptions::default().side(Side::Bottom).delay_secs(0.35),
-        ));
-    }
-
-    Some(
-        row()
-            .key(base_key)
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(8.0)
-            .px(12.0)
-            .py(6.0)
-            .fill(t.bg_layer_1.alpha(0.75))
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-            .child(header_badge)
-            .child(strip),
-    )
+/// Frozen seam kept for signature compatibility; React `guestAttachments.ts` is a pure
+/// data-layer resolver with no chip strip UI.
+pub fn view(_s: &State, _cx: &mut Cx<State>, _doc_id: &str) -> Option<El> {
+    None
 }

@@ -54,9 +54,6 @@ pub struct TerminalSessionPrefs {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub collapsed: bool,
-    /// Optional direct-shell command-composer toggle (sends raw command lines + Enter directly to
-    /// the PTY with `ComposerHistory` `↑`/`↓` recall instead of messaging an agent session).
-    pub command_mode: bool,
 }
 
 /// Canonical `(engine, shell)` key (`store/terminals.ts:terminalKey`).

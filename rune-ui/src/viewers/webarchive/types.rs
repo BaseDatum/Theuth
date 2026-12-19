@@ -11,7 +11,7 @@ use rune::Color;
 
 use crate::theme::Tok;
 use crate::viewers::webarchive::ArchiveViewerTab;
-use crate::wire::types::{CaptureVia, FormatEntry, Formats, WebArchiveFormatPayload};
+use crate::wire::types::{FormatEntry, Formats, WebArchiveFormatPayload};
 
 /// Authoritative no-script, no-network CSP for archived HTML views (design doc 252 §10.1).
 pub const STRICT_WEBARCHIVE_CSP: &str = "default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline' data:; frame-src data:; form-action 'none'; base-uri 'none'";
@@ -75,51 +75,6 @@ impl ArchiveFormatTab {
             Self::Links => "Links",
             Self::Metadata => "Metadata",
             Self::Raw => "Raw",
-        }
-    }
-}
-
-/// Which raw representation is shown inside the `Raw` (`ArchiveViewerTab::Text`) tab.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RawFormatSource {
-    #[default]
-    PageHtml,
-    ReaderHtml,
-    ReaderMd,
-    ManifestJson,
-}
-
-impl RawFormatSource {
-    pub const ALL: [Self; 4] = [
-        Self::PageHtml,
-        Self::ReaderHtml,
-        Self::ReaderMd,
-        Self::ManifestJson,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::PageHtml => "Page HTML",
-            Self::ReaderHtml => "Reader HTML",
-            Self::ReaderMd => "Reader Markdown",
-            Self::ManifestJson => "Manifest JSON",
-        }
-    }
-
-    pub const fn syntax_lang(self) -> &'static str {
-        match self {
-            Self::PageHtml | Self::ReaderHtml => "html",
-            Self::ReaderMd => "markdown",
-            Self::ManifestJson => "json",
-        }
-    }
-
-    pub const fn rpc_format(self) -> Option<&'static str> {
-        match self {
-            Self::PageHtml => Some(FORMAT_PAGE_HTML),
-            Self::ReaderHtml => Some(FORMAT_READER_HTML),
-            Self::ReaderMd => Some(FORMAT_READER_MD),
-            Self::ManifestJson => None,
         }
     }
 }
@@ -333,17 +288,6 @@ pub fn capture_source_label(source: &str) -> &str {
         "tile" => "web view tile",
         "" => "url",
         other => other,
-    }
-}
-
-/// Human-readable label for manifest `via` capture mechanism.
-pub fn capture_via_label(via: CaptureVia) -> &'static str {
-    match via {
-        CaptureVia::Fetch => "HTTP fetch",
-        CaptureVia::Obscura => "Headless browser (obscura)",
-        CaptureVia::TileDom => "Live web view tile DOM",
-        CaptureVia::SafariDom => "Safari Share Extension DOM",
-        CaptureVia::Upload => "Direct upload / import",
     }
 }
 

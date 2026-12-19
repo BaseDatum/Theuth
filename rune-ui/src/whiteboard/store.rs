@@ -48,7 +48,7 @@ pub enum WbMode {
 impl WbMode {
     pub fn from_tool(tool: WhiteboardTool) -> Self {
         match tool {
-            WhiteboardTool::Pen | WhiteboardTool::Marker => Self::Draw,
+            WhiteboardTool::Pen | WhiteboardTool::FineLiner | WhiteboardTool::Marker => Self::Draw,
             WhiteboardTool::Lasso => Self::Lasso,
             WhiteboardTool::Eraser => Self::Erase,
             _ => Self::Browse,
@@ -414,15 +414,19 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    let (present_dirty, present_pending) = super::whiteboard_view::poll_present_cursors();
+
     if still_animating {
         tx.wake_after_key(wake_keys::WHITEBOARD_SHIMMER, Duration::from_millis(16));
-    } else if any_finished {
+    } else if present_pending {
+        tx.wake_after_key(wake_keys::WHITEBOARD_SHIMMER, Duration::from_millis(250));
+    } else if any_finished || present_dirty {
         tx.cancel_wake(wake_keys::WHITEBOARD_SHIMMER);
     }
 
     let ink_dirty = super::ink::poll_ink_idle(s, _now, tx);
 
-    dirty || ink_dirty
+    dirty || present_dirty || ink_dirty
 }
 
 // ============================================================================
@@ -571,6 +575,7 @@ pub fn set_tool(s: &mut State, doc_id: &str, tool: WhiteboardTool) {
         v.mode = WbMode::from_tool(tool);
         match tool {
             WhiteboardTool::Pen => v.draw_tool = InkTool::Pen,
+            WhiteboardTool::FineLiner => v.draw_tool = InkTool::Monoline,
             WhiteboardTool::Marker => v.draw_tool = InkTool::Highlighter,
             _ => {}
         }

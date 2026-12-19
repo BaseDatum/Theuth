@@ -48,12 +48,15 @@ pub struct DocBlock {
 }
 
 /// Extra per-block metadata not carried directly on the frozen `DocBlock` struct
-/// (e.g. image preview width, file caption, table cells).
+/// (e.g. image preview width, file caption, table cells, alignment, text/bg color).
 #[derive(Clone, Debug, Default)]
 pub struct BlockExtra {
     pub preview_width: Option<f32>,
     pub file_caption: Option<String>,
     pub table_rows: Vec<Vec<String>>,
+    pub text_alignment: Option<String>,
+    pub text_color: Option<String>,
+    pub background_color: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -383,9 +386,19 @@ fn decode_content_element<T: ReadTxn>(
         _ => (DocBlockKind::Paragraph, extract_inline_text(txn, el)),
     };
 
+    extra.text_alignment = attr_str(txn, el, "textAlignment")
+        .filter(|s| matches!(s.as_str(), "left" | "center" | "right" | "justify"));
+    extra.text_color = attr_str(txn, el, "textColor")
+        .filter(|s| !s.is_empty() && s != "default");
+    extra.background_color = attr_str(txn, el, "backgroundColor")
+        .filter(|s| !s.is_empty() && s != "default");
+
     if extra.preview_width.is_some()
         || extra.file_caption.is_some()
         || !extra.table_rows.is_empty()
+        || extra.text_alignment.is_some()
+        || extra.text_color.is_some()
+        || extra.background_color.is_some()
     {
         extras.insert(id.clone(), extra);
     }
@@ -627,6 +640,25 @@ fn write_slice_into_group(
     }
 }
 
+fn apply_common_block_attrs(
+    txn: &mut TransactionMut,
+    el: &XmlElementRef,
+    extra: Option<&BlockExtra>,
+) {
+    let Some(ex) = extra else {
+        return;
+    };
+    if let Some(ref align) = ex.text_alignment {
+        el.insert_attribute(txn, "textAlignment", align.as_str());
+    }
+    if let Some(ref tc) = ex.text_color {
+        el.insert_attribute(txn, "textColor", tc.as_str());
+    }
+    if let Some(ref bg) = ex.background_color {
+        el.insert_attribute(txn, "backgroundColor", bg.as_str());
+    }
+}
+
 fn write_block_content(
     txn: &mut TransactionMut,
     container: &XmlElementRef,
@@ -636,6 +668,7 @@ fn write_block_content(
     match &block.kind {
         DocBlockKind::Paragraph => {
             let el = container.push_back(txn, XmlElementPrelim::empty("paragraph"));
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
@@ -643,18 +676,21 @@ fn write_block_content(
         DocBlockKind::Heading(level) => {
             let el = container.push_back(txn, XmlElementPrelim::empty("heading"));
             el.insert_attribute(txn, "level", (*level).clamp(1, 3).to_string());
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
         }
         DocBlockKind::BulletListItem => {
             let el = container.push_back(txn, XmlElementPrelim::empty("bulletListItem"));
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
         }
         DocBlockKind::NumberedListItem => {
             let el = container.push_back(txn, XmlElementPrelim::empty("numberedListItem"));
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
@@ -662,12 +698,14 @@ fn write_block_content(
         DocBlockKind::CheckListItem { checked } => {
             let el = container.push_back(txn, XmlElementPrelim::empty("checkListItem"));
             el.insert_attribute(txn, "checked", if *checked { "true" } else { "false" });
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
         }
         DocBlockKind::Quote => {
             let el = container.push_back(txn, XmlElementPrelim::empty("quote"));
+            apply_common_block_attrs(txn, &el, extra);
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }
@@ -698,6 +736,7 @@ fn write_block_content(
             if let Some(pw) = extra.and_then(|e| e.preview_width) {
                 el.insert_attribute(txn, "previewWidth", (pw.round() as i32).to_string());
             }
+            apply_common_block_attrs(txn, &el, extra);
         }
         DocBlockKind::File { url, name, size } => {
             let el = container.push_back(txn, XmlElementPrelim::empty("file"));
@@ -709,6 +748,7 @@ fn write_block_content(
             if let Some(cap) = extra.and_then(|e| e.file_caption.as_deref()) {
                 el.insert_attribute(txn, "caption", cap);
             }
+            apply_common_block_attrs(txn, &el, extra);
         }
         DocBlockKind::Table => {
             let el = container.push_back(txn, XmlElementPrelim::empty("table"));
@@ -992,6 +1032,154 @@ pub fn update_file_props(
     mutate_blocks(s, doc_id, true, tx, move |blocks| {
         if let Some(b) = blocks.iter_mut().find(|b| b.id == bid) {
             b.kind = DocBlockKind::File { url, name, size };
+        }
+    });
+}
+
+fn mutate_block_extra<F>(s: &mut State, doc_id: &str, block_id: &str, tx: &mut Tx, edit: F)
+where
+    F: FnOnce(&mut BlockExtra),
+{
+    let blocks = cached_blocks(s, doc_id);
+    let rev = s
+        .doc_sync
+        .channels
+        .get(doc_id)
+        .map(|c| c.revision)
+        .unwrap_or_else(|| {
+            s.viewers
+                .editor
+                .docs
+                .get(doc_id)
+                .map(|d| d.yjs_revision)
+                .unwrap_or(0)
+        });
+    BLOCK_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        let entry = map.entry(doc_id.to_owned()).or_insert_with(|| BlockCacheEntry {
+            revision: rev,
+            blocks,
+            extras: HashMap::new(),
+        });
+        let ex = entry.extras.entry(block_id.to_owned()).or_default();
+        edit(ex);
+    });
+    mutate_blocks(s, doc_id, true, tx, |_| {});
+}
+
+pub fn set_block_alignment(
+    s: &mut State,
+    doc_id: &str,
+    block_id: &str,
+    alignment: &str,
+    tx: &mut Tx,
+) {
+    let next = match alignment {
+        "center" | "right" | "justify" => Some(alignment.to_owned()),
+        _ => None,
+    };
+    mutate_block_extra(s, doc_id, block_id, tx, move |ex| {
+        ex.text_alignment = next;
+    });
+}
+
+pub fn set_block_text_color(
+    s: &mut State,
+    doc_id: &str,
+    block_id: &str,
+    color: Option<&str>,
+    tx: &mut Tx,
+) {
+    let next = color
+        .filter(|c| !c.is_empty() && *c != "default")
+        .map(str::to_owned);
+    mutate_block_extra(s, doc_id, block_id, tx, move |ex| {
+        ex.text_color = next;
+    });
+}
+
+pub fn set_block_background_color(
+    s: &mut State,
+    doc_id: &str,
+    block_id: &str,
+    color: Option<&str>,
+    tx: &mut Tx,
+) {
+    let next = color
+        .filter(|c| !c.is_empty() && *c != "default")
+        .map(str::to_owned);
+    mutate_block_extra(s, doc_id, block_id, tx, move |ex| {
+        ex.background_color = next;
+    });
+}
+
+pub fn set_file_caption(
+    s: &mut State,
+    doc_id: &str,
+    block_id: &str,
+    caption: String,
+    tx: &mut Tx,
+) {
+    let trimmed = caption.trim().to_owned();
+    let next = (!trimmed.is_empty()).then_some(trimmed);
+    mutate_block_extra(s, doc_id, block_id, tx, move |ex| {
+        ex.file_caption = next;
+    });
+}
+
+/// Merge adjacent cells in a table block (combines the last two columns of each row with >= 2 cells).
+pub fn merge_table_cells(s: &mut State, doc_id: &str, block_id: &str, tx: &mut Tx) {
+    let extra = block_extra(doc_id, block_id);
+    let flat = flatten_blocks(&cached_blocks(s, doc_id));
+    let Some(block) = flat.iter().find(|b| b.id == block_id && matches!(b.kind, DocBlockKind::Table))
+    else {
+        return;
+    };
+    let mut rows = parse_table_cells(&block.text, &extra);
+    let mut changed = false;
+    for row in &mut rows {
+        if row.len() >= 2 {
+            let right = row.pop().unwrap_or_default();
+            if let Some(left) = row.last_mut() {
+                if !right.is_empty() {
+                    if !left.is_empty() {
+                        left.push(' ');
+                    }
+                    left.push_str(&right);
+                }
+            }
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let flat_text = rows
+        .iter()
+        .map(|r| r.join(" | "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows_store = rows;
+    let rev = s
+        .doc_sync
+        .channels
+        .get(doc_id)
+        .map(|c| c.revision)
+        .unwrap_or(0);
+    let cached = cached_blocks(s, doc_id);
+    BLOCK_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        let entry = map.entry(doc_id.to_owned()).or_insert_with(|| BlockCacheEntry {
+            revision: rev,
+            blocks: cached,
+            extras: HashMap::new(),
+        });
+        entry.extras.entry(block_id.to_owned()).or_default().table_rows = rows_store;
+    });
+    let bid = block_id.to_owned();
+    mutate_blocks(s, doc_id, true, tx, move |blocks| {
+        if let Some(b) = blocks.iter_mut().find(|b| b.id == bid) {
+            b.text = flat_text;
         }
     });
 }

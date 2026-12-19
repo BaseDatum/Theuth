@@ -10,19 +10,17 @@
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use rune::{Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::ansi_log::{AnsiLog, AnsiLogView, AnsiPalette};
 
 use crate::app::State;
-use crate::bg::{wake_keys, write_file_then};
+use crate::bg::wake_keys;
 use crate::composer_meta::money::now_ms;
 use crate::icons;
 use crate::library::origin::origin_back_band;
 use crate::library::router::{ViewHost, navigate_in_host};
-use crate::status::NoticeKind;
 use crate::theme::{
     Tok, radius, text_base_mono, text_px, text_sm, text_xs, text_xs_mono, tok, weight,
 };
@@ -398,34 +396,6 @@ fn render_header(
                     Duration::from_millis(COPY_FEEDBACK_MS),
                 );
                 tx.instant();
-            }),
-        );
-    }
-
-    // Export transcript button (writes to ~/Downloads/terminal-<id>.txt off-thread).
-    {
-        let rid_exp = record_id.to_owned();
-        let export_text = if !st.transcript_text.is_empty() {
-            st.transcript_text.clone()
-        } else {
-            record.plain_summary.clone()
-        };
-        actions = actions.child(
-            button_with(
-                cx,
-                vec![
-                    icons::external_link(12.0, t.fg_secondary),
-                    text("Export")
-                        .font(text_xs(weight::MEDIUM))
-                        .color(t.fg_secondary),
-                ],
-                ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
-                    .key(format!("term-hist/export/{record_id}"))
-                    .has_svg(true),
-            )
-            .help("Export transcript to ~/Downloads")
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                export_transcript(s, &rid_exp, &export_text, tx);
             }),
         );
     }
@@ -1740,44 +1710,4 @@ fn render_event_row(
                 .font(text_px(10.5, 14.0, weight::NORMAL))
                 .color(t.fg_tertiary.alpha(0.75)),
         )
-}
-
-/// Export transcript text to `~/Downloads/terminal-<id>.txt` off the UI thread.
-fn export_transcript(s: &mut State, record_id: &str, text_body: &str, tx: &mut Tx) {
-    if rune::is_headless() {
-        tx.copy(text_body.to_owned());
-        store::notify(s, NoticeKind::Done, "Copied transcript to clipboard");
-        return;
-    }
-    let clean_id: String = record_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let filename = format!("terminal-{clean_id}.txt");
-    let path = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Downloads").join(&filename))
-        .unwrap_or_else(|| PathBuf::from(&filename));
-    let display_path = path.display().to_string();
-    let bytes = text_body.as_bytes().to_vec();
-
-    write_file_then(path, bytes, move |s, res, _tx| match res {
-        Ok(()) => {
-            store::notify(s, NoticeKind::Done, format!("Exported to {display_path}"));
-        }
-        Err(err) => {
-            store::notify(
-                s,
-                NoticeKind::Error,
-                format!("Failed to export transcript: {err}"),
-            );
-        }
-    });
-    tx.instant();
 }

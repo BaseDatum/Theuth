@@ -24,19 +24,14 @@ use crate::icons;
 use crate::library::origin::origin_back_band;
 use crate::library::router::{ViewHost, navigate_in_host};
 use crate::panes::lib_panes;
-use crate::panes::tiles::open::{open_view_from_card, open_whiteboard_tile};
 use crate::status::store::{push_notice, push_notice_with_actions};
 use crate::status::{NoticeItem, NoticeKind};
 use crate::theme::{Tok, radius, text_base, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
-use crate::ui::{
-    ButtonSize, ButtonVariant, DialogProps, DropdownEntry, DropdownMenuItemProps,
-    DropdownMenuProps, button, dialog_with, dropdown_menu_item, dropdown_menu_separator,
-    dropdown_menu_with,
-};
+use crate::ui::{ButtonSize, ButtonVariant, DialogProps, button, dialog_with};
 use crate::wire::methods::{DocCreate, DocRename, ListArtifacts, WhiteboardSessions};
 use crate::wire::types::{Artifact, DocSummary, Task, WhiteboardSession};
 
-use super::model::{Board, Card, CardKind, CardState, FrameColour, InkColour, Viewport};
+use super::model::{Board, CanvasBg, Card, CardKind, CardState, FrameColour, InkColour, Viewport};
 use super::{OpenBoardState, WhiteboardTool, add_to_whiteboard, bubble, canvas, card_sheet, cluster, composer, fit, ops, outline_view, store, tasks_picker, view_picker};
 
 // ---------------------------------------------------------------------------
@@ -59,6 +54,15 @@ impl BoardBg {
             Self::Grid => "Grid",
             Self::Paper => "Paper",
             Self::None => "Plain",
+        }
+    }
+
+    pub(crate) fn to_canvas_bg(self) -> CanvasBg {
+        match self {
+            Self::Dots => CanvasBg::Dots,
+            Self::Grid => CanvasBg::Grid,
+            Self::Paper => CanvasBg::Paper,
+            Self::None => CanvasBg::None,
         }
     }
 }
@@ -87,9 +91,14 @@ pub(crate) struct AddDialogState {
     pub busy_id: Option<String>,
 }
 
+/// Present mode hides the pointer cursor after 2 seconds of inactivity (`present.ts`).
+pub(crate) const PRESENT_CURSOR_IDLE_MS: u64 = 2_000;
+
 #[derive(Clone, Debug)]
 pub(crate) struct BoardChromeState {
     pub present_mode: bool,
+    pub present_last_move_ms: u64,
+    pub present_cursor_hidden: bool,
     pub background: BoardBg,
     pub follow_agent: bool,
     pub show_answered_marks: bool,
@@ -118,6 +127,8 @@ impl Default for BoardChromeState {
     fn default() -> Self {
         Self {
             present_mode: false,
+            present_last_move_ms: 0,
+            present_cursor_hidden: false,
             background: BoardBg::Dots,
             follow_agent: true,
             show_answered_marks: false,
@@ -186,6 +197,73 @@ pub(crate) fn with_board_chrome_mut<R>(doc_id: &str, f: impl FnOnce(&mut BoardCh
     with_chrome_mut(|c| {
         let entry = c.boards.entry(doc_id.to_string()).or_default();
         f(entry)
+    })
+}
+
+/// Toggle Present mode (`present.ts`): hides all chrome and arms the 2-second cursor-idle timer.
+pub(crate) fn set_present_mode(doc_id: &str, on: bool) {
+    let now = now_ms();
+    with_board_chrome_mut(doc_id, |c| {
+        c.present_mode = on;
+        c.present_cursor_hidden = false;
+        c.present_last_move_ms = if on { now } else { 0 };
+    });
+}
+
+/// Whether Present mode has hidden the pointer cursor after 2 s of inactivity.
+pub(crate) fn present_cursor_hidden(doc_id: &str) -> bool {
+    let now = now_ms();
+    with_chrome(|c| {
+        let Some(b) = c.boards.get(doc_id) else {
+            return false;
+        };
+        if !b.present_mode {
+            return false;
+        }
+        b.present_cursor_hidden
+            || (b.present_last_move_ms > 0
+                && now.saturating_sub(b.present_last_move_ms) >= PRESENT_CURSOR_IDLE_MS)
+    })
+}
+
+/// Record pointer movement while in Present mode. Returns `true` if the hidden cursor just woke up.
+pub(crate) fn note_present_pointer_move(doc_id: &str) -> bool {
+    let now = now_ms();
+    with_chrome_mut(|c| {
+        let Some(b) = c.boards.get_mut(doc_id) else {
+            return false;
+        };
+        if !b.present_mode {
+            return false;
+        }
+        let was_hidden = b.present_cursor_hidden;
+        b.present_last_move_ms = now;
+        b.present_cursor_hidden = false;
+        was_hidden
+    })
+}
+
+/// Advance Present-mode cursor-hide timers for all open boards. Returns `(changed, any_pending)`.
+pub(crate) fn poll_present_cursors() -> (bool, bool) {
+    let now = now_ms();
+    with_chrome_mut(|c| {
+        let mut changed = false;
+        let mut pending = false;
+        for b in c.boards.values_mut() {
+            if !b.present_mode || b.present_cursor_hidden {
+                continue;
+            }
+            if b.present_last_move_ms == 0 {
+                b.present_last_move_ms = now;
+                pending = true;
+            } else if now.saturating_sub(b.present_last_move_ms) >= PRESENT_CURSOR_IDLE_MS {
+                b.present_cursor_hidden = true;
+                changed = true;
+            } else {
+                pending = true;
+            }
+        }
+        (changed, pending)
     })
 }
 
@@ -420,33 +498,17 @@ pub(crate) fn fit_all_board(ob: &mut OpenBoardState, doc_id: &str) {
     ob.viewport = vp;
 }
 
-/// Perform local undo on `OpenBoardState::undo_stack`.
+/// Perform Yjs-backed undo on `doc_id` via `ops::undo`.
 pub(crate) fn do_undo(s: &mut State, doc_id: &str, tx: &mut Tx) {
-    let mut did = false;
-    if let Some(ob) = s.whiteboard.open.get_mut(doc_id)
-        && let Some(snap) = ob.undo_stack.undo_snapshots.pop()
-    {
-        ob.undo_stack.redo_snapshots.push(snap);
-        ob.yjs_revision = ob.yjs_revision.wrapping_add(1);
-        did = true;
-    }
-    if did {
+    if ops::undo(s, doc_id, tx) {
         notify(s, NoticeKind::Info, "Undid last change", None);
         tx.instant();
     }
 }
 
-/// Perform local redo on `OpenBoardState::undo_stack`.
+/// Perform Yjs-backed redo on `doc_id` via `ops::redo`.
 pub(crate) fn do_redo(s: &mut State, doc_id: &str, tx: &mut Tx) {
-    let mut did = false;
-    if let Some(ob) = s.whiteboard.open.get_mut(doc_id)
-        && let Some(snap) = ob.undo_stack.redo_snapshots.pop()
-    {
-        ob.undo_stack.undo_snapshots.push(snap);
-        ob.yjs_revision = ob.yjs_revision.wrapping_add(1);
-        did = true;
-    }
-    if did {
+    if ops::redo(s, doc_id, tx) {
         notify(s, NoticeKind::Info, "Redid change", None);
         tx.instant();
     }
@@ -1290,50 +1352,23 @@ fn top_right_header_pill(s: &State, cx: &Cx<State>, doc_id: &str, host: &ViewHos
     // Divider
     bar = bar.child(el().w(1.0).h(16.0).fill(t.border_subtle));
 
-    // Share / Export dropdown menu
-    let share_key = format!("wb/{doc_id}/share-menu");
-    let share_open = s.ui.is_open(&share_key);
-    let sk_trig = share_key.clone();
-    let share_trigger = row()
-        .key(format!("{share_key}/trigger"))
-        .role("button")
-        .label("Share or export")
-        .items_center()
-        .gap(4.0)
-        .h(26.0)
-        .px(9.0)
-        .radius(radius::FULL)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .hover_fill(t.accent.alpha(0.5))
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.ui.toggle(&sk_trig);
-            tx.instant();
-        })
-        .child(icons::share_2(13.0, t.fg_secondary))
-        .child(
-            text("Share")
-                .font(text_xs(weight::MEDIUM))
-                .color(t.fg_primary)
-                .single_line(),
-        );
-
+    // Copy outline action (`WhiteboardView.tsx:903,954,1225`)
     let id_cp = doc_id.to_string();
-    let id_exp = doc_id.to_string();
-    let id_lnk = doc_id.to_string();
-    let id_pres = doc_id.to_string();
-    let id_split = doc_id.to_string();
-    let split_title = resolved_board_title(s, doc_id);
-
-    let share_entries: Vec<DropdownEntry> = vec![
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &share_key,
-            "copy-outline",
-            "Copy outline",
-            DropdownMenuItemProps::default().icon(icons::copy(13.0, t.fg_secondary)),
-            move |s: &mut State, tx: &mut Tx| {
+    bar = bar.child(
+        row()
+            .key(format!("wb/{doc_id}/copy-outline"))
+            .role("button")
+            .label("Copy outline")
+            .items_center()
+            .gap(4.0)
+            .h(26.0)
+            .px(9.0)
+            .radius(radius::FULL)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(t.accent.alpha(0.5))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 let title = resolved_board_title(s, &id_cp);
                 let md = s
                     .whiteboard
@@ -1344,67 +1379,15 @@ fn top_right_header_pill(s: &State, cx: &Cx<State>, doc_id: &str, host: &ViewHos
                 tx.copy(md);
                 notify(s, NoticeKind::Done, "Outline copied", None);
                 tx.instant();
-            },
-        )),
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &share_key,
-            "export-brief",
-            "Export as note",
-            DropdownMenuItemProps::default().icon(icons::file_text(13.0, t.fg_secondary)),
-            move |s: &mut State, tx: &mut Tx| {
-                export_brief_as_note(s, &id_exp, tx);
-            },
-        )),
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &share_key,
-            "copy-link",
-            "Copy route path",
-            DropdownMenuItemProps::default().icon(icons::link_2(13.0, t.fg_secondary)),
-            move |s: &mut State, tx: &mut Tx| {
-                tx.copy(format!("/whiteboards/{id_lnk}"));
-                notify(s, NoticeKind::Done, "Whiteboard path copied", None);
-                tx.instant();
-            },
-        )),
-        DropdownEntry::Separator,
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &share_key,
-            "open-split",
-            "Open in split pane",
-            DropdownMenuItemProps::default().icon(icons::columns_2(13.0, t.fg_secondary)),
-            move |s: &mut State, tx: &mut Tx| {
-                open_whiteboard_tile(s, "", &id_split, Some(&split_title), None, tx);
-                tx.instant();
-            },
-        )),
-        DropdownEntry::Item(dropdown_menu_item(
-            cx,
-            &share_key,
-            "present",
-            "Present mode",
-            DropdownMenuItemProps::default().icon(icons::play(13.0, t.fg_secondary)),
-            move |_s: &mut State, tx: &mut Tx| {
-                with_board_chrome_mut(&id_pres, |c| c.present_mode = true);
-                tx.instant();
-            },
-        )),
-    ];
-
-    let share_menu = dropdown_menu_with(
-        cx,
-        share_key,
-        share_open,
-        share_trigger,
-        share_entries,
-        DropdownMenuProps::default()
-            .side(rune::Side::Bottom)
-            .side_offset(6.0)
-            .wire_trigger_toggle(false),
+            })
+            .child(icons::copy(13.0, t.fg_secondary))
+            .child(
+                text("Copy outline")
+                    .font(text_xs(weight::MEDIUM))
+                    .color(t.fg_primary)
+                    .single_line(),
+            ),
     );
-    bar = bar.child(share_menu);
 
     // Close button in FullWindow mode
     if matches!(host, ViewHost::FullWindow) {
@@ -1569,17 +1552,18 @@ fn chooser_dialog(s: &State, cx: &Cx<State>, doc_id: &str) -> Option<El> {
                                     if p.is_empty() {
                                         return;
                                     }
-                                    let content = if b.trim().is_empty() {
-                                        format!("`{p}`")
-                                    } else {
-                                        format!("`{p}`\n\n```\n{b}\n```")
-                                    };
+                                    let line_count = b.lines().count().max(1) as u32;
                                     spawn_card(
                                         s,
                                         &id_ok,
-                                        CardKind::Text,
+                                        CardKind::Excerpt {
+                                            path: p.clone(),
+                                            start: 1,
+                                            end: line_count,
+                                            lang: None,
+                                        },
                                         p,
-                                        content,
+                                        b,
                                         340.0,
                                         220.0,
                                         None,
@@ -1796,21 +1780,26 @@ fn chooser_dialog(s: &State, cx: &Cx<State>, doc_id: &str) -> Option<El> {
                             button(cx, "Add terminal", ButtonVariant::Default, ButtonSize::Sm)
                                 .on_press(move |s: &mut State, tx: &mut Tx| {
                                     let raw = get_draft(&dk_ok).trim().to_string();
-                                    let (path, title) = if raw.is_empty() {
-                                        ("/terminals".to_string(), "Terminals".to_string())
+                                    let (kind, title) = if raw.is_empty() {
+                                        (
+                                            CardKind::View {
+                                                path: "/terminals".to_string(),
+                                                tile_kind: Some("terminals".to_string()),
+                                            },
+                                            "Terminals".to_string(),
+                                        )
                                     } else {
                                         (
-                                            format!("/terminals?pty={raw}"),
+                                            CardKind::Terminal {
+                                                pty_id: raw.clone(),
+                                            },
                                             format!("Terminal {raw}"),
                                         )
                                     };
                                     spawn_card(
                                         s,
                                         &id_ok,
-                                        CardKind::View {
-                                            path,
-                                            tile_kind: Some("terminals".to_string()),
-                                        },
+                                        kind,
                                         title,
                                         "",
                                         440.0,
@@ -2042,40 +2031,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: &ViewHost) -> El 
                 .child(canvas::view(s, cx, doc_id, host)),
         );
 
-    if ch.present_mode {
-        // Present mode hides all chrome except a floating "Stop presenting" pill at top-right.
-        let id_stop = doc_id.to_string();
-        let stop_pill = swallow_pointer(wb_glass(
-            cx,
-            row()
-                .key(format!("wb/{doc_id}/stop-present"))
-                .role("button")
-                .label("Stop presenting")
-                .items_center()
-                .gap(6.0)
-                .h(34.0)
-                .px(12.0)
-                .radius(radius::FULL)
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .hover_fill(t.accent.alpha(0.5))
-                .on_press(move |_s: &mut State, tx: &mut Tx| {
-                    with_board_chrome_mut(&id_stop, |c| c.present_mode = false);
-                    tx.instant();
-                })
-                .child(icons::x(13.0, t.fg_primary))
-                .child(
-                    text("Stop presenting")
-                        .font(text_xs(weight::MEDIUM))
-                        .color(t.fg_primary)
-                        .single_line(),
-                ),
-        ))
-        .pin(None, Some(14.0), Some(14.0), None);
-
-        stage = stage.child(stop_pill);
-    } else {
+    if !ch.present_mode {
         // 1. Outline side drawer (left)
         if let Some(outline) = outline_view::view(s, cx, doc_id) {
             stage = stage.child(outline);
@@ -2096,26 +2052,23 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: &ViewHost) -> El 
             top_right_header_pill(s, cx, doc_id, host).pin(None, Some(12.0), Some(14.0), None),
         );
 
-        // 4. Contextual selection Bubble + agent ReplyBubble
+        // 4. Agent ReplyBubble (`Bubble.tsx`)
         if let Some(bub) = bubble::view(s, cx, doc_id) {
             stage = stage.child(bub);
         }
 
-        // 5. Right-edge vertical glass tool cluster (Cluster.tsx)
+        // 5. Right-edge vertical glass tool cluster (`Cluster.tsx`, 58px wide)
         stage = stage.child(cluster::view_cluster(s, cx, doc_id, host));
 
-        // 6. Bottom-center floating tool dock (Select, Hand, Pen, Highlighter, Eraser, Lasso | + Sticky/Frame/Page/Task/View/Web | Undo/Redo)
-        stage = stage.child(cluster::view_bottom_dock(s, cx, doc_id));
-
-        // 7. Bottom-right floating Composer dock
+        // 6. Bottom-right floating Composer dock (`WhiteboardComposer.tsx` / `FloatingComposerDock`)
         stage = stage.child(composer::view(s, cx, doc_id));
 
-        // 8. Right-side CardSheet inspector drawer
+        // 7. Right-side CardSheet inspector drawer
         if let Some(sheet) = card_sheet::view(s, cx, doc_id) {
             stage = stage.child(sheet);
         }
 
-        // 9. Modals / Pickers
+        // 8. Modals / Pickers
         if let Some(tp) = tasks_picker::view(s, cx, doc_id) {
             stage = stage.child(tp);
         }

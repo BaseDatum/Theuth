@@ -16,7 +16,6 @@ use rune::{Color, LineCap, LiveShape, Path, Phase, Shape, Tx};
 use crate::app::State;
 use crate::bg::wake_keys;
 use crate::composer_meta::money::now_ms;
-use crate::doc_sync::{self, DocOrigin};
 use crate::theme::Tok;
 
 use super::WhiteboardTool;
@@ -25,7 +24,7 @@ use super::ink_pack::{Pt4, bbox_of3, rdp3};
 use super::ink_stroke::{
     BuiltStroke, DEFAULT_HIGHLIGHTER_WIDTH, DEFAULT_PEN_WIDTH, box_gap, box_intersects, box_union,
     build_strokes, card_box, card_outline_to_screen_path, freehand_options, outline_to_screen_path,
-    stroke_hits_point, stroke_hits_segment, stroke_outline_with_options, write_stroke_to_yjs,
+    stroke_hits_point, stroke_hits_segment, stroke_outline_with_options,
 };
 use super::model::{Board, Card, InkColour, InkStroke, InkTool, Viewport};
 use super::pencil_gestures::{
@@ -89,6 +88,7 @@ pub fn tool_alpha(tool: InkTool) -> f32 {
 pub fn whiteboard_to_ink_tool(tool: WhiteboardTool) -> Option<InkTool> {
     match tool {
         WhiteboardTool::Pen => Some(InkTool::Pen),
+        WhiteboardTool::FineLiner => Some(InkTool::Monoline),
         WhiteboardTool::Marker => Some(InkTool::Highlighter),
         WhiteboardTool::Eraser => Some(InkTool::Eraser),
         _ => None,
@@ -1150,31 +1150,14 @@ pub fn drag_eraser(
                 tx.live_only();
                 return;
             }
-            if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
-                for sid in &to_erase {
-                    ob.board.ink.remove(sid);
-                }
-                ob.yjs_revision = ob.yjs_revision.wrapping_add(1);
-            }
-            let _ = doc_sync::transact_local(
-                s,
-                doc_id,
-                DocOrigin::Owner,
-                |txn| {
-                    use yrs::{Map as _, WriteTxn as _};
-                    let ink_map = txn.get_or_insert_map("ink");
-                    for sid in &to_erase {
-                        let _ = ink_map.remove(txn, sid);
-                    }
-                },
-                tx,
-            );
+            super::ops::erase_ink_strokes(s, doc_id, &to_erase, tx);
         }
     }
 }
 
-/// Immediately flush all pending buffered strokes for `doc_id` into Yjs `"ink"` map in one
-/// `DocOrigin::Owner` transaction. Returns the number of strokes committed.
+/// Immediately flush all pending buffered strokes for `doc_id` into Yjs `"ink"` map via
+/// [`super::ops::add_ink_strokes`] so undo history and Yjs stay synchronized. Returns the number
+/// of strokes committed.
 pub fn flush_pending_ink(s: &mut State, doc_id: &str, tx: &mut Tx) -> usize {
     let batch: Vec<BuiltStroke> = with_runtime(doc_id, |rt| {
         rt.idle_deadline_ms = None;
@@ -1184,20 +1167,8 @@ pub fn flush_pending_ink(s: &mut State, doc_id: &str, tx: &mut Tx) -> usize {
         return 0;
     }
     let count = batch.len();
-    let _ = doc_sync::transact_local(
-        s,
-        doc_id,
-        DocOrigin::Owner,
-        |txn| {
-            for built in &batch {
-                write_stroke_to_yjs(txn, built);
-            }
-        },
-        tx,
-    );
-    if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
-        ob.yjs_revision = ob.yjs_revision.wrapping_add(1);
-    }
+    let strokes: Vec<InkStroke> = batch.into_iter().map(|b| b.stroke).collect();
+    super::ops::add_ink_strokes(s, doc_id, strokes, tx);
     count
 }
 

@@ -177,7 +177,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, vp: Viewport) -> El {
     let tool = ob.tool;
     let is_ink_tool = matches!(
         tool,
-        WhiteboardTool::Pen | WhiteboardTool::Marker | WhiteboardTool::Eraser
+        WhiteboardTool::Pen | WhiteboardTool::FineLiner | WhiteboardTool::Marker | WhiteboardTool::Eraser
     );
 
     // 1. Committed strokes canvas (culled to visible world rect).

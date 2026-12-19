@@ -8,8 +8,12 @@
 #![allow(dead_code, unused_imports, unused_variables)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use rune::Tx;
 
 use crate::app::{Route, State};
@@ -1529,40 +1533,316 @@ pub fn send_live_request(s: &mut State) {
         });
 }
 
-pub fn request_segment_audio(s: &mut State, meeting_id: String, seg: &Segment) {
-    if s.viewers.meetings.review_playing_seg == Some(seg.id) {
+/// Padding on each side of a segment clip so clipped boundary consonants are heard (`PAD_MS` in `lib/segment-audio.ts`).
+const SEGMENT_AUDIO_PAD_MS: u64 = 150;
+
+struct SegmentAudioPlayer {
+    seq: u64,
+    child: Option<Child>,
+    temp_path: Option<PathBuf>,
+}
+
+static SEGMENT_PLAYER: OnceLock<Mutex<SegmentAudioPlayer>> = OnceLock::new();
+
+fn segment_player() -> &'static Mutex<SegmentAudioPlayer> {
+    SEGMENT_PLAYER.get_or_init(|| {
+        Mutex::new(SegmentAudioPlayer {
+            seq: 0,
+            child: None,
+            temp_path: None,
+        })
+    })
+}
+
+fn current_segment_seq() -> u64 {
+    segment_player()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .seq
+}
+
+fn stop_segment_player_locked(p: &mut SegmentAudioPlayer) {
+    p.seq = p.seq.wrapping_add(1);
+    if let Some(mut child) = p.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Some(path) = p.temp_path.take() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Stop any active or pending transcript segment audio playback and clean up its temp file.
+pub fn stop_segment_audio(s: &mut State) {
+    {
+        let mut p = segment_player().lock().unwrap_or_else(|e| e.into_inner());
+        stop_segment_player_locked(&mut p);
+    }
+    if s.viewers.meetings.review_playing_seg.is_some()
+        || s.viewers.meetings.review_playing_loading.is_some()
+    {
         s.viewers.meetings.review_playing_seg = None;
         s.viewers.meetings.review_playing_loading = None;
         s.viewers.meetings.bump_review();
+    }
+}
+
+/// Decode `payload` (either an existing local file path or base64 WAV, with optional data-URI
+/// header) into a playable path plus whether it is a temporary file that must be removed on stop.
+fn prepare_segment_audio_file(payload: &str, seq: u64) -> Result<(PathBuf, bool), String> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return Err("empty audio response".to_owned());
+    }
+    if !trimmed.contains('\n') && !trimmed.contains('\r') && Path::new(trimmed).is_file() {
+        return Ok((PathBuf::from(trimmed), false));
+    }
+    let b64 = if trimmed.starts_with("data:") {
+        trimmed
+            .split_once(";base64,")
+            .map(|(_, rest)| rest)
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let decoded = if b64.bytes().any(|b| b.is_ascii_whitespace()) {
+        let compact: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD.decode(&compact)
+    } else {
+        base64::engine::general_purpose::STANDARD.decode(b64)
+    }
+    .map_err(|e| format!("invalid audio data: {e}"))?;
+    if decoded.is_empty() {
+        return Err("empty decoded audio".to_owned());
+    }
+    let tmp_path = std::env::temp_dir().join(format!(
+        "theuth-segment-audio-{}-{seq}.wav",
+        std::process::id()
+    ));
+    std::fs::write(&tmp_path, &decoded)
+        .map_err(|e| format!("failed to stage audio file: {e}"))?;
+    Ok((tmp_path, true))
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_segment_audio_child(path: &Path) -> Result<Child, String> {
+    Command::new("afplay")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to start afplay: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spawn_segment_audio_child(path: &Path) -> Result<Child, String> {
+    let mut last_err = "no native audio player available".to_owned();
+    for bin in ["paplay", "aplay"] {
+        match Command::new(bin)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => return Ok(child),
+            Err(e) => last_err = format!("failed to start {bin}: {e}"),
+        }
+    }
+    Err(last_err)
+}
+
+fn report_segment_audio_error(seq: u64, msg: String) {
+    if let Some(handle) = bg::handle() {
+        handle.update(move |s, _tx| {
+            if current_segment_seq() != seq {
+                return;
+            }
+            s.viewers.meetings.review_playing_loading = None;
+            s.viewers.meetings.review_playing_seg = None;
+            s.viewers.meetings.bump_review();
+            push_toast(
+                s,
+                NoticeKind::Error,
+                format!("Could not play this segment: {msg}"),
+            );
+        });
+    }
+}
+
+pub fn request_segment_audio(s: &mut State, meeting_id: String, seg: &Segment) {
+    if s.viewers.meetings.review_playing_seg == Some(seg.id)
+        || s.viewers.meetings.review_playing_loading == Some(seg.id)
+    {
+        stop_segment_audio(s);
         return;
     }
+
+    let seq = {
+        let mut p = segment_player().lock().unwrap_or_else(|e| e.into_inner());
+        stop_segment_player_locked(&mut p);
+        p.seq
+    };
     let seg_id = seg.id;
+    s.viewers.meetings.review_playing_seg = None;
     s.viewers.meetings.review_playing_loading = Some(seg_id);
     s.viewers.meetings.bump_review();
+
+    let p0 = seg.t0_ms.saturating_sub(SEGMENT_AUDIO_PAD_MS);
+    let p1 = seg.t1_ms.saturating_add(SEGMENT_AUDIO_PAD_MS);
+
     s.rpc.call::<methods::MeetingSegmentAudio>(
-        (meeting_id, seg.track, seg.t0_ms, seg.t1_ms),
+        (meeting_id, seg.track, p0, p1),
         move |s, res, _tx| {
-            s.viewers.meetings.review_playing_loading = None;
+            if current_segment_seq() != seq {
+                return;
+            }
             match res {
-                Ok(_b64_audio) => {
-                    // Audio clip fetched from daemon; native PCM playback hook is documented
-                    // in `notes/library/viewer-meetings.md` until a shared audio output sink
-                    // is wired into `rune-ui`.
-                    s.viewers.meetings.review_playing_seg = Some(seg_id);
-                    s.viewers.meetings.bump_review();
-                    push_toast(
-                        s,
-                        NoticeKind::Info,
-                        "Segment audio loaded (native audio playback pending integrator sink)",
-                    );
+                Ok(payload) => {
+                    let spawned = std::thread::Builder::new()
+                        .name("theuth-seg-audio".to_owned())
+                        .spawn(move || {
+                            if current_segment_seq() != seq {
+                                return;
+                            }
+                            let (play_path, is_temp) =
+                                match prepare_segment_audio_file(&payload, seq) {
+                                    Ok(v) => v,
+                                    Err(err) => {
+                                        report_segment_audio_error(seq, err);
+                                        return;
+                                    }
+                                };
+
+                            if rune::is_headless() {
+                                if is_temp {
+                                    let _ = std::fs::remove_file(&play_path);
+                                }
+                                if let Some(handle) = bg::handle() {
+                                    handle.update(move |s, _tx| {
+                                        if current_segment_seq() != seq {
+                                            return;
+                                        }
+                                        s.viewers.meetings.review_playing_loading = None;
+                                        s.viewers.meetings.review_playing_seg = None;
+                                        s.viewers.meetings.bump_review();
+                                    });
+                                }
+                                return;
+                            }
+
+                            if current_segment_seq() != seq {
+                                if is_temp {
+                                    let _ = std::fs::remove_file(&play_path);
+                                }
+                                return;
+                            }
+
+                            let mut child = match spawn_segment_audio_child(&play_path) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    if is_temp {
+                                        let _ = std::fs::remove_file(&play_path);
+                                    }
+                                    report_segment_audio_error(seq, err);
+                                    return;
+                                }
+                            };
+
+                            {
+                                let mut p =
+                                    segment_player().lock().unwrap_or_else(|e| e.into_inner());
+                                if p.seq != seq {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    if is_temp {
+                                        let _ = std::fs::remove_file(&play_path);
+                                    }
+                                    return;
+                                }
+                                p.child = Some(child);
+                                p.temp_path = is_temp.then_some(play_path);
+                            }
+
+                            if let Some(handle) = bg::handle() {
+                                handle.update(move |s, _tx| {
+                                    if current_segment_seq() != seq {
+                                        return;
+                                    }
+                                    s.viewers.meetings.review_playing_loading = None;
+                                    s.viewers.meetings.review_playing_seg = Some(seg_id);
+                                    s.viewers.meetings.bump_review();
+                                });
+                            }
+
+                            loop {
+                                std::thread::sleep(Duration::from_millis(40));
+                                let finished = {
+                                    let mut p =
+                                        segment_player().lock().unwrap_or_else(|e| e.into_inner());
+                                    if p.seq != seq {
+                                        return;
+                                    }
+                                    match p.child.as_mut() {
+                                        Some(child) => match child.try_wait() {
+                                            Ok(Some(_status)) => {
+                                                p.child = None;
+                                                if let Some(tmp) = p.temp_path.take() {
+                                                    let _ = std::fs::remove_file(tmp);
+                                                }
+                                                true
+                                            }
+                                            Ok(None) => false,
+                                            Err(_) => {
+                                                if let Some(mut c) = p.child.take() {
+                                                    let _ = c.kill();
+                                                    let _ = c.wait();
+                                                }
+                                                if let Some(tmp) = p.temp_path.take() {
+                                                    let _ = std::fs::remove_file(tmp);
+                                                }
+                                                true
+                                            }
+                                        },
+                                        None => true,
+                                    }
+                                };
+                                if finished {
+                                    if let Some(handle) = bg::handle() {
+                                        handle.update(move |s, _tx| {
+                                            if current_segment_seq() == seq
+                                                && s.viewers.meetings.review_playing_seg
+                                                    == Some(seg_id)
+                                            {
+                                                s.viewers.meetings.review_playing_seg = None;
+                                                s.viewers.meetings.bump_review();
+                                            }
+                                        });
+                                    }
+                                    return;
+                                }
+                            }
+                        });
+                    if let Err(e) = spawned {
+                        s.viewers.meetings.review_playing_loading = None;
+                        s.viewers.meetings.review_playing_seg = None;
+                        s.viewers.meetings.bump_review();
+                        push_toast(
+                            s,
+                            NoticeKind::Error,
+                            format!("Could not play this segment: {e}"),
+                        );
+                    }
                 }
                 Err(e) => {
+                    s.viewers.meetings.review_playing_loading = None;
                     s.viewers.meetings.review_playing_seg = None;
                     s.viewers.meetings.bump_review();
                     push_toast(
                         s,
                         NoticeKind::Error,
-                        format!("Segment audio failed: {}", e.message),
+                        format!("Could not play this segment: {}", e.message),
                     );
                 }
             }

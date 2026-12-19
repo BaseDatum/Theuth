@@ -1,7 +1,6 @@
-//! Pure terminal composer model & command history state.
+//! Pure terminal composer model.
 //!
-//! Ports `crates/desktop/ui/src/components/cloud/terminal-composer-model.ts` in full,
-//! plus interactive command history (`↑` / `↓`) for the terminal composer.
+//! Ports `crates/desktop/ui/src/components/cloud/terminal-composer-model.ts` in full.
 
 use crate::wire::types::{CreateSessionOptions, Retention, SessionKind, SessionSummary};
 
@@ -9,74 +8,6 @@ use crate::wire::types::{CreateSessionOptions, Retention, SessionKind, SessionSu
 /// tools can inspect or drive the terminal (`terminal-composer-model.ts:TERMINAL_COMPOSER_META`).
 pub const TERMINAL_COMPOSER_META: &str =
     "you can read, send input, or wait on this terminal with terminal_read / terminal_send / terminal_wait";
-
-/// Input history buffer with Up/Down navigation (`↑`/`↓`) and saved in-progress draft.
-///
-/// Keeps frozen fields `pub entries: Vec<String>` and `pub cursor: Option<usize>` verbatim.
-#[derive(Clone, Debug, Default)]
-pub struct ComposerHistory {
-    pub entries: Vec<String>,
-    pub cursor: Option<usize>,
-    /// Unsubmitted draft text saved when the user first presses `↑` into history.
-    pub saved_draft: String,
-}
-
-impl ComposerHistory {
-    /// Record a submitted entry (skipping blanks and consecutive duplicates) and reset navigation.
-    pub fn push(&mut self, entry: String) {
-        let trimmed = entry.trim();
-        if trimmed.is_empty() {
-            self.reset();
-            return;
-        }
-        if self.entries.last().map(String::as_str) != Some(trimmed) {
-            self.entries.push(trimmed.to_owned());
-            if self.entries.len() > 200 {
-                let overflow = self.entries.len() - 200;
-                self.entries.drain(0..overflow);
-            }
-        }
-        self.reset();
-    }
-
-    /// Navigate backward (`↑`) through history. Returns the text to load into the composer,
-    /// or `None` if history is empty or already at the oldest entry.
-    pub fn prev(&mut self, current_text: &str) -> Option<String> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let next_idx = match self.cursor {
-            None => {
-                self.saved_draft = current_text.to_owned();
-                self.entries.len() - 1
-            }
-            Some(0) => return None,
-            Some(idx) => idx - 1,
-        };
-        self.cursor = Some(next_idx);
-        self.entries.get(next_idx).cloned()
-    }
-
-    /// Navigate forward (`↓`) toward newer entries and eventually back to the saved draft.
-    pub fn next(&mut self) -> Option<String> {
-        let idx = self.cursor?;
-        if idx + 1 < self.entries.len() {
-            let next_idx = idx + 1;
-            self.cursor = Some(next_idx);
-            self.entries.get(next_idx).cloned()
-        } else {
-            self.cursor = None;
-            let draft = std::mem::take(&mut self.saved_draft);
-            Some(draft)
-        }
-    }
-
-    /// Clear cursor and saved draft after manual edit or submission.
-    pub fn reset(&mut self) {
-        self.cursor = None;
-        self.saved_draft.clear();
-    }
-}
 
 /// Terminal attachment reference passed into [`with_terminal_attachment`].
 #[derive(Clone, Debug, PartialEq, Eq)]

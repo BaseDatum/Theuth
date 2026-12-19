@@ -29,10 +29,10 @@ use super::{OpenBoardState, WhiteboardTool, ops};
 
 // ── Constants (exact parity with input.ts & Canvas.tsx) ─────────────────────
 
-pub const PALM_MS: f64 = 350.0;
-pub const TAP_MS: f64 = 280.0;
+pub const PALM_MS: f64 = 500.0;
+pub const TAP_MS: f64 = 300.0;
 pub const TAP_SLOP: f64 = 12.0;
-pub const MENU_SLOP: f64 = 6.0;
+pub const MENU_SLOP: f64 = 4.0;
 pub const ERASER_PX: f64 = 12.0;
 
 pub const MIN_ZOOM: f64 = 0.08;
@@ -120,14 +120,19 @@ pub fn route_pointer(
         }
         return match st.tool {
             WhiteboardTool::Eraser => PointerRoute::Erase,
+            WhiteboardTool::Hand | WhiteboardTool::Link => PointerRoute::Select,
             WhiteboardTool::Lasso => PointerRoute::Lasso,
-            WhiteboardTool::Pen | WhiteboardTool::Marker => PointerRoute::Ink,
+            WhiteboardTool::Pen | WhiteboardTool::FineLiner | WhiteboardTool::Marker => {
+                PointerRoute::Ink
+            }
             _ => PointerRoute::Ink,
         };
     }
     if kind == PointerKind::Touch {
         return match st.tool {
-            WhiteboardTool::Pen | WhiteboardTool::Marker => PointerRoute::Ink,
+            WhiteboardTool::Pen | WhiteboardTool::FineLiner | WhiteboardTool::Marker => {
+                PointerRoute::Ink
+            }
             WhiteboardTool::Eraser => PointerRoute::Erase,
             WhiteboardTool::Lasso => PointerRoute::Lasso,
             _ => PointerRoute::Pan,
@@ -135,7 +140,9 @@ pub fn route_pointer(
     }
     match st.tool {
         WhiteboardTool::Hand => PointerRoute::Pan,
-        WhiteboardTool::Pen | WhiteboardTool::Marker => PointerRoute::Ink,
+        WhiteboardTool::Pen | WhiteboardTool::FineLiner | WhiteboardTool::Marker => {
+            PointerRoute::Ink
+        }
         WhiteboardTool::Eraser => PointerRoute::Erase,
         WhiteboardTool::Lasso => PointerRoute::Lasso,
         WhiteboardTool::Select | WhiteboardTool::Frame | WhiteboardTool::Link => {
@@ -144,47 +151,67 @@ pub fn route_pointer(
     }
 }
 
-/// Returns `true` if pointer travel between down and up stays within the context-menu slop.
-pub fn menu_opens(start: (f64, f64), end: (f64, f64)) -> bool {
-    let dx = end.0 - start.0;
-    let dy = end.1 - start.1;
-    dx * dx + dy * dy <= MENU_SLOP * MENU_SLOP
+/// Does a held press whose pointer moved `(dx, dy)` screen px since it went down still open its menu?
+/// Exact parity with React `input.ts` (`Math.hypot(dx, dy) < MENU_SLOP`).
+pub fn menu_opens(dx: f64, dy: f64) -> bool {
+    dx.hypot(dy) < MENU_SLOP
 }
 
+/// Where a drag starts: the canvas (`Pane`), a card's title bar / caption (`Header`),
+/// or a card's body (`Body`). Exact parity with React `input.ts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragFrom {
-    Card,
-    Frame,
-    Empty,
+    Pane,
+    Header,
+    Body,
 }
 
+/// What a drag does once it passes the drag threshold (`input.ts` `DragIntent`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragIntent {
-    Drag,
-    Marquee,
     Pan,
+    Move,
+    Marquee,
+    Lasso,
+    Frame,
 }
 
-/// Resolve drag intent from hit target, routed mode, and modifier state.
+/// Resolve drag intent from hit target, active tool, modifiers, button (`1` = middle), and
+/// selection state. Exact parity with React `input.ts:108-116` (`dragIntent`).
+///
+/// - Space held, middle button (`button == 1`), and Hand pan everywhere (selected cards included).
+/// - On the empty canvas (`Pane`): Lasso tool lassos, Frame tool draws a frame, otherwise plain
+///   drag pans and Shift-drag draws a marquee.
+/// - On a card: `Header` moves the card; `Body` moves it when already selected and pans the board
+///   when unselected.
 pub fn drag_intent(
     from: DragFrom,
-    route: PointerRoute,
+    tool: WhiteboardTool,
+    space: bool,
+    button: u8,
     shift: bool,
-    space_or_middle: bool,
+    selected: bool,
 ) -> DragIntent {
-    if space_or_middle || route == PointerRoute::Pan {
+    if space || button == 1 || tool == WhiteboardTool::Hand {
         return DragIntent::Pan;
     }
-    match from {
-        DragFrom::Card => DragIntent::Drag,
-        DragFrom::Frame => {
-            if shift {
-                DragIntent::Marquee
-            } else {
-                DragIntent::Drag
+    if from == DragFrom::Pane {
+        return match tool {
+            WhiteboardTool::Lasso => DragIntent::Lasso,
+            WhiteboardTool::Frame => DragIntent::Frame,
+            _ => {
+                if shift {
+                    DragIntent::Marquee
+                } else {
+                    DragIntent::Pan
+                }
             }
-        }
-        DragFrom::Empty => DragIntent::Marquee,
+        };
+    }
+    if from == DragFrom::Header || selected {
+        DragIntent::Move
+    } else {
+        DragIntent::Pan
     }
 }
 
@@ -1082,7 +1109,7 @@ pub fn build_hover_dot_shape(
     danger_color: Color,
 ) -> Shape {
     match tool {
-        WhiteboardTool::Pen => {
+        WhiteboardTool::Pen | WhiteboardTool::FineLiner => {
             let r = ((ink_size as f64 * zoom * 0.5).clamp(2.5, 24.0)) as f32;
             Shape::new().rounded_rect(
                 [screen_xy[0] - r, screen_xy[1] - r, r * 2.0, r * 2.0],
@@ -1927,6 +1954,11 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 
     match &k.key {
         Key::Escape => {
+            if super::whiteboard_view::board_chrome(&doc_id).present_mode {
+                super::whiteboard_view::set_present_mode(&doc_id, false);
+                tx.instant();
+                return true;
+            }
             let mut consumed = false;
             with_runtime(&doc_id, Viewport::default(), |rt| {
                 if rt.quick_connect.take().is_some() {
@@ -2010,6 +2042,12 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(ch) => {
             let lower = ch.to_ascii_lowercase();
+            if k.mods.shift && lower == "p" {
+                let next = !super::whiteboard_view::board_chrome(&doc_id).present_mode;
+                super::whiteboard_view::set_present_mode(&doc_id, next);
+                tx.instant();
+                return true;
+            }
             match lower.as_str() {
                 " " => {
                     with_runtime(&doc_id, Viewport::default(), |rt| {
@@ -2058,4 +2096,80 @@ fn set_tool(s: &mut State, doc_id: &str, tool: WhiteboardTool) -> bool {
         rt.quick_connect = None;
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DragFrom, DragIntent, drag_intent, menu_opens};
+    use crate::whiteboard::WhiteboardTool;
+
+    #[test]
+    fn unselected_card_body_pans_header_moves() {
+        assert_eq!(
+            drag_intent(DragFrom::Body, WhiteboardTool::Select, false, 0, false, false),
+            DragIntent::Pan
+        );
+        assert_eq!(
+            drag_intent(DragFrom::Header, WhiteboardTool::Select, false, 0, false, false),
+            DragIntent::Move
+        );
+    }
+
+    #[test]
+    fn selected_card_moves_by_body_too() {
+        assert_eq!(
+            drag_intent(DragFrom::Body, WhiteboardTool::Select, false, 0, false, true),
+            DragIntent::Move
+        );
+    }
+
+    #[test]
+    fn space_middle_and_hand_pan_everywhere_selected_card_included() {
+        for from in [DragFrom::Pane, DragFrom::Header, DragFrom::Body] {
+            assert_eq!(
+                drag_intent(from, WhiteboardTool::Select, true, 0, false, true),
+                DragIntent::Pan
+            );
+            assert_eq!(
+                drag_intent(from, WhiteboardTool::Lasso, false, 1, false, true),
+                DragIntent::Pan
+            );
+            assert_eq!(
+                drag_intent(from, WhiteboardTool::Hand, false, 0, false, true),
+                DragIntent::Pan
+            );
+        }
+    }
+
+    #[test]
+    fn pane_drag_plain_pans_shift_marquees_lasso_and_frame_keep_drag() {
+        assert_eq!(
+            drag_intent(DragFrom::Pane, WhiteboardTool::Select, false, 0, false, false),
+            DragIntent::Pan
+        );
+        assert_eq!(
+            drag_intent(DragFrom::Pane, WhiteboardTool::Link, false, 0, false, false),
+            DragIntent::Pan
+        );
+        assert_eq!(
+            drag_intent(DragFrom::Pane, WhiteboardTool::Select, false, 0, true, false),
+            DragIntent::Marquee
+        );
+        assert_eq!(
+            drag_intent(DragFrom::Pane, WhiteboardTool::Lasso, false, 0, false, false),
+            DragIntent::Lasso
+        );
+        assert_eq!(
+            drag_intent(DragFrom::Pane, WhiteboardTool::Frame, false, 0, false, false),
+            DragIntent::Frame
+        );
+    }
+
+    #[test]
+    fn held_press_opens_menu_only_within_4px() {
+        assert!(menu_opens(0.0, 0.0));
+        assert!(menu_opens(2.0, 3.0));
+        assert!(!menu_opens(3.0, 3.0));
+        assert!(!menu_opens(4.0, 0.0));
+    }
 }

@@ -365,7 +365,7 @@ pub fn on_event(s: &mut State, ev: &wire::Event, _tx: &mut Tx) {
 
 /// Periodic poll hook for search sync and debounced external-connection queries (frozen seam).
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    vault_list_pane::poll_list(s, now, tx)
+    vault_list_pane::poll_list(s, now, tx) | super::vault_detail_pane::poll(s)
 }
 
 fn is_secrets_route(s: &State) -> bool {

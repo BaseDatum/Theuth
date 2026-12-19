@@ -94,8 +94,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, frame: &Frame) -> El {
         root = root.live_offset(&live_drag_offset);
     }
 
-    // 4 interactive border drag strips (top, bottom, left, right) so interior clicks pass through
-    let strip = 10.0_f32;
+    // Screen-constant 12px hit band divided by zoom in world space (`FrameNode.tsx`)
+    let zoom = ob.viewport.zoom.max(MIN_ZOOM) as f32;
+    let strip = (12.0 / zoom).clamp(6.0, 120.0);
     let w = frame.w as f32;
     let h = frame.h as f32;
     let border_strips: [(&str, f32, f32, f32, f32); 4] = [
@@ -132,15 +133,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, frame: &Frame) -> El {
     );
     root = root.child(title_pill);
 
-    // 8 Resize handles when selected
-    if is_selected {
+    let suppress_chrome = super::whiteboard_view::board_chrome(doc_id).present_mode
+        || ob.tool == super::WhiteboardTool::Hand;
+
+    // 8 Resize handles when selected (suppressed in Hand / Present mode)
+    if is_selected && !suppress_chrome {
         for handle in ResizeHandle::ALL {
             root = root.child(build_resize_handle(doc_id, frame, handle, &t));
         }
     }
 
-    // Floating FrameToolbar when this is the sole selected frame
-    if single_frame_selected {
+    // Floating FrameToolbar when this is the sole selected frame (selection-driven only)
+    if single_frame_selected && !suppress_chrome {
         root = root.child(build_frame_toolbar(doc_id, frame, &t));
     }
 

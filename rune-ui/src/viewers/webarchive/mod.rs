@@ -5,8 +5,7 @@
 //! Reuses:
 //! - `rune_kit::Markdown` for `Reader` mode
 //! - `crate::web::web_view` for sandboxed live archived HTML (`Page` mode)
-//! - `rune_kit::media_viewer` for zoom/pan `Screenshot` mode
-//! - `rune_kit::syntax` for syntax-highlighted `Raw` mode
+//! - `rune_kit::media_viewer` for `Screenshot` mode
 //!
 //! Owned by lane `viewer-webarchive`.
 
@@ -16,7 +15,7 @@ pub mod viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use rune::{Cx, El, ImageLimits, Key, KeyEvent, Pixels, TextEdit, Tx};
+use rune::{Cx, El, ImageLimits, Key, KeyEvent, Pixels, Tx};
 use rune_kit::media_viewer::{AspectRatio, MediaViewerState};
 
 use crate::app::{Route, State};
@@ -25,8 +24,8 @@ use crate::panes::TileKind;
 use crate::rpc::ConnState;
 use crate::viewers::webarchive::types::{
     ArchiveToast, DeleteTarget, FORMAT_PAGE_HTML, FORMAT_READER_HTML, FORMAT_READER_MD,
-    FORMAT_SHOT, RawFormatSource, ToastTone, decode_base64_bytes, format_cache_key,
-    is_format_usable, is_http_url, lookup_cached_format,
+    FORMAT_SHOT, ToastTone, decode_base64_bytes, format_cache_key, is_format_usable, is_http_url,
+    lookup_cached_format,
 };
 use crate::wire;
 use crate::wire::methods;
@@ -75,12 +74,6 @@ pub(crate) struct ArchiveUiState {
     pub shot_decoded_key: Option<String>,
     pub shot_decoding: bool,
     pub shot_decode_error: Option<String>,
-    pub raw_source: RawFormatSource,
-    pub search_open: bool,
-    pub search_edit: TextEdit,
-    pub tag_input_open: bool,
-    pub tag_edit: TextEdit,
-    pub tag_busy: bool,
     pub copied_until: Option<Instant>,
     pub delete_confirm: Option<DeleteTarget>,
     pub deleting: bool,
@@ -103,12 +96,6 @@ impl Default for ArchiveUiState {
             shot_decoded_key: None,
             shot_decoding: false,
             shot_decode_error: None,
-            raw_source: RawFormatSource::PageHtml,
-            search_open: false,
-            search_edit: TextEdit::default(),
-            tag_input_open: false,
-            tag_edit: TextEdit::default(),
-            tag_busy: false,
             copied_until: None,
             delete_confirm: None,
             deleting: false,
@@ -384,15 +371,6 @@ pub(crate) fn ensure_tab_formats(s: &mut State, archive_id: &str, tab: ArchiveVi
     };
 
     match tab {
-        ArchiveViewerTab::Reader => {
-            // Prefer native Markdown (`reader_md`) for `rune_kit::Markdown`, falling back to
-            // sanitized `reader_html` (converted to Markdown) when `reader_md` is unavailable.
-            if is_format_usable(Some(&formats.reader_md)) {
-                fetch_format(s, archive_id, FORMAT_READER_MD, snap_id);
-            } else if is_format_usable(Some(&formats.reader_html)) {
-                fetch_format(s, archive_id, FORMAT_READER_HTML, snap_id);
-            }
-        }
         ArchiveViewerTab::Page => {
             if is_format_usable(Some(&formats.page_html)) {
                 fetch_format(s, archive_id, FORMAT_PAGE_HTML, snap_id);
@@ -403,27 +381,17 @@ pub(crate) fn ensure_tab_formats(s: &mut State, archive_id: &str, tab: ArchiveVi
                 fetch_format(s, archive_id, FORMAT_SHOT, snap_id);
             }
         }
-        ArchiveViewerTab::Text => {
-            let raw_src = s
-                .viewers
-                .webarchive
-                .ui_for(archive_id)
-                .map(|u| u.raw_source)
-                .unwrap_or_default();
-            if let Some(fmt) = raw_src.rpc_format() {
-                let usable = match raw_src {
-                    RawFormatSource::PageHtml => is_format_usable(Some(&formats.page_html)),
-                    RawFormatSource::ReaderHtml => is_format_usable(Some(&formats.reader_html)),
-                    RawFormatSource::ReaderMd => is_format_usable(Some(&formats.reader_md)),
-                    RawFormatSource::ManifestJson => false,
-                };
-                if usable {
-                    fetch_format(s, archive_id, fmt, snap_id);
-                }
+        ArchiveViewerTab::Reader
+        | ArchiveViewerTab::Text
+        | ArchiveViewerTab::Links
+        | ArchiveViewerTab::Meta => {
+            // Prefer native Markdown (`reader_md`) for `rune_kit::Markdown`, falling back to
+            // sanitized `reader_html` (converted to Markdown) when `reader_md` is unavailable.
+            if is_format_usable(Some(&formats.reader_md)) {
+                fetch_format(s, archive_id, FORMAT_READER_MD, snap_id);
+            } else if is_format_usable(Some(&formats.reader_html)) {
+                fetch_format(s, archive_id, FORMAT_READER_HTML, snap_id);
             }
-        }
-        ArchiveViewerTab::Links | ArchiveViewerTab::Meta => {
-            // Served directly from `detail.manifest` & `detail.item`.
         }
     }
 }
@@ -659,18 +627,6 @@ pub fn release_web_surface(s: &mut State, archive_id: &str) {
     }
 }
 
-/// Switch raw sub-source inside the `Raw` tab and lazily fetch its format if needed.
-pub(crate) fn select_raw_source(
-    s: &mut State,
-    archive_id: &str,
-    source: RawFormatSource,
-    tx: &mut Tx,
-) {
-    s.viewers.webarchive.ui_mut(archive_id).raw_source = source;
-    ensure_tab_formats(s, archive_id, ArchiveViewerTab::Text);
-    tx.instant();
-}
-
 /// Switch active snapshot for `archive_id`, refetching its manifest and active tab format.
 pub(crate) fn select_snapshot(
     s: &mut State,
@@ -835,140 +791,6 @@ pub(crate) fn toggle_later(s: &mut State, archive_id: &str, later: bool, tx: &mu
     );
 }
 
-/// Add a tag pill via `methods::WebArchiveUpdate`.
-pub(crate) fn add_tag(s: &mut State, archive_id: &str, raw: &str, tx: &mut Tx) {
-    let cleaned = raw
-        .trim()
-        .trim_start_matches('#')
-        .trim()
-        .to_ascii_lowercase();
-    if cleaned.is_empty() {
-        return;
-    }
-
-    let already_exists = s
-        .viewers
-        .webarchive
-        .by_id
-        .get(archive_id)
-        .and_then(|r| r.detail.as_ref())
-        .is_some_and(|d| d.item.tags.iter().any(|t| t.eq_ignore_ascii_case(&cleaned)));
-    if already_exists {
-        if let Some(rec) = s.viewers.webarchive.by_id.get_mut(archive_id) {
-            rec.tag_draft.clear();
-        }
-        s.viewers
-            .webarchive
-            .ui_mut(archive_id)
-            .tag_edit
-            .replace_text("");
-        tx.instant();
-        return;
-    }
-
-    if rune::is_headless() {
-        if let Some(rec) = s.viewers.webarchive.by_id.get_mut(archive_id) {
-            rec.tag_draft.clear();
-            if let Some(ref mut detail) = rec.detail {
-                detail.item.tags.push(cleaned);
-            }
-        }
-        let ui = s.viewers.webarchive.ui_mut(archive_id);
-        ui.tag_edit.replace_text("");
-        ui.tag_input_open = false;
-        tx.instant();
-        return;
-    }
-
-    if s.conn != ConnState::Open {
-        return;
-    }
-
-    s.viewers.webarchive.ui_mut(archive_id).tag_busy = true;
-    let id_cb = archive_id.to_owned();
-    s.rpc.call::<methods::WebArchiveUpdate>(
-        (
-            archive_id.to_owned(),
-            None,
-            None,
-            Some(vec![cleaned]),
-            None,
-            None,
-            None,
-        ),
-        move |st, res, tx2| {
-            {
-                let ui = st.viewers.webarchive.ui_mut(&id_cb);
-                ui.tag_busy = false;
-            }
-            match res {
-                Ok(updated) => {
-                    if let Some(rec) = st.viewers.webarchive.by_id.get_mut(&id_cb) {
-                        rec.tag_draft.clear();
-                        if let Some(ref mut detail) = rec.detail {
-                            detail.item = updated;
-                        }
-                    }
-                    let ui = st.viewers.webarchive.ui_mut(&id_cb);
-                    ui.tag_edit.replace_text("");
-                    ui.tag_input_open = false;
-                }
-                Err(err) => {
-                    show_toast(st, &id_cb, ToastTone::Error, err.message, tx2);
-                }
-            }
-            tx2.instant();
-        },
-    );
-    tx.instant();
-}
-
-/// Remove a tag pill via `methods::WebArchiveUpdate`.
-pub(crate) fn remove_tag(s: &mut State, archive_id: &str, tag: String, tx: &mut Tx) {
-    if rune::is_headless() {
-        if let Some(rec) = s.viewers.webarchive.by_id.get_mut(archive_id)
-            && let Some(ref mut detail) = rec.detail
-        {
-            detail.item.tags.retain(|t| t != &tag);
-        }
-        tx.instant();
-        return;
-    }
-    if s.conn != ConnState::Open {
-        return;
-    }
-    s.viewers.webarchive.ui_mut(archive_id).tag_busy = true;
-    let id_cb = archive_id.to_owned();
-    s.rpc.call::<methods::WebArchiveUpdate>(
-        (
-            archive_id.to_owned(),
-            None,
-            None,
-            None,
-            Some(vec![tag]),
-            None,
-            None,
-        ),
-        move |st, res, tx2| {
-            st.viewers.webarchive.ui_mut(&id_cb).tag_busy = false;
-            match res {
-                Ok(updated) => {
-                    if let Some(rec) = st.viewers.webarchive.by_id.get_mut(&id_cb)
-                        && let Some(ref mut detail) = rec.detail
-                    {
-                        detail.item = updated;
-                    }
-                }
-                Err(err) => {
-                    show_toast(st, &id_cb, ToastTone::Error, err.message, tx2);
-                }
-            }
-            tx2.instant();
-        },
-    );
-    tx.instant();
-}
-
 /// Execute confirmed deletion of a snapshot or entire archive via `methods::WebArchiveDelete`.
 pub(crate) fn confirm_delete(
     s: &mut State,
@@ -1097,11 +919,6 @@ pub(crate) fn show_toast(
     tx.wake_after(dur);
 }
 
-/// Adjust `Page` tab zoom (clamped to `50..=200`%) or reset to 100%, applying via `web_eval`.
-pub(crate) fn set_page_zoom(s: &mut State, archive_id: &str, next_zoom: u32, tx: &mut Tx) {
-    set_page_zoom_for_key(s, archive_id, None, next_zoom, tx);
-}
-
 /// Adjust `Page` tab zoom with an optional explicit `web_key` fallback before `Loading` fires.
 pub(crate) fn set_page_zoom_for_key(
     s: &mut State,
@@ -1138,21 +955,6 @@ pub(crate) fn on_web_loading(s: &mut State, archive_id: &str, web_key: &str, loa
             web_key,
             &format!("document.documentElement.style.zoom = '{z}%';"),
         );
-    }
-}
-
-/// Adjust `Shot` tab `MediaViewerState` zoom.
-pub(crate) fn adjust_shot_zoom(s: &mut State, archive_id: &str, factor: Option<f32>, tx: &mut Tx) {
-    let ui = s.viewers.webarchive.ui_mut(archive_id);
-    let changed = match factor {
-        Some(f) => {
-            let center = ui.shot_viewer.layout().primary.stage.center();
-            ui.shot_viewer.zoom_at(f, center)
-        }
-        None => ui.shot_viewer.reset_camera(),
-    };
-    if changed {
-        tx.instant();
     }
 }
 
@@ -1295,7 +1097,7 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Global preview key handler for the active Web Archive viewer (`⌘F` search, `Esc`, `⌘+/⌘-/⌘0` zoom).
+/// Global preview key handler for the active Web Archive viewer (`Esc` closes delete confirmation).
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let active_id = match &s.route {
         Route::View(path) => match parse_view_path(path) {
@@ -1308,77 +1110,15 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
 
-    if k.is_command('f') && !k.mods.shift && !k.mods.alt {
-        let ui = s.viewers.webarchive.ui_mut(&id);
-        ui.search_open = true;
-        tx.focus_when_shown(format!("webarchive/{id}/search-input"), true);
-        tx.instant();
-        return true;
-    }
-
     if k.key == Key::Escape {
-        if let Some(ui) = s.viewers.webarchive.ui.get_mut(&id) {
-            if ui.delete_confirm.is_some() {
-                ui.delete_confirm = None;
-                tx.instant();
-                return true;
-            }
-            if ui.search_open {
-                ui.search_open = false;
-                ui.search_edit.replace_text("");
-                tx.instant();
-                return true;
-            }
-            if ui.tag_input_open {
-                ui.tag_input_open = false;
-                ui.tag_edit.replace_text("");
-                tx.instant();
-                return true;
-            }
+        if let Some(ui) = s.viewers.webarchive.ui.get_mut(&id)
+            && ui.delete_confirm.is_some()
+        {
+            ui.delete_confirm = None;
+            tx.instant();
+            return true;
         }
         return false;
-    }
-
-    let active_tab = s
-        .viewers
-        .webarchive
-        .by_id
-        .get(&id)
-        .map(|r| r.active_tab)
-        .unwrap_or_default();
-
-    if active_tab == ArchiveViewerTab::Page {
-        let cur = s
-            .viewers
-            .webarchive
-            .ui_for(&id)
-            .map(|u| u.page_zoom)
-            .unwrap_or(100);
-        if k.is_command('=') || k.is_command('+') {
-            set_page_zoom(s, &id, cur.saturating_add(15), tx);
-            return true;
-        }
-        if k.is_command('-') {
-            set_page_zoom(s, &id, cur.saturating_sub(15), tx);
-            return true;
-        }
-        if k.is_command('0') {
-            set_page_zoom(s, &id, 100, tx);
-            return true;
-        }
-    } else if active_tab == ArchiveViewerTab::Shot {
-        if k.is_command('=') || k.is_command('+') {
-            adjust_shot_zoom(s, &id, Some(1.25), tx);
-            return true;
-        }
-        if k.is_command('-') {
-            adjust_shot_zoom(s, &id, Some(0.8), tx);
-            return true;
-        }
-        if k.is_command('0') {
-            adjust_shot_zoom(s, &id, None, tx);
-            return true;
-        }
     }
 
     false

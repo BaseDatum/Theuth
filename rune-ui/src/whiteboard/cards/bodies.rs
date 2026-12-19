@@ -42,12 +42,19 @@ pub const STICKY_MAX: usize = 280;
 pub fn kind_name(kind: &CardKind) -> &'static str {
     match kind {
         CardKind::Sticky => "Sticky",
-        CardKind::Text => "Text",
-        CardKind::Image { .. } => "Image",
         CardKind::Page { .. } => "Page",
-        CardKind::Task { .. } => "Task",
-        CardKind::View { .. } => "View",
+        CardKind::Diagram { .. } => "Diagram",
+        CardKind::Excerpt { .. } => "Excerpt",
+        CardKind::Diff { .. } => "Diff",
+        CardKind::Note { .. } => "Note",
+        CardKind::Terminal { .. } => "Terminal",
         CardKind::Web { .. } => "Web",
+        CardKind::Image { .. } => "Image",
+        CardKind::Session { .. } => "Session",
+        CardKind::View { .. } => "View",
+        CardKind::Task { .. } => "Task",
+        CardKind::Deck { .. } => "Deck",
+        CardKind::Model { .. } => "Model",
     }
 }
 
@@ -55,12 +62,19 @@ pub fn kind_name(kind: &CardKind) -> &'static str {
 pub fn kind_icon(kind: &CardKind, size: f32, color: Color) -> El {
     match kind {
         CardKind::Sticky => icons::sticky_note(size, color),
-        CardKind::Text => icons::shapes(size, color),
-        CardKind::Image { .. } => icons::image(size, color),
-        CardKind::Page { .. } => icons::file_text(size, color),
-        CardKind::Task { .. } => icons::list_todo(size, color),
-        CardKind::View { .. } => icons::layout_dashboard(size, color),
+        CardKind::Page { .. } => icons::book_open(size, color),
+        CardKind::Diagram { .. } => icons::workflow(size, color),
+        CardKind::Excerpt { .. } => icons::file_code(size, color),
+        CardKind::Diff { .. } => icons::file_diff(size, color),
+        CardKind::Note { .. } => icons::file_text(size, color),
+        CardKind::Terminal { .. } => icons::terminal(size, color),
         CardKind::Web { .. } => icons::globe(size, color),
+        CardKind::Image { .. } => icons::image(size, color),
+        CardKind::Session { .. } => icons::message_square(size, color),
+        CardKind::View { .. } => icons::layout_dashboard(size, color),
+        CardKind::Task { .. } => icons::list_todo(size, color),
+        CardKind::Deck { .. } => icons::layers(size, color),
+        CardKind::Model { .. } => icons::box_icon(size, color),
     }
 }
 
@@ -116,14 +130,10 @@ pub fn info_chip(t: &Tok, icon: El, label: &str, detail: Option<&str>, danger: b
 }
 
 // ---------------------------------------------------------------------------
-// Inline editing helpers (`Sticky` and `Text` cards)
+// Inline editing helpers (`Sticky` and editable cards)
 // ---------------------------------------------------------------------------
 
 /// Namespaced key used to store live `TextEdit` state for an editing whiteboard card.
-///
-/// Backed by `s.session.editors.access_notes` (frozen Surface 3 `BTreeMap<String, TextEdit>`)
-/// because `OpenBoardState` is frozen without a `card_edits` field; see
-/// `rune-ui/notes/library/whiteboard-cards.md` for the 2-line integrator migration.
 pub fn card_edit_key(doc_id: &str, card_id: &str) -> String {
     format!("wb-card:{doc_id}:{card_id}")
 }
@@ -188,26 +198,41 @@ fn sync_edit_text(s: &mut State, doc_id: &str, card_id: &str, max_chars: Option<
     }
 }
 
-/// Commit the active inline edit for `card_id` and return the card to `CardState::Idle`.
+/// Commit the active inline edit for `card_id` via `ops::*` and return the card to `CardState::Idle`.
 pub fn commit_edit(s: &mut State, doc_id: &str, card_id: &str, tx: &mut Tx) {
-    let max_chars = s
+    let is_sticky = s
         .whiteboard
         .open
         .get(doc_id)
         .and_then(|b| b.board.cards.get(card_id))
-        .and_then(|c| matches!(c.kind, CardKind::Sticky).then_some(STICKY_MAX));
+        .is_some_and(|c| matches!(c.kind, CardKind::Sticky));
+    let max_chars = is_sticky.then_some(STICKY_MAX);
 
     sync_edit_text(s, doc_id, card_id, max_chars);
 
     let edit_key = card_edit_key(doc_id, card_id);
     s.session.editors.access_notes.remove(&edit_key);
 
-    if let Some(open) = s.whiteboard.open.get_mut(doc_id)
-        && let Some(card) = open.board.cards.get_mut(card_id)
-        && card.state == CardState::Editing
-    {
+    let updated = s
+        .whiteboard
+        .open
+        .get(doc_id)
+        .and_then(|open| open.board.cards.get(card_id))
+        .cloned();
+
+    if let Some(mut card) = updated {
         card.state = CardState::Idle;
-        open.yjs_revision = open.yjs_revision.wrapping_add(1);
+        if is_sticky {
+            let body_text = card.body.clone();
+            if let Some(open) = s.whiteboard.open.get_mut(doc_id)
+                && let Some(c) = open.board.cards.get_mut(card_id)
+            {
+                c.state = CardState::Idle;
+            }
+            crate::whiteboard::ops::set_sticky(s, doc_id, card_id, &body_text, tx);
+        } else {
+            crate::whiteboard::ops::update_card(s, doc_id, card, tx);
+        }
     }
     tx.instant();
 }
@@ -409,7 +434,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
             );
     }
 
-    // Unfocused Full sticky: warm palette + Markdown preview + double-click to edit.
+    // Unfocused Full sticky: warm palette + Markdown preview (no scroll until entered).
     let doc_dbl = doc_id.to_string();
     let card_dbl = card.id.clone();
 
@@ -418,8 +443,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
         .grow(1.0)
         .min_h(0.0)
         .padding(12.0)
-        .gap(6.0)
-        .scroll(ScrollSpec::default());
+        .gap(6.0);
 
     if !card.title.trim().is_empty() && !card.body.trim().is_empty() {
         content = content.child(
@@ -461,39 +485,39 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
 }
 
 // ---------------------------------------------------------------------------
-// Shape / Text label card (`CardKind::Text`)
+// Diagram card (`CardKind::Diagram`)
 // ---------------------------------------------------------------------------
 
-fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLevel) -> El {
+fn view_diagram(
+    s: &State,
+    cx: &mut Cx<State>,
+    doc_id: &str,
+    card: &Card,
+    lang: &str,
+    lod: LodLevel,
+) -> El {
     let t = tok(cx);
-    let accent = frame_colour(card.colour, t);
-    let bg = match accent {
-        Some(c) => c.alpha(0.10),
-        None => t.bg_layer_1.alpha(0.0),
-    };
-    let fg = t.fg_primary;
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_violet);
+    let label = first_summary_line(&card.title, &card.body, "Diagram");
 
-    // 1. Schematic: minimal colour block + icon + single truncated label.
     if lod == LodLevel::Schematic {
-        let label = first_summary_line(&card.title, &card.body, "Text");
-        let block_bg = accent.map(|c| c.alpha(0.14)).unwrap_or(t.bg_layer_2);
-        let icon_color = accent.unwrap_or(t.fg_secondary);
         return col()
             .w_full()
             .h_full()
-            .padding(8.0)
+            .padding(10.0)
             .justify_center()
-            .fill(block_bg)
+            .fill(accent.alpha(0.08))
             .clip_soft(0.0)
             .child(
                 row()
                     .w_full()
                     .items_center()
                     .gap(6.0)
-                    .child(icons::shapes(14.0, icon_color))
+                    .child(icons::workflow(15.0, accent))
                     .child(
-                        text(&label).font(text_xs(weight::SEMIBOLD))
-                            .color(fg)
+                        text(&label)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
                             .min_w(0.0),
@@ -501,150 +525,560 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
             );
     }
 
-    // 2. Compact: frameless typography clamped to 4 lines.
     if lod == LodLevel::Compact {
-        let preview = first_summary_line(&card.title, &card.body, "");
-        let mut box_el = col()
-            .w_full()
-            .h_full()
-            .padding(10.0)
-            .justify_center()
-            .fill(bg)
-            .clip_soft(0.0);
-        if let Some(c) = accent {
-            box_el = box_el.border(1.0, c.alpha(0.32));
-        }
-        if !preview.is_empty() {
-            box_el = box_el.child(
-                text(&preview).font(text_px(13.0, 18.0, weight::MEDIUM))
-                    .color(fg)
-                    .wrap()
-                    .max_lines(4),
-            );
-        }
-        return box_el;
+        let detail = format!("{} diagram", lang.to_uppercase());
+        return info_chip(t, icons::workflow(15.0, accent), &label, Some(&detail), false);
     }
 
-    // 3. Full LOD: live `text_input` when `CardState::Editing`.
-    if card.state == CardState::Editing {
-        let edit_key = card_edit_key(doc_id, &card.id);
-        let fallback = TextEdit::new(if !card.body.is_empty() {
-            card.body.clone()
-        } else {
-            card.title.clone()
-        });
-        let edit_ref = s
-            .session
-            .editors
-            .access_notes
-            .get(&edit_key)
-            .unwrap_or(&fallback);
+    let trimmed = card.body.trim();
+    if trimmed.is_empty() {
+        return info_chip(t, icons::workflow(15.0, t.fg_tertiary), "Empty diagram", None, false);
+    }
 
-        let key_edit = edit_key.clone();
-        let initial_seed = fallback.text.clone();
-        let doc_change = doc_id.to_string();
-        let card_change = card.id.clone();
-        let doc_key = doc_id.to_string();
-        let card_key = card.id.clone();
-        let doc_blur = doc_id.to_string();
-        let card_blur = card.id.clone();
-
-        let field = text_input(edit_ref, text_px(14.0, 20.0, weight::NORMAL))
-            .key(format!("wb-text-input-{}-{}", doc_id, card.id))
-            .label("Edit text card")
-            .autofocus()
-            .return_inserts_newline(true)
-            .wrap_anywhere()
+    if lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd") {
+        let key = format!("wb-diagram:{doc_id}:{}", card.id);
+        return col()
             .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .color(fg)
-            .caret(fg, t.fg_accent.alpha(0.25))
-            .on_edit(move |st: &mut State| {
-                st.session
-                    .editors
-                    .access_notes
-                    .entry(key_edit.clone())
-                    .or_insert_with(|| TextEdit::new(initial_seed.clone()))
-            })
-            .on_input_change(move |st: &mut State, _tx: &mut Tx| {
-                sync_edit_text(st, &doc_change, &card_change, None);
-            })
-            .on_input_key(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-                if ev.key == Key::Escape {
-                    commit_edit(st, &doc_key, &card_key, tx);
-                    tx.blur();
-                    return true;
-                }
-                false
-            })
-            .on_focus_change(move |st: &mut State, focused: bool, tx: &mut Tx| {
-                if !focused {
-                    commit_edit(st, &doc_blur, &card_blur, tx);
-                }
-            });
+            .h_full()
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(crate::session::mermaid_card::view_fill(
+                s,
+                cx,
+                &key,
+                trimmed,
+                "",
+                (!card.title.trim().is_empty()).then_some(card.title.as_str()),
+            ));
+    }
 
+    if lang.eq_ignore_ascii_case("svg") || trimmed.starts_with("<svg") {
+        let cache_key = format!("wb-svg:{doc_id}:{}:{}", card.id, trimmed.len());
+        let entry = IMAGE_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
+        let px = match entry {
+            Some(ImageEntry::Ready(p)) => Some(p),
+            Some(_) => None,
+            None => {
+                decode_bytes_into_cache(cache_key.clone(), trimmed.as_bytes().to_vec());
+                IMAGE_CACHE.with(|c| match c.borrow().get(&cache_key) {
+                    Some(ImageEntry::Ready(p)) => Some(p.clone()),
+                    _ => None,
+                })
+            }
+        };
+        if let Some(pixels) = px {
+            return el()
+                .w_full()
+                .h_full()
+                .fill(t.bg_layer_1)
+                .clip_soft(0.0)
+                .pixels_fit(&pixels, SurfaceFit::Fit);
+        }
+    }
+
+    let mut code_box = col()
+        .w_full()
+        .h_full()
+        .padding(12.0)
+        .fill(t.bg_layer_1)
+        .clip_soft(0.0)
+        .child(
+            text(trimmed)
+                .font(text_px(11.5, 16.5, weight::NORMAL).family(crate::theme::font::MONO))
+                .color(t.fg_primary)
+                .wrap(),
+        );
+    if card.state == CardState::Editing {
+        code_box = code_box.scroll(ScrollSpec::default());
+    }
+    code_box
+}
+
+// ---------------------------------------------------------------------------
+// Excerpt card (`CardKind::Excerpt`)
+// ---------------------------------------------------------------------------
+
+fn view_excerpt(
+    cx: &mut Cx<State>,
+    card: &Card,
+    path: &str,
+    start: u32,
+    end: u32,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_blue);
+    let title = if !card.title.trim().is_empty() {
+        card.title.trim().to_owned()
+    } else if !path.trim().is_empty() {
+        path.rsplit('/').next().unwrap_or(path).to_owned()
+    } else {
+        "Excerpt".to_owned()
+    };
+    let range_label = if end >= start && start > 0 {
+        format!("{path}:{start}–{end}")
+    } else {
+        path.to_owned()
+    };
+
+    if lod == LodLevel::Schematic {
         return col()
             .w_full()
             .h_full()
             .padding(10.0)
-            .fill(accent.map(|c| c.alpha(0.10)).unwrap_or(t.bg_layer_1))
-            .border(1.5, t.ring)
+            .justify_center()
+            .fill(accent.alpha(0.08))
             .clip_soft(0.0)
-            .child(field);
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::file_code(15.0, accent))
+                    .child(
+                        text(&title)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
     }
 
-    // Unfocused Full text/shape card.
-    let doc_dbl = doc_id.to_string();
-    let card_dbl = card.id.clone();
+    if lod == LodLevel::Compact {
+        let preview: String = card.body.lines().take(5).collect::<Vec<_>>().join("\n");
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .gap(4.0)
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(
+                text(&range_label)
+                    .font(text_px(10.5, 14.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                    .color(t.fg_tertiary)
+                    .truncate(),
+            )
+            .child(
+                text(if preview.is_empty() { "Empty excerpt" } else { &preview })
+                    .font(text_px(11.0, 15.5, weight::NORMAL).family(crate::theme::font::MONO))
+                    .color(t.fg_secondary)
+                    .wrap()
+                    .max_lines(5),
+            );
+    }
 
-    let mut root = col()
+    let mut lines_col = col().w_full().gap(1.0);
+    let base_line = start.max(1);
+    for (idx, line) in card.body.lines().take(120).enumerate() {
+        let ln = base_line + idx as u32;
+        lines_col = lines_col.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(
+                    text(format!("{ln:>4}"))
+                        .font(text_px(11.0, 16.0, weight::NORMAL).family(crate::theme::font::MONO))
+                        .color(t.fg_tertiary)
+                        .shrink_by(0.0),
+                )
+                .child(
+                    text(line)
+                        .font(text_px(11.5, 16.0, weight::NORMAL).family(crate::theme::font::MONO))
+                        .color(t.fg_primary)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+        );
+    }
+
+    let mut body = col()
         .w_full()
         .h_full()
         .padding(10.0)
         .gap(6.0)
-        .fill(bg)
-        .clip_soft(0.0)
-        .cursor(Cursor::Text)
-        .on_double_press(move |st: &mut State, tx: &mut Tx| {
-            enter_edit(st, &doc_dbl, &card_dbl, tx);
-        });
-
-    if let Some(c) = accent {
-        root = root.border(1.0, c.alpha(0.32));
-    }
-
-    if card.body.trim().is_empty() && !card.title.trim().is_empty() {
-        // Pure typographic label / geometric shape title.
-        root = root.justify_center().child(
-            text(card.title.trim()).font(text_px(16.0, 22.0, weight::SEMIBOLD))
-                .color(fg)
-                .wrap(),
+        .fill(t.bg_layer_1)
+        .clip_soft(0.0);
+    if !range_label.trim().is_empty() {
+        body = body.child(
+            text(&range_label)
+                .font(text_px(10.5, 14.0, weight::MEDIUM).family(crate::theme::font::MONO))
+                .color(t.fg_tertiary)
+                .truncate(),
         );
-    } else if !card.body.trim().is_empty() {
-        let mut inner = col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(4.0)
-            .scroll(ScrollSpec::default());
-        if !card.title.trim().is_empty() {
-            inner = inner.child(
-                text(card.title.trim()).font(text_px(14.0, 19.0, weight::SEMIBOLD))
-                    .color(fg)
-                    .wrap(),
-            );
-        }
-        let kit = theme_kit::kit(cx);
-        inner = inner.child(Markdown::new(card.body.trim()).build(&kit));
-        root = root.child(inner);
+    }
+    let mut code_wrap = col().w_full().grow(1.0).min_h(0.0).child(lines_col);
+    if card.state == CardState::Editing {
+        code_wrap = code_wrap.scroll(ScrollSpec::default());
+    }
+    body.child(code_wrap)
+}
+
+// ---------------------------------------------------------------------------
+// Diff card (`CardKind::Diff`)
+// ---------------------------------------------------------------------------
+
+fn view_diff(
+    cx: &mut Cx<State>,
+    card: &Card,
+    path: Option<&str>,
+    base: Option<&str>,
+    head: Option<&str>,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_amber);
+    let label = if !card.title.trim().is_empty() {
+        card.title.trim().to_owned()
+    } else if let Some(p) = path.filter(|s| !s.is_empty()) {
+        p.to_owned()
     } else {
-        root = root.justify_center().child(
-            text("Double-click to add text").font(text_xs(weight::NORMAL)).color(t.fg_tertiary),
+        "Working tree diff".to_owned()
+    };
+    let subtitle = match (base, head) {
+        (Some(b), Some(h)) if !b.is_empty() && !h.is_empty() => format!("{b}..{h}"),
+        _ => path.unwrap_or("Working tree").to_owned(),
+    };
+
+    if lod == LodLevel::Schematic {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .justify_center()
+            .fill(accent.alpha(0.08))
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::file_diff(15.0, accent))
+                    .child(
+                        text(&label)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+    }
+
+    if lod == LodLevel::Compact {
+        return info_chip(t, icons::file_diff(15.0, accent), &label, Some(&subtitle), false);
+    }
+
+    let trimmed = card.body.trim();
+    if trimmed.is_empty() || trimmed.starts_with('{') {
+        return info_chip(t, icons::file_diff(15.0, accent), &label, Some(&subtitle), false);
+    }
+
+    let mut diff_lines = col().w_full().gap(1.0);
+    for line in trimmed.lines().take(120) {
+        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
+            (t.status_success_bg.alpha(0.55), t.status_success_fg)
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            (t.status_danger_bg.alpha(0.55), t.status_danger_fg)
+        } else if line.starts_with("@@") {
+            (t.status_info_bg.alpha(0.45), t.status_info_fg)
+        } else {
+            (Color::TRANSPARENT, t.fg_primary)
+        };
+        diff_lines = diff_lines.child(
+            el().w_full()
+                .px(6.0)
+                .py(1.0)
+                .fill(bg)
+                .child(
+                    text(line)
+                        .font(text_px(11.0, 15.5, weight::NORMAL).family(crate::theme::font::MONO))
+                        .color(fg)
+                        .wrap(),
+                ),
         );
     }
 
-    root
+    let mut wrap = col()
+        .w_full()
+        .h_full()
+        .padding(8.0)
+        .fill(t.bg_layer_1)
+        .clip_soft(0.0)
+        .child(diff_lines);
+    if card.state == CardState::Editing {
+        wrap = wrap.scroll(ScrollSpec::default());
+    }
+    wrap
+}
+
+// ---------------------------------------------------------------------------
+// Terminal card (`CardKind::Terminal`)
+// ---------------------------------------------------------------------------
+
+fn view_terminal(
+    s: &State,
+    cx: &mut Cx<State>,
+    card: &Card,
+    pty_id: &str,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_green);
+    let label = if !card.title.trim().is_empty() {
+        card.title.trim()
+    } else if !pty_id.is_empty() {
+        pty_id
+    } else {
+        "Terminal"
+    };
+
+    if lod == LodLevel::Schematic {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .justify_center()
+            .fill(accent.alpha(0.08))
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::terminal(15.0, accent))
+                    .child(
+                        text(label)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+    }
+
+    if lod == LodLevel::Full && !pty_id.is_empty() && card.state == CardState::Editing {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(crate::viewers::terminals::node_terminal::view_pty(
+                s,
+                cx,
+                pty_id,
+                &crate::library::router::ViewHost::FullWindow,
+            ));
+    }
+
+    let detail = if pty_id.is_empty() {
+        Some("No terminal attached")
+    } else {
+        Some(pty_id)
+    };
+    info_chip(t, icons::terminal(15.0, accent), label, detail, false)
+}
+
+// ---------------------------------------------------------------------------
+// Session card (`CardKind::Session`)
+// ---------------------------------------------------------------------------
+
+fn view_session_card(
+    s: &State,
+    cx: &mut Cx<State>,
+    card: &Card,
+    session_id: &str,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_blue);
+    let session_meta = s
+        .sidebar
+        .store
+        .sessions
+        .iter()
+        .find(|sess| sess.id == session_id);
+    let title = if !card.title.trim().is_empty() {
+        card.title.trim().to_owned()
+    } else if let Some(sm) = session_meta
+        && !sm.title.trim().is_empty()
+    {
+        sm.title.clone()
+    } else if !session_id.is_empty() {
+        format!("Session {}", &session_id[..session_id.len().min(8)])
+    } else {
+        "Session".to_owned()
+    };
+
+    if lod == LodLevel::Schematic {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .justify_center()
+            .fill(accent.alpha(0.08))
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::message_square(15.0, accent))
+                    .child(
+                        text(&title)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+    }
+
+    let subtitle = session_meta
+        .and_then(|sm| (!sm.model.is_empty()).then_some(sm.model.as_str()))
+        .or_else(|| (!session_id.is_empty()).then_some(session_id));
+    info_chip(t, icons::message_square(15.0, accent), &title, subtitle, false)
+}
+
+// ---------------------------------------------------------------------------
+// Deck card (`CardKind::Deck`)
+// ---------------------------------------------------------------------------
+
+fn view_deck_card(
+    s: &State,
+    cx: &mut Cx<State>,
+    card: &Card,
+    deck_id: &str,
+    section: Option<&str>,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_violet);
+    let label = if !card.title.trim().is_empty() {
+        card.title.trim()
+    } else if !deck_id.is_empty() {
+        deck_id
+    } else {
+        "Deck"
+    };
+
+    if lod == LodLevel::Schematic {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .justify_center()
+            .fill(accent.alpha(0.08))
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::layers(15.0, accent))
+                    .child(
+                        text(label)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+    }
+
+    if lod == LodLevel::Compact || deck_id.is_empty() {
+        return info_chip(t, icons::layers(15.0, accent), label, section, false);
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.bg_layer_1)
+        .clip_soft(0.0)
+        .child(crate::deck::card_body::view_embedded_deck_card(
+            s,
+            cx,
+            deck_id,
+            section,
+            &crate::library::router::ViewHost::FullWindow,
+        ))
+}
+
+// ---------------------------------------------------------------------------
+// 3D Model card (`CardKind::Model`)
+// ---------------------------------------------------------------------------
+
+fn view_model_card(
+    s: &State,
+    cx: &mut Cx<State>,
+    doc_id: &str,
+    card: &Card,
+    path: Option<&str>,
+    artifact_id: Option<&str>,
+    lod: LodLevel,
+) -> El {
+    let t = tok(cx);
+    let accent = frame_colour(card.colour, t).unwrap_or(t.wb_blue);
+    let label = if !card.title.trim().is_empty() {
+        card.title.trim()
+    } else if let Some(p) = path.filter(|s| !s.is_empty()) {
+        p.rsplit('/').next().unwrap_or(p)
+    } else if let Some(a) = artifact_id.filter(|s| !s.is_empty()) {
+        a
+    } else {
+        "3D Model"
+    };
+
+    if lod == LodLevel::Schematic {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .justify_center()
+            .fill(accent.alpha(0.08))
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icons::box_icon(15.0, accent))
+                    .child(
+                        text(label)
+                            .font(text_xs(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+    }
+
+    if lod == LodLevel::Full && !card.body.trim().is_empty() {
+        let key = format!("wb-model:{doc_id}:{}", card.id);
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(crate::session::model3d_card::view(
+                s,
+                cx,
+                &key,
+                card.body.trim(),
+                "",
+            ));
+    }
+
+    let detail = path.or(artifact_id);
+    info_chip(t, icons::box_icon(15.0, accent), label, detail, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -964,8 +1398,12 @@ fn view_image(
 // ---------------------------------------------------------------------------
 
 fn view_error_card(t: &Tok, card: &Card, lod: LodLevel) -> El {
+    let heading = if !card.title.trim().is_empty() {
+        card.title.trim()
+    } else {
+        kind_name(&card.kind)
+    };
     if lod == LodLevel::Schematic {
-        let label = first_summary_line(&card.title, &card.body, "Error");
         return col()
             .w_full()
             .h_full()
@@ -981,7 +1419,8 @@ fn view_error_card(t: &Tok, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icons::alert_circle(14.0, t.status_danger_fg))
                     .child(
-                        text(&label).font(text_xs(weight::SEMIBOLD))
+                        text(heading)
+                            .font(text_xs(weight::SEMIBOLD))
                             .color(t.status_danger_fg)
                             .truncate()
                             .grow(1.0)
@@ -989,7 +1428,6 @@ fn view_error_card(t: &Tok, card: &Card, lod: LodLevel) -> El {
                     ),
             );
     }
-    let detail = (!card.body.trim().is_empty()).then_some(card.body.trim());
     col()
         .w_full()
         .h_full()
@@ -998,53 +1436,33 @@ fn view_error_card(t: &Tok, card: &Card, lod: LodLevel) -> El {
         .child(info_chip(
             t,
             icons::alert_circle(15.0, t.status_danger_fg),
-            "Card failed to render",
-            detail,
+            heading,
+            Some("could not render here — open it"),
             true,
         ))
 }
 
-fn wrap_agent_updating(inner: El, t: &Tok, lod: LodLevel) -> El {
-    if lod == LodLevel::Schematic {
-        return el()
-            .w_full()
-            .h_full()
-            .clip_soft(0.0)
-            .child(inner)
-            .child(
-                el().w_full()
-                    .h_full()
-                    .fill(t.status_info_bg.alpha(0.35))
-                    .border(1.5, t.status_info_border)
-                    .absolute(0.0, 0.0),
-            );
-    }
-    el().w_full()
+/// React `.wb-shimmer` surface for agent-updating placeholder cards (`CardNode.tsx:555`).
+fn wrap_agent_updating(card: &Card, t: &Tok, lod: LodLevel) -> El {
+    let placeholder = if card.body.trim().is_empty() {
+        "building…"
+    } else {
+        card.body.trim()
+    };
+    let shimmer_bg = t.accent.alpha(if lod == LodLevel::Schematic { 0.14 } else { 0.18 });
+    col()
+        .w_full()
         .h_full()
+        .items_center()
+        .justify_center()
+        .padding(12.0)
+        .fill(shimmer_bg)
         .clip_soft(0.0)
-        .child(inner.dim(0.82))
         .child(
-            el().w_full()
-                .h_full()
-                .fill(t.status_info_bg.alpha(0.22))
-                .border(1.5, t.status_info_border)
-                .absolute(0.0, 0.0),
-        )
-        .child(
-            row()
-                .px(8.0)
-                .py(3.0)
-                .gap(4.0)
-                .items_center()
-                .radius(999.0)
-                .fill(t.status_info_bg)
-                .border(1.0, t.status_info_border)
-                .absolute(8.0, 8.0)
-                .child(icons::sparkles(11.0, t.status_info_fg))
-                .child(
-                    text("Updating…").font(text_px(10.5, 14.0, weight::MEDIUM))
-                        .color(t.status_info_fg),
-                ),
+            text(placeholder)
+                .font(text_px(12.0, 16.0, weight::SEMIBOLD))
+                .color(t.fg_secondary)
+                .truncate(),
         )
 }
 
@@ -1059,9 +1477,25 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
         return view_error_card(t, card, lod);
     }
 
-    let inner = match &card.kind {
+    if card.state == CardState::AgentUpdating {
+        return wrap_agent_updating(card, t, lod);
+    }
+
+    match &card.kind {
         CardKind::Sticky => view_sticky(s, cx, doc_id, card, lod),
-        CardKind::Text => view_text(s, cx, doc_id, card, lod),
+        CardKind::Page { .. } | CardKind::Note { .. } => page_card::view(s, cx, card, lod),
+        CardKind::Diagram { lang } => view_diagram(s, cx, doc_id, card, lang.as_str(), lod),
+        CardKind::Excerpt {
+            path,
+            start,
+            end,
+            lang: _,
+        } => view_excerpt(cx, card, path, *start, *end, lod),
+        CardKind::Diff { path, base, head } => {
+            view_diff(cx, card, path.as_deref(), base.as_deref(), head.as_deref(), lod)
+        }
+        CardKind::Terminal { pty_id } => view_terminal(s, cx, card, pty_id, lod),
+        CardKind::Web { .. } => web_card::view(s, cx, doc_id, card, lod),
         CardKind::Image {
             blob_id,
             url,
@@ -1076,15 +1510,20 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
             caption,
             lod,
         ),
-        CardKind::Page { .. } => page_card::view(s, cx, card, lod),
-        CardKind::Task { .. } => task_card::view(s, cx, card, lod),
+        CardKind::Session { session_id } => view_session_card(s, cx, card, session_id, lod),
         CardKind::View { .. } => view_card::view(s, cx, card, lod),
-        CardKind::Web { .. } => web_card::view(s, cx, doc_id, card, lod),
-    };
-
-    if card.state == CardState::AgentUpdating {
-        wrap_agent_updating(inner, t, lod)
-    } else {
-        inner
+        CardKind::Task { .. } => task_card::view(s, cx, card, lod),
+        CardKind::Deck { doc_id: deck_id, section } => {
+            view_deck_card(s, cx, card, deck_id, section.as_deref(), lod)
+        }
+        CardKind::Model { path, artifact_id } => view_model_card(
+            s,
+            cx,
+            doc_id,
+            card,
+            path.as_deref(),
+            artifact_id.as_deref(),
+            lod,
+        ),
     }
 }

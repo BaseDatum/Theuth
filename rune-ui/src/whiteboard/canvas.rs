@@ -16,13 +16,14 @@ use crate::app::State;
 use crate::library::router::ViewHost;
 use crate::theme::tok;
 
+use super::fit;
 use super::geom::screen_to_world;
 use super::input::{
-    ActiveGesture, ERASER_PX, FRAME_MIN_H, FRAME_MIN_W, InlineEditTarget, MIN_ZOOM, PointerKind,
-    PointerRoute, RouteState, StrokeSamples, build_dot_grid_shape, build_hover_dot_shape,
-    build_overlay_shape, build_wet_ink_shape, clear_all_selection, commit_inline_edit, next_id,
-    route_pointer, set_active_doc, start_inline_edit, visible_world_rect, with_runtime,
-    zoom_about_point,
+    ActiveGesture, DragFrom, DragIntent, ERASER_PX, FRAME_MIN_H, FRAME_MIN_W, InlineEditTarget,
+    MIN_ZOOM, PointerKind, PointerRoute, RouteState, StrokeSamples, build_dot_grid_shape,
+    build_hover_dot_shape, build_overlay_shape, build_wet_ink_shape, clear_all_selection,
+    commit_inline_edit, drag_intent, next_id, route_pointer, set_active_doc, start_inline_edit,
+    visible_world_rect, with_runtime, zoom_about_point,
 };
 use super::lasso::{
     card_inside_frame, lasso_select, marquee_select, normalize_world_rect, point_touches_stroke,
@@ -154,8 +155,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, _host: &ViewHost) -> El
             handle_background_double_click(s, &bg_doc_dbl, tx);
         });
 
-    // Cursor for canvas surface based on active tool / Space override
-    let canvas_cursor = if is_panning {
+    // Cursor for canvas surface based on Present mode, active tool, and Space override
+    let present_hidden = super::whiteboard_view::present_cursor_hidden(doc_id);
+    let canvas_cursor = if present_hidden {
+        Cursor::Hidden
+    } else if is_panning {
         Cursor::Grabbing
     } else if space_held || ob.tool == WhiteboardTool::Hand {
         Cursor::Grab
@@ -164,6 +168,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, _host: &ViewHost) -> El
             WhiteboardTool::Select => Cursor::Default,
             WhiteboardTool::Hand => Cursor::Grab,
             WhiteboardTool::Pen
+            | WhiteboardTool::FineLiner
             | WhiteboardTool::Marker
             | WhiteboardTool::Eraser
             | WhiteboardTool::Lasso
@@ -179,6 +184,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, _host: &ViewHost) -> El
             ob.tool,
             WhiteboardTool::Hand
                 | WhiteboardTool::Pen
+                | WhiteboardTool::FineLiner
                 | WhiteboardTool::Marker
                 | WhiteboardTool::Eraser
                 | WhiteboardTool::Lasso
@@ -341,6 +347,7 @@ fn handle_magnify(s: &mut State, doc_id: &str, ev: MagnifyEvent, tx: &mut Tx) ->
 // ── Live pen/marker/eraser cursor hover dot ─────────────────────────────────
 
 fn handle_pointer_move(s: &mut State, doc_id: &str, ev: PointerEvent, tx: &mut Tx) {
+    let woke_present_cursor = super::whiteboard_view::note_present_pointer_move(doc_id);
     let Some((tool, ink_colour, ink_size, vp)) = s
         .whiteboard
         .open
@@ -352,7 +359,10 @@ fn handle_pointer_move(s: &mut State, doc_id: &str, ev: PointerEvent, tx: &mut T
 
     if matches!(
         tool,
-        WhiteboardTool::Pen | WhiteboardTool::Marker | WhiteboardTool::Eraser
+        WhiteboardTool::Pen
+            | WhiteboardTool::FineLiner
+            | WhiteboardTool::Marker
+            | WhiteboardTool::Eraser
     ) {
         with_runtime(doc_id, vp, |rt| {
             let dot = build_hover_dot_shape(
@@ -365,6 +375,10 @@ fn handle_pointer_move(s: &mut State, doc_id: &str, ev: PointerEvent, tx: &mut T
             );
             rt.live_hover_dot.set(dot);
         });
+        if !woke_present_cursor {
+            tx.live_only();
+        }
+    } else if !woke_present_cursor {
         tx.live_only();
     }
 }
@@ -398,8 +412,8 @@ fn handle_background_double_click(s: &mut State, doc_id: &str, tx: &mut Tx) {
         .and_then(|ob| ob.board.cards.values().map(|c| c.z).max())
         .unwrap_or(0);
 
-    let w = 220.0;
-    let h = 140.0;
+    let w = fit::FIT_MIN_W;
+    let h = fit::FIT_MIN_H;
     let card_id = next_id("card");
     let card = Card {
         id: card_id.clone(),
@@ -468,7 +482,7 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
             // Focus canvas for keyboard shortcuts
             tx.focus(format!("wb:{doc_id}:canvas"), false);
 
-            let route = with_runtime(doc_id, vp, |rt| {
+            let (route, space_held) = with_runtime(doc_id, vp, |rt| {
                 rt.quick_connect = None;
                 rt.spotlight_card = None;
                 if ptr_kind == PointerKind::Pen {
@@ -480,7 +494,10 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
                     pen_active: rt.pen_active,
                     last_pen_up_ms: rt.last_pen_up_ms,
                 };
-                route_pointer(ptr_kind, tx.button(), barrel_eraser, 0.0, &st)
+                (
+                    route_pointer(ptr_kind, tx.button(), barrel_eraser, 0.0, &st),
+                    rt.space_held,
+                )
             });
 
             if route == PointerRoute::Ignore {
@@ -489,6 +506,7 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
             }
 
             let additive = tx.mods().shift;
+            let button_num: u8 = if tx.button() == PointerButton::Middle { 1 } else { 0 };
 
             // Start the appropriate transient gesture inside CanvasRuntime (zero Yjs/view churn)
             let start_world = with_runtime(doc_id, vp, |rt| {
@@ -497,14 +515,9 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
                 let world = screen_to_world(rt.live_vp, sx, sy);
 
                 match route {
-                    PointerRoute::Pan => {
-                        rt.active_gesture = ActiveGesture::Pan {
-                            start_vp: rt.live_vp,
-                            start_screen: (sx, sy),
-                        };
-                    }
                     PointerRoute::Ink => {
                         let ink_tool = match tool {
+                            WhiteboardTool::FineLiner => InkTool::Monoline,
                             WhiteboardTool::Marker => InkTool::Highlighter,
                             _ => InkTool::Pen,
                         };
@@ -524,24 +537,40 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
                             erased_ids: BTreeSet::new(),
                         };
                     }
-                    PointerRoute::Lasso => {
-                        rt.active_gesture = ActiveGesture::Lasso {
-                            points: vec![world],
+                    PointerRoute::Pan | PointerRoute::Lasso | PointerRoute::Select => {
+                        match drag_intent(
+                            DragFrom::Pane,
+                            tool,
+                            space_held,
+                            button_num,
                             additive,
-                        };
-                    }
-                    PointerRoute::Select => {
-                        if tool == WhiteboardTool::Frame {
-                            rt.active_gesture = ActiveGesture::FrameCreate {
-                                start_world: world,
-                                current_world: world,
-                            };
-                        } else {
-                            rt.active_gesture = ActiveGesture::Marquee {
-                                start_world: world,
-                                current_world: world,
-                                additive,
-                            };
+                            false,
+                        ) {
+                            DragIntent::Pan | DragIntent::Move => {
+                                rt.active_gesture = ActiveGesture::Pan {
+                                    start_vp: rt.live_vp,
+                                    start_screen: (sx, sy),
+                                };
+                            }
+                            DragIntent::Lasso => {
+                                rt.active_gesture = ActiveGesture::Lasso {
+                                    points: vec![world],
+                                    additive,
+                                };
+                            }
+                            DragIntent::Frame => {
+                                rt.active_gesture = ActiveGesture::FrameCreate {
+                                    start_world: world,
+                                    current_world: world,
+                                };
+                            }
+                            DragIntent::Marquee => {
+                                rt.active_gesture = ActiveGesture::Marquee {
+                                    start_world: world,
+                                    current_world: world,
+                                    additive,
+                                };
+                            }
                         }
                     }
                     PointerRoute::Ignore => {}
@@ -648,6 +677,9 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
                     });
                     if let Some(ob) = s.whiteboard.open.get_mut(doc_id) {
                         ob.viewport = final_vp;
+                    }
+                    if !moved && !tx.mods().shift && tx.button() != PointerButton::Middle {
+                        clear_all_selection(s, doc_id);
                     }
                 }
                 ActiveGesture::Marquee {

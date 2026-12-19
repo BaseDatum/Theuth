@@ -206,6 +206,7 @@ pub fn view_diagram(
         return diagram_el;
     }
 
+    let block_risen = !in_tour && ui.is_some_and(|u| u.reveal.risen.contains(block_id));
     let mut chips = row().w_full().wrap().gap(6.0).pt(8.0);
     for (idx, unit) in addressable.into_iter().enumerate() {
         let is_active = active_unit_id == Some(unit.id.as_str())
@@ -243,7 +244,7 @@ pub fn view_diagram(
             None => unit.label.clone(),
         };
 
-        let chip = row()
+        let mut chip = row()
             .key(format!("board-unit-{block_id}-{}-{idx}", unit.id))
             .items_center()
             .gap(5.0)
@@ -301,6 +302,10 @@ pub fn view_diagram(
                     ui.active_anchor = Some(formatted);
                 }
             });
+
+        if block_risen {
+            chip = chip.sequence(super::reveal::unit_sequence(idx));
+        }
 
         chips = chips.child(chip);
     }

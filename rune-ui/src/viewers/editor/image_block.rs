@@ -156,24 +156,24 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                                 .min_w(0.0),
                         ),
                 );
+            let mut actions = row().items_center().gap(6.0).child(
+                button(cx, "Retry", ButtonVariant::Outline, ButtonSize::Xs)
+                    .key(format!("editor-img-retry-{doc_id}-{}", block.id))
+                    .on_press(move |s2: &mut State, tx: &mut Tx| {
+                        note_images::retry_image(s2, &d_retry, &u_retry);
+                        tx.instant();
+                    }),
+            );
             if is_http {
-                err_row = err_row.child(
+                actions = actions.child(
                     button(cx, "Open URL", ButtonVariant::Outline, ButtonSize::Xs)
                         .key(format!("editor-img-open-{doc_id}-{}", block.id))
                         .on_press(move |_s2: &mut State, tx: &mut Tx| {
                             let _ = tx.open_url(&u_open);
                         }),
                 );
-            } else {
-                err_row = err_row.child(
-                    button(cx, "Retry", ButtonVariant::Outline, ButtonSize::Xs)
-                        .key(format!("editor-img-retry-{doc_id}-{}", block.id))
-                        .on_press(move |s2: &mut State, tx: &mut Tx| {
-                            note_images::retry_image(s2, &d_retry, &u_retry);
-                            tx.instant();
-                        }),
-                );
             }
+            err_row = err_row.child(actions);
             err_row
         }
         Some(ImageLoadState::Ready {

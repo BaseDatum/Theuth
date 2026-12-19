@@ -3342,15 +3342,7 @@ fn port_str(p: Port) -> &'static str {
 }
 
 fn card_kind_str(k: &CardKind) -> &'static str {
-    match k {
-        CardKind::Sticky => "sticky",
-        CardKind::Text => "text",
-        CardKind::Image { .. } => "image",
-        CardKind::Page { .. } => "page",
-        CardKind::Task { .. } => "task",
-        CardKind::View { .. } => "view",
-        CardKind::Web { .. } => "web",
-    }
+    k.kind_name()
 }
 
 /// Seed both the real 7-map `yrs::Doc` in `s.doc_sync.channels[doc_id]` and the decoded

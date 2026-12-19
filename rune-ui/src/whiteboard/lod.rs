@@ -90,9 +90,18 @@ pub fn is_cheap_kind(kind: WbCardKind) -> bool {
     !is_budgeted_kind(kind)
 }
 
-/// Whether a Rune [`CardKind`] counts against the live-mount budget.
+/// Whether a Rune [`CardKind`] counts against the live-mount budget (`canvas/lod.ts`).
 pub fn is_budgeted_card_kind(kind: &CardKind) -> bool {
-    matches!(kind, CardKind::Web { .. } | CardKind::View { .. })
+    matches!(
+        kind,
+        CardKind::Page { .. }
+            | CardKind::Web { .. }
+            | CardKind::Terminal { .. }
+            | CardKind::Session { .. }
+            | CardKind::View { .. }
+            | CardKind::Deck { .. }
+            | CardKind::Model { .. }
+    )
 }
 
 /// Distance from the viewport center to the card center in world coordinates (`canvas/lod.ts` `reach`).

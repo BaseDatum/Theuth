@@ -165,11 +165,11 @@ pub fn viewports_close(a: Viewport, b: Viewport) -> bool {
 /// Minimum auto-fit card width (`canvas/fit.ts` `MIN_W`).
 pub const FIT_MIN_W: f64 = 240.0;
 /// Minimum auto-fit card height (`canvas/fit.ts` `MIN_H`).
-pub const FIT_MIN_H: f64 = 140.0;
+pub const FIT_MIN_H: f64 = 160.0;
 /// Maximum auto-fit card width (`canvas/fit.ts` `MAX_W`).
-pub const FIT_MAX_W: f64 = 1280.0;
+pub const FIT_MAX_W: f64 = 1600.0;
 /// Maximum auto-fit card height (`canvas/fit.ts` `MAX_H`).
-pub const FIT_MAX_H: f64 = 900.0;
+pub const FIT_MAX_H: f64 = 1200.0;
 /// Clearance gap (world px) kept between an auto-fitted card and its neighbours (`canvas/fit.ts`).
 pub const FIT_GAP: f64 = 24.0;
 

@@ -978,19 +978,34 @@ pub fn board_from_wb(wb: &WbBoard, fallback_title: &str) -> Board {
 fn project_card(wc: &WbCard) -> Card {
     let latest = wc.version_of(None);
     let (kind, body) = match latest.map(|v| &v.source) {
-        Some(WbSource::Sticky { text }) => {
-            if wc.rune_kind.as_deref() == Some("text") {
-                (CardKind::Text, text.clone())
-            } else {
-                (CardKind::Sticky, text.clone())
-            }
-        }
+        Some(WbSource::Sticky { text }) => (CardKind::Sticky, text.clone()),
         Some(WbSource::Diagram { lang, code }) => (
-            CardKind::Text,
-            format!("```{}\n{}\n```", lang.as_str(), code),
+            CardKind::Diagram {
+                lang: lang.as_str().to_owned(),
+            },
+            code.clone(),
         ),
-        Some(WbSource::Excerpt { text, .. }) => (CardKind::Text, text.clone()),
-        Some(WbSource::Note { doc }) => (CardKind::Page { doc_id: doc.clone() }, String::new()),
+        Some(WbSource::Excerpt {
+            path,
+            start,
+            end,
+            text,
+            lang,
+        }) => (
+            CardKind::Excerpt {
+                path: path.clone(),
+                start: *start,
+                end: *end,
+                lang: lang.clone(),
+            },
+            text.clone(),
+        ),
+        Some(WbSource::Note { doc }) => (
+            CardKind::Note {
+                doc_id: doc.clone(),
+            },
+            String::new(),
+        ),
         Some(WbSource::Page { session, call_id }) => {
             let doc_id = match session {
                 Some(s) if !s.is_empty() => format!("{s}:{call_id}"),
@@ -1020,11 +1035,16 @@ fn project_card(wc: &WbCard) -> Card {
                 String::new(),
             )
         }
-        Some(WbSource::Task { task }) => (CardKind::Task { task_id: task.clone() }, String::new()),
+        Some(WbSource::Task { task }) => (
+            CardKind::Task {
+                task_id: task.clone(),
+            },
+            String::new(),
+        ),
         Some(WbSource::Web { url }) => (
             CardKind::Web {
                 url: url.clone(),
-                live: true,
+                live: false,
             },
             String::new(),
         ),
@@ -1035,44 +1055,47 @@ fn project_card(wc: &WbCard) -> Card {
             },
             String::new(),
         ),
-        Some(WbSource::Deck { deck, section, .. }) => {
-            let path = match section {
-                Some(sec) if !sec.is_empty() => format!("/decks/{deck}#{sec}"),
-                _ => format!("/decks/{deck}"),
-            };
-            (
-                CardKind::View {
-                    path,
-                    tile_kind: Some("deck".to_owned()),
-                },
-                String::new(),
-            )
-        }
+        Some(WbSource::Deck { deck, section, .. }) => (
+            CardKind::Deck {
+                doc_id: deck.clone(),
+                section: section.clone(),
+            },
+            String::new(),
+        ),
         Some(WbSource::Session { session }) => (
-            CardKind::View {
-                path: format!("/c/{session}"),
-                tile_kind: Some("session".to_owned()),
+            CardKind::Session {
+                session_id: session.clone(),
             },
             String::new(),
         ),
         Some(WbSource::Terminal { job, .. }) => (
-            CardKind::View {
-                path: format!("/terminals/{job}"),
-                tile_kind: Some("terminal".to_owned()),
+            CardKind::Terminal {
+                pty_id: job.clone(),
             },
             String::new(),
         ),
-        Some(WbSource::Diff { spec, .. }) => (
-            CardKind::View {
-                path: format!("/diff/{}", wc.id),
-                tile_kind: Some("diff".to_owned()),
-            },
-            serde_json::to_string(spec).unwrap_or_default(),
-        ),
+        Some(WbSource::Diff { spec, .. }) => {
+            let path = spec
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            let base = spec
+                .get("base")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            let head = spec
+                .get("head")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            (
+                CardKind::Diff { path, base, head },
+                serde_json::to_string(spec).unwrap_or_default(),
+            )
+        }
         Some(WbSource::Model { artifact, .. }) => (
-            CardKind::View {
-                path: format!("/artifacts/{artifact}"),
-                tile_kind: Some("model".to_owned()),
+            CardKind::Model {
+                path: None,
+                artifact_id: Some(artifact.clone()),
             },
             String::new(),
         ),
@@ -1104,52 +1127,56 @@ fn project_card(wc: &WbCard) -> Card {
 fn fallback_kind_for_empty_versions(wc: &WbCard) -> (CardKind, String) {
     let body = wc.placeholder.clone().unwrap_or_default();
     let kind = match wc.kind {
-        WbCardKind::Sticky => {
-            if wc.rune_kind.as_deref() == Some("text") {
-                CardKind::Text
-            } else {
-                CardKind::Sticky
-            }
-        }
-        WbCardKind::Diagram | WbCardKind::Excerpt => CardKind::Text,
-        WbCardKind::Image => CardKind::Image {
-            blob_id: None,
-            url: None,
-            caption: String::new(),
+        WbCardKind::Sticky => CardKind::Sticky,
+        WbCardKind::Diagram => CardKind::Diagram {
+            lang: "mermaid".to_owned(),
         },
-        WbCardKind::Note | WbCardKind::Page => CardKind::Page {
+        WbCardKind::Excerpt => CardKind::Excerpt {
+            path: String::new(),
+            start: 1,
+            end: 1,
+            lang: None,
+        },
+        WbCardKind::Diff => CardKind::Diff {
+            path: None,
+            base: None,
+            head: None,
+        },
+        WbCardKind::Note => CardKind::Note {
             doc_id: String::new(),
         },
-        WbCardKind::Task => CardKind::Task {
-            task_id: String::new(),
+        WbCardKind::Page => CardKind::Page {
+            doc_id: String::new(),
+        },
+        WbCardKind::Terminal => CardKind::Terminal {
+            pty_id: String::new(),
         },
         WbCardKind::Web => CardKind::Web {
             url: String::new(),
             live: false,
         },
+        WbCardKind::Image => CardKind::Image {
+            blob_id: None,
+            url: None,
+            caption: String::new(),
+        },
+        WbCardKind::Session => CardKind::Session {
+            session_id: String::new(),
+        },
         WbCardKind::View => CardKind::View {
             path: String::new(),
             tile_kind: None,
         },
-        WbCardKind::Deck => CardKind::View {
-            path: String::new(),
-            tile_kind: Some("deck".to_owned()),
+        WbCardKind::Task => CardKind::Task {
+            task_id: String::new(),
         },
-        WbCardKind::Session => CardKind::View {
-            path: String::new(),
-            tile_kind: Some("session".to_owned()),
+        WbCardKind::Deck => CardKind::Deck {
+            doc_id: String::new(),
+            section: None,
         },
-        WbCardKind::Terminal => CardKind::View {
-            path: String::new(),
-            tile_kind: Some("terminal".to_owned()),
-        },
-        WbCardKind::Diff => CardKind::View {
-            path: String::new(),
-            tile_kind: Some("diff".to_owned()),
-        },
-        WbCardKind::Model => CardKind::View {
-            path: String::new(),
-            tile_kind: Some("model".to_owned()),
+        WbCardKind::Model => CardKind::Model {
+            path: None,
+            artifact_id: None,
         },
     };
     (kind, body)
@@ -1169,19 +1196,101 @@ pub fn card_to_wb_source(card: &Card) -> (WbCardKind, WbSource, Option<String>) 
             },
             None,
         ),
-        CardKind::Text => {
-            if let Some((lang, code)) = parse_fenced_diagram(&card.body) {
-                (WbCardKind::Diagram, WbSource::Diagram { lang, code }, None)
+        CardKind::Diagram { lang } => (
+            WbCardKind::Diagram,
+            WbSource::Diagram {
+                lang: super::model::DiagramLang::from_str(lang)
+                    .unwrap_or(super::model::DiagramLang::Mermaid),
+                code: card.body.clone(),
+            },
+            None,
+        ),
+        CardKind::Excerpt {
+            path,
+            start,
+            end,
+            lang,
+        } => (
+            WbCardKind::Excerpt,
+            WbSource::Excerpt {
+                path: path.clone(),
+                start: *start,
+                end: *end,
+                text: card.body.clone(),
+                lang: lang.clone(),
+            },
+            None,
+        ),
+        CardKind::Diff { path, base, head } => {
+            let spec = serde_json::from_str::<serde_json::Value>(&card.body).unwrap_or_else(|_| {
+                let mut m = serde_json::Map::new();
+                if let Some(p) = path {
+                    m.insert("path".to_owned(), serde_json::Value::String(p.clone()));
+                }
+                if let Some(b) = base {
+                    m.insert("base".to_owned(), serde_json::Value::String(b.clone()));
+                }
+                if let Some(h) = head {
+                    m.insert("head".to_owned(), serde_json::Value::String(h.clone()));
+                }
+                serde_json::Value::Object(m)
+            });
+            (
+                WbCardKind::Diff,
+                WbSource::Diff {
+                    session: None,
+                    spec,
+                    frozen: None,
+                    as_of: None,
+                },
+                None,
+            )
+        }
+        CardKind::Note { doc_id } => (
+            WbCardKind::Note,
+            WbSource::Note {
+                doc: doc_id.clone(),
+            },
+            None,
+        ),
+        CardKind::Page { doc_id } => {
+            if let Some((session, call_id)) = doc_id.split_once(':') {
+                (
+                    WbCardKind::Page,
+                    WbSource::Page {
+                        session: if session.is_empty() {
+                            None
+                        } else {
+                            Some(session.to_owned())
+                        },
+                        call_id: call_id.to_owned(),
+                    },
+                    None,
+                )
             } else {
                 (
-                    WbCardKind::Sticky,
-                    WbSource::Sticky {
-                        text: card.body.clone(),
+                    WbCardKind::Page,
+                    WbSource::Page {
+                        session: None,
+                        call_id: doc_id.clone(),
                     },
-                    Some("text".to_owned()),
+                    None,
                 )
             }
         }
+        CardKind::Terminal { pty_id } => (
+            WbCardKind::Terminal,
+            WbSource::Terminal {
+                session: None,
+                job: pty_id.clone(),
+            },
+            None,
+        ),
+        CardKind::Web { url, .. } => (
+            WbCardKind::Web,
+            WbSource::Web { url: url.clone() },
+            None,
+        ),
         CardKind::Image {
             blob_id,
             url,
@@ -1209,30 +1318,18 @@ pub fn card_to_wb_source(card: &Card) -> (WbCardKind, WbSource, Option<String>) 
                 None,
             )
         }
-        CardKind::Page { doc_id } => {
-            if let Some((session, call_id)) = doc_id.split_once(':') {
-                (
-                    WbCardKind::Page,
-                    WbSource::Page {
-                        session: if session.is_empty() {
-                            None
-                        } else {
-                            Some(session.to_owned())
-                        },
-                        call_id: call_id.to_owned(),
-                    },
-                    None,
-                )
-            } else {
-                (
-                    WbCardKind::Note,
-                    WbSource::Note {
-                        doc: doc_id.clone(),
-                    },
-                    None,
-                )
-            }
-        }
+        CardKind::Session { session_id } => (
+            WbCardKind::Session,
+            WbSource::Session {
+                session: session_id.clone(),
+            },
+            None,
+        ),
+        CardKind::View { path, .. } => (
+            WbCardKind::View,
+            WbSource::View { path: path.clone() },
+            None,
+        ),
         CardKind::Task { task_id } => (
             WbCardKind::Task,
             WbSource::Task {
@@ -1240,58 +1337,27 @@ pub fn card_to_wb_source(card: &Card) -> (WbCardKind, WbSource, Option<String>) 
             },
             None,
         ),
-        CardKind::Web { url, .. } => (
-            WbCardKind::Web,
-            WbSource::Web { url: url.clone() },
+        CardKind::Deck { doc_id, section } => (
+            WbCardKind::Deck,
+            WbSource::Deck {
+                deck: doc_id.clone(),
+                section: section.clone(),
+                snapshot_id: None,
+            },
             None,
         ),
-        CardKind::View { path, tile_kind } => match tile_kind.as_deref() {
-            Some("deck") => {
-                let raw = path.strip_prefix("/decks/").unwrap_or(path);
-                let (deck, section) = match raw.split_once('#') {
-                    Some((d, s)) => (d.to_owned(), Some(s.to_owned())),
-                    None => (raw.to_owned(), None),
-                };
-                (
-                    WbCardKind::Deck,
-                    WbSource::Deck {
-                        deck,
-                        section,
-                        snapshot_id: None,
-                    },
-                    None,
-                )
-            }
-            Some("session") => {
-                let session = path.strip_prefix("/c/").unwrap_or(path).to_owned();
-                (WbCardKind::Session, WbSource::Session { session }, None)
-            }
-            Some("terminal") => {
-                let job = path.strip_prefix("/terminals/").unwrap_or(path).to_owned();
-                (
-                    WbCardKind::Terminal,
-                    WbSource::Terminal { session: None, job },
-                    None,
-                )
-            }
-            Some("model") => {
-                let artifact = path.strip_prefix("/artifacts/").unwrap_or(path).to_owned();
-                (
-                    WbCardKind::Model,
-                    WbSource::Model {
-                        artifact,
-                        view: None,
-                        height: None,
-                    },
-                    None,
-                )
-            }
-            _ => (
-                WbCardKind::View,
-                WbSource::View { path: path.clone() },
-                None,
-            ),
-        },
+        CardKind::Model { path, artifact_id } => (
+            WbCardKind::Model,
+            WbSource::Model {
+                artifact: artifact_id
+                    .clone()
+                    .or_else(|| path.clone())
+                    .unwrap_or_default(),
+                view: None,
+                height: None,
+            },
+            None,
+        ),
     }
 }
 
@@ -1324,7 +1390,7 @@ pub fn card_to_wb_card(card: &Card, by: &str, at: i64) -> WbCard {
         frame: card.frame_id.clone(),
         placeholder: if card.state == CardState::AgentUpdating {
             Some(if card.body.is_empty() {
-                "Updating…".to_owned()
+                "building…".to_owned()
             } else {
                 card.body.clone()
             })

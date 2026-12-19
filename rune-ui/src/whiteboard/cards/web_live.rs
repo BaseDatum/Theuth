@@ -328,10 +328,7 @@ pub fn should_mount_live(s: &State, doc_id: &str, card: &Card, lod: LodLevel) ->
         auto_demote_if_needed(doc_id, &card.id);
         return false;
     }
-    let wants_live = match &card.kind {
-        CardKind::Web { live, .. } => *live || card.state == CardState::Editing,
-        _ => false,
-    };
+    let wants_live = matches!(&card.kind, CardKind::Web { .. }) && card.state == CardState::Editing;
     if !wants_live {
         release_owner(doc_id, &card.id);
         return false;

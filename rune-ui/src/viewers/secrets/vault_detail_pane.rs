@@ -94,6 +94,8 @@ struct DetailUiStore {
     ext_entries_by_conn: BTreeMap<String, Vec<ExtEntry>>,
     /// Connections currently fetching `ListExternalSecrets`.
     ext_loading_conns: BTreeSet<String>,
+    /// Connections for which lazy detail metadata fetch has already been attempted.
+    ext_auto_fetched_conns: BTreeSet<String>,
     /// Last browse error per connection.
     ext_errors_by_conn: BTreeMap<String, String>,
     /// Connections with inline "Browse items" expanded.
@@ -183,7 +185,7 @@ fn resolve_selection(s: &State) -> ResolvedSelection<'_> {
         if let Some(rest) = raw_key.strip_prefix("ext:") {
             if let Some((cname, ref_text)) = rest.split_once(':') {
                 if let Some(conn) = sv.connections.iter().find(|c| c.conn == cname) {
-                    let entry = lookup_cached_ext(cname, ref_text);
+                    let entry = lookup_cached_ext(s, cname, ref_text);
                     return ResolvedSelection::External {
                         conn,
                         ref_text: ref_text.to_owned(),
@@ -205,7 +207,7 @@ fn resolve_selection(s: &State) -> ResolvedSelection<'_> {
                 return ResolvedSelection::Send(rec);
             }
             if let Some(conn) = sv.connections.iter().find(|c| c.conn == cname) {
-                let entry = lookup_cached_ext(cname, raw_key);
+                let entry = lookup_cached_ext(s, cname, raw_key);
                 return ResolvedSelection::External {
                     conn,
                     ref_text: raw_key.to_owned(),
@@ -232,13 +234,53 @@ fn resolve_selection(s: &State) -> ResolvedSelection<'_> {
     ResolvedSelection::Empty
 }
 
-fn lookup_cached_ext(conn: &str, ref_text: &str) -> Option<ExtEntry> {
-    DETAIL_UI.with(|cell| {
+fn lookup_cached_ext(s: &State, conn: &str, ref_text: &str) -> Option<ExtEntry> {
+    if let Some(entry) = DETAIL_UI.with(|cell| {
         cell.borrow()
             .ext_entries_by_conn
             .get(conn)
             .and_then(|list| list.iter().find(|e| e.r#ref == ref_text).cloned())
-    })
+    }) {
+        return Some(entry);
+    }
+    s.viewers
+        .secrets
+        .list
+        .external_lists
+        .get(conn)
+        .and_then(|st| st.entries.iter().find(|e| e.r#ref == ref_text).cloned())
+}
+
+/// Automatically fetch external item metadata once when an uncached external item is selected.
+pub fn poll(s: &mut State) -> bool {
+    let conn_to_fetch = match resolve_selection(s) {
+        ResolvedSelection::External {
+            conn,
+            entry: None,
+            ..
+        } if matches!(conn.status, ConnStatus::Ready) => {
+            let should_fetch = DETAIL_UI.with(|cell| {
+                let mut ui = cell.borrow_mut();
+                if ui.ext_loading_conns.contains(&conn.conn)
+                    || ui.ext_entries_by_conn.contains_key(&conn.conn)
+                    || ui.ext_auto_fetched_conns.contains(&conn.conn)
+                {
+                    false
+                } else {
+                    ui.ext_auto_fetched_conns.insert(conn.conn.clone());
+                    true
+                }
+            });
+            should_fetch.then(|| conn.conn.clone())
+        }
+        _ => None,
+    };
+
+    if let Some(conn) = conn_to_fetch {
+        fetch_connection_entries(s, conn, None);
+        return true;
+    }
+    false
 }
 
 /// Frozen seam signature (`vault_detail_pane::view`).
@@ -1353,7 +1395,7 @@ fn external_item_detail_view(
     let entry = entry_opt.unwrap_or(&fallback_entry);
     let is_deleted = entry.recoverable_until.is_some();
 
-    let (revs_open, restoring_ext, import_busy, import_err, selected_import_key, loading_conn) =
+    let (revs_open, restoring_ext, import_busy, import_err, selected_import_key) =
         DETAIL_UI.with(|cell| {
             let ui = cell.borrow();
             (
@@ -1365,7 +1407,6 @@ fn external_item_detail_view(
                 ui.import_busy,
                 ui.import_error.clone(),
                 ui.import_field_key.get(&entry.r#ref).cloned(),
-                ui.ext_loading_conns.contains(&conn.conn),
             )
         });
 
@@ -1405,7 +1446,7 @@ fn external_item_detail_view(
                 .truncate(),
         );
 
-    // Header actions: Restore (if deleted), Copy ref, Send, Refresh (if not yet loaded)
+    // Header actions: Restore (if deleted), Copy ref, Send
     let default_key = default_external_key(entry);
     let primary_ref = match default_key {
         Some(k) => format!("{}#{k}", entry.r#ref),
@@ -1416,36 +1457,6 @@ fn external_item_detail_view(
     let ph_copied = is_copied(&ph_fb);
 
     let mut actions = row().items_center().gap(6.0).shrink_by(0.0);
-
-    if entry_opt.is_none() {
-        let cname_load = conn.conn.clone();
-        actions = actions.child(
-            button_with(
-                cx,
-                ButtonContent::IconText {
-                    icon: if loading_conn {
-                        icons::loader_2(12.0, t.fg_secondary)
-                            .looping(LoopSpec::rotation(1.0).essential(true))
-                    } else {
-                        icons::refresh_cw(12.0, t.fg_secondary)
-                    },
-                    text: if loading_conn {
-                        "Loading…".to_owned()
-                    } else {
-                        "Load metadata".to_owned()
-                    },
-                },
-                ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                    .key(format!("secrets/detail/ext-load/{}", entry.r#ref))
-                    .disabled(loading_conn)
-                    .has_svg(true),
-            )
-            .press_on_return()
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                fetch_connection_entries(s, cname_load.clone(), None);
-            }),
-        );
-    }
 
     if is_deleted {
         let cname_rest = conn.conn.clone();
@@ -2832,7 +2843,9 @@ fn unlock_connection(s: &mut State, conn: String) {
                     *slot = updated;
                 }
                 DETAIL_UI.with(|cell| {
-                    cell.borrow_mut().conn_unlock_error = None;
+                    let mut ui = cell.borrow_mut();
+                    ui.conn_unlock_error = None;
+                    ui.ext_auto_fetched_conns.remove(&conn_c);
                 });
                 push_success_notice(s, format!("Unlocked {conn_c}"));
             }

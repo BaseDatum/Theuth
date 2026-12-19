@@ -5,7 +5,7 @@
 //! - `crates/desktop/ui/src/routes/terminals.tsx`
 //! - `crates/desktop/ui/src/components/cloud/TerminalsList.tsx`
 
-use rune::{Color, Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
 
 use crate::app::{Route, State};
 use crate::composer_meta::money::now_ms;
@@ -29,15 +29,6 @@ use super::format::{
 };
 use super::store::{self, UserTerminal};
 
-/// Top-level section filter on `/terminals`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ListFilterTab {
-    #[default]
-    All,
-    Live,
-    History,
-}
-
 /// Render `/terminals` (`TerminalsList.tsx` + Terminal History section + `+ New terminal` button).
 pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
     let t = tok(cx);
@@ -55,9 +46,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         .iter()
         .filter(|info| matches!(info.opener, TerminalOpener::Agent { .. }))
         .collect();
-    let live_count = merged_live.len() + agent_live.len();
-    let history_count = s.viewers.terminals.history_records.len();
-    let active_tab = s.viewers.terminals.list_filter;
 
     let origin_band = origin_back_band(s, cx, host);
 
@@ -113,35 +101,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         tx.instant();
     });
 
-    let filter_tabs = row()
-        .key("terminals-list/filter-tabs")
-        .items_center()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(radius::MD)
-        .fill(t.bg_layer_2.alpha(0.55))
-        .child(render_filter_tab(
-            cx,
-            "All",
-            None,
-            active_tab == ListFilterTab::All,
-            ListFilterTab::All,
-        ))
-        .child(render_filter_tab(
-            cx,
-            "Live",
-            Some(live_count),
-            active_tab == ListFilterTab::Live,
-            ListFilterTab::Live,
-        ))
-        .child(render_filter_tab(
-            cx,
-            "History",
-            Some(history_count),
-            active_tab == ListFilterTab::History,
-            ListFilterTab::History,
-        ));
-
     let header = row()
         .key("terminals-list/header")
         .w_full()
@@ -157,7 +116,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
                 .font(text_lg(weight::SEMIBOLD))
                 .color(t.fg_primary),
         )
-        .child(filter_tabs)
         .child(spacer())
         .child(refresh_btn)
         .child(new_term_btn);
@@ -206,16 +164,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         );
     }
 
-    // Section 1 + 2: Launch on machine & Live Terminals (shown on All and Live tabs).
-    if matches!(active_tab, ListFilterTab::All | ListFilterTab::Live) {
-        content = content.child(render_launch_section(s, cx, &nodes, host));
-        content = content.child(render_live_section(s, cx, &merged_live, &agent_live, host));
-    }
-
-    // Section 3: Terminal History (shown on All and History tabs).
-    if matches!(active_tab, ListFilterTab::All | ListFilterTab::History) {
-        content = content.child(render_history_section(s, cx, now as i64, host));
-    }
+    content = content
+        .child(render_launch_section(s, cx, &nodes, host))
+        .child(render_live_section(s, cx, &merged_live, &agent_live, host))
+        .child(render_history_section(s, cx, now as i64, host));
 
     // End terminal confirmation modal (`End this terminal?`).
     let confirm_modal = render_confirm_end_dialog(s, cx);
@@ -241,54 +193,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         .child(header)
         .child(scroller)
         .child(confirm_modal)
-}
-
-fn render_filter_tab(
-    cx: &Cx<State>,
-    label: &str,
-    count: Option<usize>,
-    active: bool,
-    target: ListFilterTab,
-) -> El {
-    let t = tok(cx);
-    let mut tab = row()
-        .key(format!("terminals-list/tab/{label}"))
-        .items_center()
-        .gap(5.0)
-        .px(10.0)
-        .py(4.0)
-        .radius(radius::SM)
-        .fill(if active {
-            t.bg_layer_1
-        } else {
-            Color::TRANSPARENT
-        })
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.viewers.terminals.list_filter = target;
-            tx.instant();
-        })
-        .child(
-            text(label)
-                .font(text_xs(if active {
-                    weight::SEMIBOLD
-                } else {
-                    weight::MEDIUM
-                }))
-                .color(if active {
-                    t.fg_primary
-                } else {
-                    t.fg_secondary
-                }),
-        );
-    if let Some(n) = count {
-        tab = tab.child(
-            text(n.to_string())
-                .font(text_px(10.5, 14.0, weight::MEDIUM))
-                .color(t.fg_tertiary),
-        );
-    }
-    tab
 }
 
 /// Section 1: `Launch terminal on` (mesh nodes matching `TerminalsList.tsx`).

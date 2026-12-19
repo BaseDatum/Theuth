@@ -34,13 +34,18 @@ use crate::wire::types::LocateStatus;
 use super::anchors::{
     active_of, format_anchor, overlaps, Anchor, ElementKind, RegisteredAnchor,
 };
-use super::ask::{ask_board, current_default_place, place_of_stale, view_ask_float, Place};
+use super::ask::{
+    ask_board, current_default_place, place_of_stale, selection_anchor_in_host, view_ask_float,
+    Place,
+};
 use super::blocks::{
     classify_code, code_anchor, excerpt_lines, memoized_blocks, plain_text, BlockKind, CodeKind,
     DocBlock, Inline, InlineRun, TableContent,
 };
 use super::live::{chip_text, ensure_locate, excerpt_key, to_locate, view_live_pill};
-use super::reveal::{drawing_section_title, reveal_anchor, view_drawing_badge};
+use super::reveal::{
+    drawing_section_title, pulse_sequence, reveal_anchor, rise_sequence, view_drawing_badge,
+};
 use super::sections::{sections_of, toc_of, view_section};
 use super::side_pane::{self, view_board_excerpt};
 use super::toc::{self, use_rail, TOC_WIDTH};
@@ -1054,17 +1059,23 @@ fn view_single_block(
         );
     }
 
+    if is_risen {
+        let order = ui
+            .and_then(|u| u.reveal.risen_order.get(&b.id).copied())
+            .unwrap_or(0);
+        container = container.sequence(rise_sequence(order));
+    }
+
     if is_pulsed {
-        container = container
-            .radius(8.0)
-            .px(8.0)
-            .py(4.0)
-            .fill(t.fg_accent.alpha(if dark { 0.14 } else { 0.08 }))
-            .border_sides([0.0, 0.0, 0.0, 3.0], t.fg_accent);
-    } else if is_risen {
-        container = container
-            .pl(8.0)
-            .border_sides([0.0, 0.0, 0.0, 2.0], t.fg_accent.alpha(0.45));
+        let pulse_gen = ui.map(|u| u.reveal.pulse_gen).unwrap_or(0);
+        container = container.child(
+            el().key(format!("board-pulse-{doc_id}-{}-{pulse_gen}", b.id))
+                .pin(Some(-4.0), Some(-8.0), Some(-4.0), Some(-8.0))
+                .radius(8.0)
+                .fill(t.fg_accent.alpha(if dark { 0.16 } else { 0.10 }))
+                .border(1.0, t.fg_accent.alpha(0.35))
+                .sequence(pulse_sequence()),
+        );
     }
 
     (container, is_wide)
@@ -1204,6 +1215,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         .selection_group(true)
         .on_selection_change(move |s: &mut State, change: &SelectionChange, _tx| {
             let ui = s.viewers.board.ui_mut(&doc_sel);
+            ui.selection_dragging = change.dragging();
             ui.selection = change.selection().and_then(|sel| {
                 let quote = sel.text().trim();
                 if quote.is_empty() {
@@ -1345,7 +1357,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
 
     // Wrap reader_area so floating overlays (floating TOC pill/card, DrawingBadge, AskFloat)
     // sit inside the reader stage without blocking scroll.
+    let host_key = format!("board-reader-host-{doc_id}");
     let mut reader_host = el()
+        .key(host_key.clone())
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -1370,8 +1384,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     }
 
     if let Some(ask_float) = view_ask_float(s, cx, doc_id) {
-        reader_host =
-            reader_host.child(el().pin(None, None, Some(28.0), Some(24.0)).child(ask_float));
+        let positioned = if let Some((left, top)) = selection_anchor_in_host(cx, &host_key) {
+            ask_float.absolute(left, top)
+        } else {
+            el().pin(None, None, Some(28.0), Some(24.0)).child(ask_float)
+        };
+        reader_host = reader_host.child(positioned);
     }
 
     // Main split with optional SidePane (+ 10px draggable resizer on wide viewports).

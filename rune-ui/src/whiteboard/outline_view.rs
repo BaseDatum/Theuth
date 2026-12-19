@@ -28,12 +28,19 @@ const DEFAULT_OUTLINE_W: f32 = 300.0;
 pub fn kind_label(kind: &CardKind) -> &'static str {
     match kind {
         CardKind::Sticky => "Sticky",
-        CardKind::Text => "Note",
-        CardKind::Image { .. } => "Image",
         CardKind::Page { .. } => "Page",
-        CardKind::Task { .. } => "Task",
-        CardKind::View { .. } => "View",
+        CardKind::Diagram { .. } => "Diagram",
+        CardKind::Excerpt { .. } => "Excerpt",
+        CardKind::Diff { .. } => "Diff",
+        CardKind::Note { .. } => "Note",
+        CardKind::Terminal { .. } => "Terminal",
         CardKind::Web { .. } => "Web",
+        CardKind::Image { .. } => "Image",
+        CardKind::Session { .. } => "Session",
+        CardKind::View { .. } => "View",
+        CardKind::Task { .. } => "Task",
+        CardKind::Deck { .. } => "Deck",
+        CardKind::Model { .. } => "Model",
     }
 }
 
@@ -58,6 +65,9 @@ fn card_display_title(card: &Card) -> String {
     match &card.kind {
         CardKind::Web { url, .. } if !url.trim().is_empty() => url.clone(),
         CardKind::View { path, .. } if !path.trim().is_empty() => path.clone(),
+        CardKind::Excerpt { path, .. } if !path.trim().is_empty() => path.clone(),
+        CardKind::Diff { path: Some(p), .. } if !p.trim().is_empty() => p.clone(),
+        CardKind::Model { path: Some(p), .. } if !p.trim().is_empty() => p.clone(),
         CardKind::Image { caption, .. } if !caption.trim().is_empty() => caption.clone(),
         _ => format!("Untitled {}", kind_label(&card.kind).to_lowercase()),
     }

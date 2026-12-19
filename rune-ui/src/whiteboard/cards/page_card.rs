@@ -10,18 +10,17 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, col, el, row, text};
 use rune_kit::Markdown;
 
-use crate::app::{Route, State};
+use crate::app::State;
 use crate::icons;
-use crate::panes::tiles::open::{open_note_tile, talk_pane_to_keep};
 use crate::rpc::ConnState;
 use crate::theme::{Tok, text_px, text_xs, tok, weight};
 use crate::theme_kit;
 use crate::web::{WebHeight, WebSandbox, WebSource, WebSpec, web_view};
 use crate::whiteboard::lod::LodLevel;
-use crate::whiteboard::model::{Card, CardKind, FrameColour};
+use crate::whiteboard::model::{Card, CardKind, CardState, FrameColour};
 use crate::wire::methods;
 use crate::wire::types::DocKind;
 
@@ -236,7 +235,7 @@ fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
 
 fn linked_doc_id(card: &Card) -> &str {
     match &card.kind {
-        CardKind::Page { doc_id } => doc_id.as_str(),
+        CardKind::Page { doc_id } | CardKind::Note { doc_id } => doc_id.as_str(),
         _ => "",
     }
 }
@@ -305,25 +304,6 @@ fn accent_for(colour: Option<FrameColour>, t: &Tok) -> rune::Color {
         Some(FrameColour::Violet) => t.wb_violet,
         Some(FrameColour::Neutral) | None => t.wb_blue,
     }
-}
-
-fn resolve_open_host_session(s: &State) -> String {
-    talk_pane_to_keep(s)
-        .or_else(|| s.panes.focused.clone())
-        .or_else(|| s.panes.first.clone())
-        .unwrap_or_default()
-}
-
-fn open_linked_note(s: &mut State, doc_id: &str, title: &str, tx: &mut Tx) {
-    if doc_id.is_empty() {
-        return;
-    }
-    let host_session = resolve_open_host_session(s);
-    open_note_tile(s, &host_session, doc_id, Some(title), None, tx);
-    if matches!(s.route, Route::NewChat | Route::View(_)) && !s.panes.leaves.is_empty() {
-        s.route = Route::Session(host_session);
-    }
-    tx.instant();
 }
 
 struct ResolvedPage {
@@ -520,75 +500,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         return body;
     }
 
-    // 3. Full LOD: interactive header bar + "Open note" button + Markdown / HTML preview body.
-    let icon = if resolved.is_board {
-        icons::book_open(13.0, accent)
-    } else {
-        icons::file_text(13.0, accent)
-    };
-    let open_label = if resolved.is_board {
-        "Open board"
-    } else {
-        "Open note"
-    };
-    let open_doc_id = resolved.doc_id.clone();
-    let open_title = resolved.title.clone();
-    let can_open = !open_doc_id.is_empty() && !matches!(resolved.status, PageFetchStatus::NotFound);
-
-    let mut header = row()
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(6.0)
-        .items_center()
-        .fill(t.bg_layer_2)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(icon)
-        .child(
-            text(&resolved.title).font(text_xs(weight::SEMIBOLD))
-                .color(t.fg_primary)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
-
-    if resolved.is_board {
-        header = header.child(
-            el().px(5.0)
-                .py(1.0)
-                .radius(4.0)
-                .fill(accent.alpha(0.12))
-                .child(text("Board").font(text_px(10.0, 14.0, weight::MEDIUM)).color(accent)),
-        );
-    }
-
-    if can_open {
-        let btn_key = format!("wb-page-open-{}", card.id);
-        header = header.child(
-            row()
-                .key(btn_key)
-                .px(6.0)
-                .py(3.0)
-                .gap(4.0)
-                .items_center()
-                .radius(5.0)
-                .fill(t.bg_layer_1)
-                .border(1.0, t.border_subtle)
-                .hover_fill(t.bg_layer_3)
-                .cursor(Cursor::Pointer)
-                .label(open_label)
-                .press_on_return()
-                .on_press(move |st: &mut State, tx: &mut Tx| {
-                    open_linked_note(st, &open_doc_id, &open_title, tx);
-                })
-                .child(icons::panel_right(11.0, t.fg_secondary))
-                .child(
-                    text(open_label).font(text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(t.fg_secondary),
-                ),
-        );
-    }
-
+    // 3. Full LOD: clean Markdown / HTML preview body matching PageCard.tsx (no invented Open buttons).
     let content = match &resolved.status {
         PageFetchStatus::NotFound if resolved.body.trim().is_empty() => col()
             .w_full()
@@ -649,9 +561,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
             .child(el().w_frac(0.55).h(10.0).radius(4.0).fill(t.bg_layer_2)),
         _ if resolved.body.trim().is_empty() => {
             let empty_label = if resolved.is_board {
-                "Empty board — open in pane to add sections"
+                "Empty board"
             } else {
-                "Empty note — open in pane to start writing"
+                "Empty note"
             };
             col()
                 .w_full()
@@ -667,7 +579,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 )
         }
         _ if looks_like_html(&resolved.body) => {
-            let body_h = (card.h as f32 - 32.0).max(120.0);
+            let body_h = (card.h as f32 - CARD_HEADER).max(120.0);
             let spec = WebSpec {
                 key: format!("wb-page-{}-{}", resolved.doc_id, card.id),
                 source: WebSource::Html {
@@ -693,13 +605,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         _ => {
             let excerpt = truncate_markdown_for_card(&resolved.body, 2400);
             let kit = theme_kit::kit(cx);
-            col()
+            let mut body = col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .padding(12.0)
-                .scroll(ScrollSpec::default())
-                .child(Markdown::new(&excerpt).build(&kit))
+                .child(Markdown::new(&excerpt).build(&kit));
+            if card.state == CardState::Editing {
+                body = body.scroll(ScrollSpec::default());
+            }
+            body
         }
     };
 
@@ -708,6 +623,5 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         .h_full()
         .fill(t.bg_layer_1)
         .clip_soft(0.0)
-        .child(header)
         .child(content)
 }

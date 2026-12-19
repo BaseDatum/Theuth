@@ -503,27 +503,6 @@ pub fn send_shell_bytes(s: &mut State, engine: &str, shell: &str, bytes: &[u8]) 
     );
 }
 
-/// Send raw bytes to a PTY tile resolved by `pty_id`.
-pub fn send_pty_bytes(s: &mut State, pty_id: &str, bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
-    }
-    match parse_pty_target(s, pty_id) {
-        LiveTarget::NodeShell { engine, shell } => send_shell_bytes(s, &engine, &shell, bytes),
-        LiveTarget::AgentPty {
-            session,
-            job,
-            engine,
-        } => {
-            let text_str = String::from_utf8_lossy(bytes).into_owned();
-            s.rpc.call::<methods::PtyInput>(
-                (session, job, Some(text_str), None, engine),
-                |_s, _res, _tx| {},
-            );
-        }
-    }
-}
-
 /// Handle `TermInput` emitted by SEAM T (`crate::term::term_view`).
 fn handle_term_input(s: &mut State, key: &str, input: TermInput, tx: &mut Tx) {
     match input {
@@ -763,81 +742,8 @@ pub fn view(
     let connected = entry.is_some_and(|e| e.connected);
 
     // Header shown when full-window (not popped out and not hosted inside a tile frame).
+    // Matches `NodeTerminal.tsx`: title + single `Close terminal` (`X`) action.
     let header = if !popped && !in_tile {
-        let eng_back = host.clone();
-        let back_btn = button_with(
-            cx,
-            vec![icons::arrow_left(14.0, t.fg_secondary)],
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
-                .key(format!("node-term/back/{key}"))
-                .has_svg(true),
-        )
-        .help("All terminals")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            navigate_in_host(s, &eng_back, "/terminals", tx);
-        });
-
-        let k_clear = key.clone();
-        let clear_btn = button_with(
-            cx,
-            vec![
-                icons::rotate_ccw(12.0, t.fg_secondary),
-                text("Clear")
-                    .font(text_px(11.0, 14.0, weight::MEDIUM))
-                    .color(t.fg_secondary),
-            ],
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                .key(format!("node-term/clear/{key}"))
-                .has_svg(true),
-        )
-        .help("Clear scrollback")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            if let Some(e) = s.viewers.terminals.live_nodes.get(&k_clear) {
-                e.term.clear_screen();
-            }
-            tx.instant();
-        });
-
-        let eng_restart = engine.to_owned();
-        let shell_restart = shell.to_owned();
-        let restart_btn = button_with(
-            cx,
-            vec![
-                icons::refresh_cw(12.0, t.fg_secondary),
-                text("Restart")
-                    .font(text_px(11.0, 14.0, weight::MEDIUM))
-                    .color(t.fg_secondary),
-            ],
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                .key(format!("node-term/restart/{key}"))
-                .has_svg(true),
-        )
-        .help("Restart shell")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            restart_node_shell(s, &eng_restart, &shell_restart, tx);
-        });
-
-        let eng_kill = engine.to_owned();
-        let shell_kill = shell.to_owned();
-        let host_kill = host.clone();
-        let kill_btn = button_with(
-            cx,
-            vec![
-                icons::power(12.0, t.danger),
-                text("Kill")
-                    .font(text_px(11.0, 14.0, weight::MEDIUM))
-                    .color(t.danger),
-            ],
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
-                .key(format!("node-term/kill/{key}"))
-                .disabled(ended)
-                .has_svg(true),
-        )
-        .help("End shell process")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            kill_node_shell(s, &eng_kill, &shell_kill, false, &host_kill, tx);
-        });
-
         let eng_close = engine.to_owned();
         let shell_close = shell.to_owned();
         let host_close = host.clone();
@@ -872,7 +778,6 @@ pub fn view(
             .px(14.0)
             .fill(t.bg_page)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-            .child(back_btn)
             .child(
                 el().w(7.0)
                     .h(7.0)
@@ -921,13 +826,7 @@ pub fn view(
                     ),
             );
         }
-        Some(
-            hdr.child(spacer())
-                .child(clear_btn)
-                .child(restart_btn)
-                .child(kill_btn)
-                .child(close_btn),
-        )
+        Some(hdr.child(spacer()).child(close_btn))
     } else {
         None
     };
@@ -972,8 +871,8 @@ pub fn view(
             .child(recon_btn)
     });
 
-    // Exited status banner.
-    let exited_banner = if ended {
+    // Exited status banner (`!banner && exited` in `NodeTerminal.tsx`).
+    let exited_banner = if disconnected_reason.is_none() && ended {
         let eng_rs = engine.to_owned();
         let shell_rs = shell.to_owned();
         let host_cl = host.clone();
@@ -1109,7 +1008,7 @@ pub fn view(
 }
 
 /// Render a live PTY tile (`TileKind::Terminals`), supporting both `session/job` agent PTYs and
-/// `engine:shell` owner terminals with `crate::term` + bottom command composer.
+/// `engine:shell` owner terminals with `crate::term` (plus docked session composer for node shells).
 pub fn view_pty(s: &State, cx: &mut Cx<State>, pty_id: &str, host: &ViewHost) -> El {
     let t = tok(cx);
     let dark = dark_theme();
@@ -1166,7 +1065,7 @@ pub fn view_pty(s: &State, cx: &mut Cx<State>, pty_id: &str, host: &ViewHost) ->
         )
         .child(icons::terminal(13.0, t.fg_secondary))
         .child(
-            text(title)
+            text(title.clone())
                 .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary)
                 .max_lines(1),
@@ -1289,6 +1188,13 @@ pub fn view_pty(s: &State, cx: &mut Cx<State>, pty_id: &str, host: &ViewHost) ->
         }
     };
 
+    let composer_dock = match &target {
+        LiveTarget::NodeShell { engine, shell } => {
+            Some(terminal_composer::view_for_node(s, cx, engine, shell, &title, host))
+        }
+        LiveTarget::AgentPty { .. } => None,
+    };
+
     col()
         .key(format!("pty-tile/root/{key}"))
         .w_full()
@@ -1323,5 +1229,5 @@ pub fn view_pty(s: &State, cx: &mut Cx<State>, pty_id: &str, host: &ViewHost) ->
                 .fill(dark.background)
                 .child(body),
         )
-        .child(terminal_composer::view(s, cx, pty_id))
+        .children(composer_dock)
 }
