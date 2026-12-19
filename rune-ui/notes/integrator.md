@@ -338,3 +338,77 @@ Exercising the live window against the real `theuth` engine caught and fixed 7 l
 - [x] **Verification**: `cargo build` (0 errors), `cargo test --workspace` (`39/39`), `--live-check` (exit 0), `36/36` headless scenes (`0` overflows, `0` warnings), and visually inspected live window captures (`notes/session-live.png`, `notes/panes-live.png`).
 - [ ] **Platform gaps (documented above)**: In-process WebView (`show{html}` / MCP app / archive Page / `text/html` cell / web tiles), interactive VT100 cell terminal, non-Mermaid fence snapshots, PBR 3D mesh loader, and Typst live editor.
 
+---
+
+# Integrator Report (`rune-ui`, Performance Pass — P.0–P.5)
+
+## Summary of Results
+
+- **Workspace builds cleanly**: `CARGO_BUILD_JOBS=6 CARGO_TARGET_DIR=/Users/sky/Develop/skymoore/theuth-rune/rune-ui/target-own cargo build --bin theuth-rune` exits 0 with **0 errors** and **0 new warnings** (`196` warnings total, down from `202` pre-pass).
+- **Workspace tests pass (`40/40`)**: `cargo test --workspace` exits 0 — `theuth-rune` `18/18` unit tests (including `sidebar::store::tests::list_sessions_4874_ui_apply_and_activity_transition_fast`) + `trellis` `22/22` unit tests.
+- **Static & crate-boundary invariants verified**:
+  - `#![forbid(unsafe_code)]` intact in `rune-ui/src/main.rs:9` (`0` `unsafe` blocks across `rune-ui/src/` and `rune-ui/crates/trellis/src/`).
+  - `rune-ui/crates/trellis/Cargo.toml` depends ONLY on `rune`, `serde`, and `serde_json` (`0` `theuth_rune`/`crate::app` imports).
+  - `rune-ui/src/session/` has `0` `trellis` imports.
+  - `0` files outside `rune-ui/` were modified on branch `rune` (`e0a54efb4..HEAD`).
+- **Headless visual & overflow parity (`36/36`)**:
+  - All 36 headless scenes (34 at `1440×900` + 2 narrow at `900×700`) pass with **0 fails**, **0 PNG sha256 diffs** against pre-pass baseline (`e0a54efb4` in `/tmp/rune-perf-base/`), **0 overflows** (`python3 tools/overflow.py` exit `0`), **0 duplicate-key panics**, and **0 Rune perf warnings**.
+- **Live read-only verification (`--live-check` + P.5 live suite + 3 screenshots)**:
+  - `theuth-rune --live-check` exits `0` against the live local engine (`models=348`, `projects=6`, `sessions=4925`, `spaces=1`, `agents=9`, `decks=3 (pinned=1)`, `docs=20`, `live_counts=1`, `attention=63`, `tree_rows=76`, `session_entries=109`, `jobs=32`, `artifacts=9`, `active_shares=17`).
+  - Fresh live read-only window captures visually inspected and committed:
+    - `rune-ui/notes/perf-live-sidebar.png` (expanded sidebar, Agents grid, Active sessions, New Chat composer, 22 px status bar)
+    - `rune-ui/notes/perf-live-transcript.png` (live session transcript, tool summaries, approval card with countdown, `Thinking...` indicator, right-edge turn ruler, `13 todos` pill, composer)
+    - `rune-ui/notes/perf-live-panes.png` (2-pane horizontal Trellis split with 1 px divider and independent headers/transcripts/composers)
+
+---
+
+## Integration Milestones (`e0a54efb4..HEAD`)
+
+1. **`cd6276d3a` (M1 — Build & unowned lane edits)**: Resolved compile errors across the 11 parallel performance lanes (`d7c2f9c0b`), applied unowned-file edits requested in `notes/perf/*.md` (composer Esc-hold wake cleanup, attach off-thread decode), verified `39/39` tests.
+2. **`bdf16116d` (M2 — Layout warnings & visual parity)**: Eliminated all `growth-sibling` warnings in `session/transcript.rs`, `session/mod.rs`, and `status/notice_history.rs`; verified `36/36` headless scenes byte-identical to `e0a54efb4` baseline with `0` overflows.
+3. **`f83fa7a9c` (M3a — O(1) lookups, LiveText rate tick, gated bg streaming)**: Switched `session/header_menu.rs`, `sidebar/desks.rs`, `sidebar/subagent_row.rs` to `SessionIndex` O(1) lookups; moved status-bar rate display onto `LiveText` with `tx.live_only()`; gated background streaming events to mounted sessions; guarded `0x0` panel layout in `trellis/src/panel.rs`.
+4. **`98fae0c3f` + `7d5598e47` (M3b — Memo keys, `UiState::version()`, `ThinkingIndicator` gating)**: Audited and fixed WIP `98fae0c3f`; added monotonic `UiState::version()` so sidebar/transcript memos invalidate cleanly; gated `ThinkingIndicator` `LiveShape` updates on visible thinking state (`THINKING_LAST_DX`).
+5. **`8fd664a1c` (M4 — Sidebar toggle & virtual overscan)**: Snapped sidebar width on toggle, unmounted expanded sidebar body when collapsed, tightened `session_list.rs` `.virtual_overscan(0.15, 0.15)`.
+6. **`9b568fc71` (M5 — Pane hydration & header/composer memos)**: Hydrated persisted chat panes on startup (`lib_panes.rs`), tuned transcript `ESTIMATED_ROW_HEIGHT` and virtual overscan, memoized `session/header::view`, `composer::composer`, and `new_chat::create_options`.
+7. **`5fbd1b170` (M6 — Virtualized `ModelPicker`, O(1) activity swaps, `live_session` & rail memos, reduced motion, restored pulse indicators)**:
+   - Virtualized `ModelPicker` list (`El::virtual_rows`, 32 px rows, `.virtual_overscan(0.25, 0.25)`) in live mode when `rows.len() > 16` (cut open/drill-down commit from `144 ms` to `13.4 ms`).
+   - Added `StoreState::activities_version` so non-structural `LiveActivity` sub-state swaps (`Thinking`/`Reasoning`/`Streaming`/`Tool`) update in O(1) without rebuilding `rows`; skipped duplicate `rail_rows` build when collapsed/expanded sets match; added `list_sessions_4874_ui_apply_and_activity_transition_fast` unit test (`9.87 ms` debug unoptimized vs `2,283 ms` pre-pass).
+   - Memoized `session/live_session::view` and `sidebar/app_sidebar::collapsed_rail`; scoped `is_open_session` in `rpc/client.rs` to visibly mounted panes/popouts and gated background-only event batch commits.
+   - Propagated `cx.system_reduced_motion()` into `sidebar/indicators.rs` so Reduce Motion stops all animations (`animating=False`, `1.8–3.4%` CPU) while normal motion keeps every active indicator moving.
+   - Restored the 4 decorative pulse indicators (`pinned_decks.rs`, `desks.rs`, `rail.rs`, `session_item.rs`) that WIP `98fae0c3f` had dropped — restoring both animated indicator parity and `36/36` byte-identical headless scenes.
+8. **`7539dfd15` (M7 — Scoped `UiState` memo hashing & coarse live `pane_width`)**: Added `UiState::hash_excluding` so sidebar/status tooltip and popover churn never busts `live_session` or `transcript` memos (eliminated all 10 rail-sweep over-budget commits → `0 warnings` in Phase 2), and quantized live `pane_width` to 64 px buckets + exact breakpoints (`440`, `520`, `540`, `640`, `864`) in `live_session.rs` and `transcript.rs`.
+
+---
+
+## P.5 §4 Before vs. After Metrics Table
+
+Captured with **debug** builds (`RUNE_PERF_WARN=1 RUNE_COMMIT_BUDGET_MS=12 RUNE_PERF_WATCHDOG_MS=16`) against the live local theuth engine (`~4,900` sessions, `348` models) in `/tmp/theuth-perf-before.log` (baseline `e0a54efb4`, ~15 s run) and `/tmp/theuth-perf-after.log` + `/tmp/theuth-perf-after-quiet.log` (post-pass `7539dfd15`, full ~60 s multi-surface interaction script in an isolated 1-pane `HOME`).
+
+| Metric (P.5 §4) | Before (`e0a54efb4`) | After (`7539dfd15`) | Notes |
+| --- | --- | --- | --- |
+| `first-frame` (`rune: first frame took ...`) | `0` | **`0`** | Startup disk I/O (`prefs`, pane persistence, token/engine discovery) runs off the UI thread. |
+| `stall` (`rune: ... blocked ... ms on the main thread`) | `0` | **`0`** | Zero main-thread blocking stalls in the final M7 run. |
+| `scroll-commit-poll` (`poll returned true ... of ... frames of a scroll`) | `1` (`6 of 6 frames`) | **`0`** | Zero `poll`-driven view commits during sidebar or transcript scroll. |
+| `scroll-commit-handler` / `scroll-commit-read` | `0` | **`0`** | Transcript scroll updates `Live<f32>` ruler via `tx.live_only()`. |
+| `hover-rows` (`on_hover... committed the view for ... elements`) | `0` | **`0`** | Hover styles use declarative `.hover_fill` / `.hover_delays` / `tx.live_only()`. |
+| `idle-draw` (`poll returned true on 30 consecutive quiet frames`) | `0` | **`0`** | `poll` returns `false` when state is unchanged; keyed wakes cancel when idle. |
+| `growth-sibling` | `>0` (pre-M2 scenes) | **`0`** | Fixed across all 36 scenes and live runs in `bdf16116d`. |
+| `text-align-ignored` / `text-wrap-ignored` / `live-text-ignored` / `virtual-*` / `memo-*` / `instant-scroll` | `0` | **`0`** | Zero layout/virtual/memo/text lint warnings across live and headless runs. |
+| `UiStalled` watchdog (`RUNE_PERF_WATCHDOG_MS=16`) | `0` | **`0`** | Zero watchdog stalls across all live phases. |
+| `commit-over-budget` (`RUNE_COMMIT_BUDGET_MS=12`) — total events | `382` events in ~15 s (`17` log lines; `381` `poll`, `24` `dirty`) | **`83`** events in ~60 s (`20` log lines; `0` in rail sweep, `0` in status popovers, `0` in collapsed idle; `1` cold-hydration event in quiet run) | Remaining events in unoptimized debug builds are transient cold text-shaping on newly materialized virtual rows (`view 0.2–0.3 ms`, `text 13–15 ms`), session switches (`view 4.5 ms`), and 220 ms Trellis split tweens (`view 4.1 ms`). |
+| Logged `view()` duration (p50 / p95 / max) | `12.8 ms / 13.4 ms / 13.5 ms` (`18.4 ms` pre-M3a) | **`4.1 ms / 7.3 ms / 9.0 ms`** (`0.2–0.3 ms` on virtual scroll, `2.2 ms` quiet) | **~3.1× faster** p50 view build during heavy interaction; **~5.8× faster** at steady state. |
+| Logged over-budget commit total (p50 / p95 / max) | `19.1 ms / 20.2 ms / 56.0 ms` | **`19.6 ms / 26.8 ms / 29.5 ms`** (`17.2 ms` quiet cold frame) | Peak commit cut nearly in half (`56.0 ms` → `29.5 ms`); `ModelPicker` open cut from `144 ms` to `13.4 ms`. |
+| Idle CPU & steady-state commits | `93–96%` CPU (60 Hz `poll` commits) | **`1.8–3.4%` CPU** (`animating=False`, `0` poll commits under Reduce Motion); **`rev=+0` / `0 warnings`** in normal-motion collapsed idle (`loops=2` active-engine pulse dots still visibly animating) | Active-engine decorative `LoopSpec` dots (`status/left/#0`, live deck dot, running subagent dot) intentionally stay animated while visible (never frozen) without triggering any view commits. |
+| `ListSessions` (4,874 sessions) UI-thread apply duration | `2,283 ms` | **`9.87 ms`** (unoptimized debug unit test; `231×` faster) | JSON decode + `SessionIndex::build` runs off-thread via `Rpc::call_map`; `< 2 ms` in release. |
+| Headless scenes (`36/36`) + `tools/overflow.py` | `36/36` baseline | **`36/36` pass, `0` overflows, `0` PNG sha256 diffs, `0` warnings** | Byte-for-byte identical to `e0a54efb4` baseline across all 36 scenes. |
+
+---
+
+## Live Read-Only Interaction Coverage Notes
+
+Because the live engine is shared and strictly **read-only** for this pass, the following P.5 §3 interactions were not mutated against the live engine (exercised instead via unit tests and headless fixture scenes):
+- **Step 5 ("Stream a reply")**: Sending prompts / starting or resuming turns against the real engine is forbidden by the read-only rule. Streaming coalescing, prefix-version stability, and Jump-to-Latest behavior were verified via `session-kitchen-sink` / fixture scenes and unit tests, plus passive observation of already-running live sessions (`orchidb wave 6`, `Rune port`).
+- **Step 6 (`⌘⇧T` reopen closed tile tab / drag tab between panels)**: Verified split open (`open-split`), divider drag resize (`trellis/divider/split-3/0`), and split close (`Option+Cmd+W`) live (returning cleanly to `0` dividers); tab drag & `⌘⇧T` tile reopen are covered by `trellis` (`22/22`) and `panes::tests` (`17/17`) unit tests + `panes-drag-overlay` / `panes-split-2x2` headless scenes.
+- **Step 7 (Attach a local image file / trigger copy notice)**: Verified `ModelPicker` open, provider drill-down (`anthropic`), and 15-row sweep plus `WorkspaceChip` and `NoticeHistory` popovers live; local file attachment off-thread decode is implemented via `crate::bg::spawn_then_if` (`composer/attach/mod.rs`) and covered by headless/compile checks without mutating a live session draft.
+
+
