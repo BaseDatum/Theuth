@@ -92,6 +92,7 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
     s.meta.close_context_menu();
     crate::sidebar::session_menu::close_session_menu(s);
     crate::sidebar::rail::close_popover(s);
+    crate::sidebar::workspaces::close_popover(s);
     match &to {
         Route::NewChat => {
             s.rpc.focus_session(None);

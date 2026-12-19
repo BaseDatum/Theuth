@@ -118,6 +118,7 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
     let store_changed = store::poll(s, now_ms);
     let tree_changed = agent_tree::poll(s, now_ms);
     let rail_changed = rail::poll(s, now_ms);
+    let spaces_changed = workspaces::poll(s, now_ms);
     let shell_changed = app_sidebar::poll(s, now, now_ms);
 
     let mut anim_changed = false;
@@ -132,7 +133,7 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
         }
     }
 
-    store_changed || tree_changed || rail_changed || shell_changed || anim_changed
+    store_changed || tree_changed || rail_changed || spaces_changed || shell_changed || anim_changed
 }
 
 /// Global window key-preview hook (`⌘B` / `⇧⌘S` toggle sidebar, `⌘1`..`⌘9` switch spaces, `Escape`).

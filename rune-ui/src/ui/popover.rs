@@ -49,6 +49,8 @@ pub struct PopoverProps {
     pub max_height: Option<f32>,
     /// Content padding in points (`16.0` = Tailwind `p-4` by default; pass `0.0` for `p-0`).
     pub padding: f32,
+    /// Optional explicit corner radius override (defaults to `radius_md(t)`).
+    pub radius: Option<f32>,
     /// When `true` (Radix `<Popover modal>`), traps focus and makes the background inert.
     pub modal: bool,
     /// Accessible name (`aria-label`) on the popover dialog surface.
@@ -74,6 +76,7 @@ impl Default for PopoverProps {
             max_width: None,
             max_height: None,
             padding: 16.0, // Tailwind p-4
+            radius: None,
             modal: false,
             a11y_label: None,
             anchor: PopoverAnchor::Trigger,
@@ -121,6 +124,11 @@ impl PopoverProps {
 
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = padding;
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
         self
     }
 
@@ -270,7 +278,7 @@ fn build_popover_layers(
         .role("dialog")
         .min_h(0.0)
         .max_w(max_w)
-        .radius(radius_md(t))
+        .radius(props.radius.unwrap_or_else(|| radius_md(t)))
         .fill(t.popover)
         .border(1.0, t.border)
         .no_focus_ring();

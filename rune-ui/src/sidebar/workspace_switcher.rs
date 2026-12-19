@@ -8,6 +8,8 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
+
 use rune::{
     Align, Color, Cursor, Cx, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextStyle, Tx,
     col, el, row, text, text_input,
@@ -21,11 +23,12 @@ use crate::new_chat::pickers::project_style::{
 };
 use crate::new_chat::pickers::{Lens, MAIN_ID, archived_project_names};
 use crate::sidebar::workspaces::{
-    active_lenses, active_lens, archived_lenses, close_space_editor, close_switcher,
-    confirm_archive_space, confirm_delete_space, lens_project_count, open_archive_confirm,
-    open_create_space_editor, open_delete_confirm, open_edit_space_editor, ordered_lenses,
-    other_spaces_for_project, restore_space_rpc, shortcut_hint, sole_projects_of_space,
-    space_marker, submit_space_editor, switch_space, update_space_inline,
+    active_lenses, active_lens, add_editor_env, apply_editor_env, archived_lenses,
+    close_space_editor, close_switcher, confirm_archive_space, confirm_delete_space,
+    lens_project_count, open_archive_confirm, open_create_space_editor, open_delete_confirm,
+    open_edit_space_editor, ordered_lenses, other_spaces_for_project, restore_space_rpc,
+    shortcut_hint, sole_projects_of_space, space_marker, submit_space_editor, switch_space,
+    toggle_editor_project, update_space_inline,
 };
 use crate::theme::{self, Tok, font, radius, tok, weight};
 use crate::ui::button::{ButtonProps, ButtonSize, ButtonVariant, button_with};
@@ -313,14 +316,11 @@ fn switcher_modal(s: &State, cx: &mut Cx<State>) -> El {
         .iter()
         .map(|(_, l)| l.id.clone())
         .collect();
-    let clamped_hi = if selectable_ids.is_empty() {
-        0
-    } else {
-        s.sidebar
-            .spaces
-            .switcher_highlight
-            .min(selectable_ids.len() - 1)
-    };
+    // Trailing "New space…" action sits at index `selectable_ids.len()` (matching `WorkspaceSwitcher.tsx`).
+    let total_nav_items = selectable_ids.len() + 1;
+    let clamped_hi = s.sidebar.spaces.switcher_highlight.min(total_nav_items - 1);
+    let new_space_highlighted =
+        clamped_hi == selectable_ids.len() && s.sidebar.spaces.renaming_id.is_none();
 
     // Search header bar
     let selectable_for_keys = selectable_ids.clone();
@@ -347,28 +347,28 @@ fn switcher_modal(s: &State, cx: &mut Cx<State>) -> El {
         if s.sidebar.spaces.renaming_id.is_some() {
             return false;
         }
+        let len = selectable_for_keys.len() + 1;
         match ev.key {
-            Key::Down if !selectable_for_keys.is_empty() => {
-                let len = selectable_for_keys.len();
+            Key::Down => {
                 s.sidebar.spaces.switcher_highlight =
                     (s.sidebar.spaces.switcher_highlight + 1) % len;
                 true
             }
-            Key::Up if !selectable_for_keys.is_empty() => {
-                let len = selectable_for_keys.len();
+            Key::Up => {
                 let cur = s.sidebar.spaces.switcher_highlight.min(len - 1);
                 s.sidebar.spaces.switcher_highlight = if cur == 0 { len - 1 } else { cur - 1 };
                 true
             }
             Key::Enter => {
-                if let Some(id) = selectable_for_keys.get(clamped_hi) {
+                let hi = s.sidebar.spaces.switcher_highlight.min(len - 1);
+                if let Some(id) = selectable_for_keys.get(hi) {
                     let target = id.clone();
                     switch_space(s, &target, tx);
                     close_switcher(s);
-                    true
                 } else {
-                    false
+                    open_create_space_editor(s);
                 }
+                true
             }
             _ => false,
         }
@@ -538,13 +538,8 @@ fn switcher_modal(s: &State, cx: &mut Cx<State>) -> El {
                     .pb(4.0)
                     .items_center()
                     .child(
-                        text(format!("ARCHIVED ({})", filtered_archived.len()))
-                            .font(
-                                TextStyle::new(10.5, weight::SEMIBOLD)
-                                    .lh(14.0)
-                                    .family(font::SANS)
-                                    .tracking(0.6),
-                            )
+                        text("Archived")
+                            .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
                             .color(t.fg_tertiary),
                     ),
             );
@@ -556,6 +551,36 @@ fn switcher_modal(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     // Footer bar
+    let new_btn_el = row()
+        .key("sidebar/spaces/switcher-new-btn")
+        .role("option")
+        .label("New space")
+        .items_center()
+        .gap(6.0)
+        .h(30.0)
+        .px(10.0)
+        .radius(6.0)
+        .fill(if new_space_highlighted {
+            t.accent
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.accent)
+        .press_fill(t.bg_layer_3)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .unselectable()
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            open_create_space_editor(s);
+        })
+        .child(icons::plus(14.0, t.foreground))
+        .child(
+            text("New space…")
+                .font(theme::text_xs(weight::MEDIUM))
+                .color(t.foreground),
+        );
+
     let footer = row()
         .key("sidebar/spaces/switcher-footer")
         .w_full()
@@ -565,23 +590,7 @@ fn switcher_modal(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .justify_between()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .child(
-            button_with(
-                cx,
-                vec![
-                    icons::plus(14.0, t.foreground),
-                    text("New space…")
-                        .font(theme::text_xs(weight::MEDIUM))
-                        .color(t.foreground),
-                ],
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
-                    .key("sidebar/spaces/switcher-new-btn")
-                    .has_svg(true),
-            )
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                open_create_space_editor(s);
-            }),
-        )
+        .child(new_btn_el)
         .child(
             text("↑↓ navigate · ↵ switch · right-click options")
                 .font(theme::text_px(11.0, 14.0, weight::NORMAL))
@@ -729,7 +738,7 @@ fn switcher_active_row(
     let id_switch = lens.id.clone();
     let id_ctx = lens.id.clone();
 
-    let mut main_area = row()
+    let main_area = row()
         .key(format!("sidebar/spaces/sw-btn/{}", lens.id))
         .role("option")
         .label(lens.name.clone())
@@ -772,13 +781,11 @@ fn switcher_active_row(
                 ),
         );
 
-    if !is_main {
-        main_area =
-            main_area.on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
-                s.sidebar.spaces.context_menu =
-                    Some((id_ctx.clone(), [pt.x, pt.y, 1.0, 1.0]));
-            });
-    }
+    let main_area = main_area.on_secondary_press(
+        move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar.spaces.context_menu = Some((id_ctx.clone(), [pt.x, pt.y, 1.0, 1.0]));
+        },
+    );
 
     let mut r = row()
         .key(format!("sidebar/spaces/sw-row/{}", lens.id))
@@ -1051,13 +1058,7 @@ fn switcher_context_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
             PopoverProps::default(),
         );
     };
-    let Some(lens) = s
-        .pickers
-        .lenses
-        .iter()
-        .find(|l| l.id == *space_id && l.id != MAIN_ID)
-        .cloned()
-    else {
+    let Some(lens) = ordered_lenses(s).into_iter().find(|l| l.id == *space_id) else {
         return popover_portal(
             cx,
             "sidebar/spaces/sw-ctx",
@@ -1068,6 +1069,7 @@ fn switcher_context_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let t = tok(cx);
+    let is_main = lens.id == MAIN_ID;
     let busy = s.sidebar.spaces.lifecycle_busy;
     let id_edit = lens.id.clone();
     let id_rename = lens.id.clone();
@@ -1095,63 +1097,78 @@ fn switcher_context_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
             on_context_menu_color,
         ));
 
-    let content = col()
+    let mut content = col()
         .key("sidebar/spaces/sw-ctx-body")
         .w_full()
-        .gap(2.0)
-        .child(
+        .gap(2.0);
+
+    if !is_main {
+        content = content.child(
             ctx_menu_item(
                 t,
                 "sidebar/spaces/sw-ctx-edit",
                 icons::sliders_horizontal(14.0, t.fg_secondary),
                 "Edit space…",
                 false,
+                false,
             )
             .on_press(move |s: &mut State, _tx: &mut Tx| {
                 open_edit_space_editor(s, &id_edit);
             }),
-        )
-        .child(
-            ctx_menu_item(
-                t,
-                "sidebar/spaces/sw-ctx-rename",
-                icons::pencil(14.0, t.fg_secondary),
-                "Rename",
-                false,
-            )
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                s.sidebar.spaces.context_menu = None;
-                s.sidebar.spaces.renaming_id = Some(id_rename.clone());
-                s.sidebar.spaces.rename_edit.replace_text(&name_rename);
-            }),
-        )
+        );
+    }
+
+    let mut rename_item = ctx_menu_item(
+        t,
+        "sidebar/spaces/sw-ctx-rename",
+        icons::pencil(14.0, t.fg_secondary),
+        "Rename",
+        false,
+        is_main,
+    );
+    if !is_main {
+        rename_item = rename_item.on_press(move |s: &mut State, _tx: &mut Tx| {
+            s.sidebar.spaces.context_menu = None;
+            s.sidebar.spaces.renaming_id = Some(id_rename.clone());
+            s.sidebar.spaces.rename_edit.replace_text(&name_rename);
+        });
+    }
+    content = content
+        .child(rename_item)
         .child(el().w_full().h(1.0).my(2.0).fill(t.border_subtle).a11y_hidden())
         .child(color_block)
-        .child(el().w_full().h(1.0).my(2.0).fill(t.border_subtle).a11y_hidden())
-        .child(
+        .child(el().w_full().h(1.0).my(2.0).fill(t.border_subtle).a11y_hidden());
+
+    if !is_main && !lens.archived {
+        content = content.child(
             ctx_menu_item(
                 t,
                 "sidebar/spaces/sw-ctx-archive",
                 icons::archive(14.0, t.fg_secondary),
                 "Archive…",
                 false,
+                false,
             )
             .on_press(move |s: &mut State, _tx: &mut Tx| {
                 open_archive_confirm(s, &id_archive);
             }),
-        )
-        .child(
-            ctx_menu_item(
-                t,
-                "sidebar/spaces/sw-ctx-delete",
-                icons::trash_2(14.0, t.destructive),
-                "Delete…",
-                true,
-            )
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                open_delete_confirm(s, &id_delete);
-            }),
         );
+    }
+
+    let mut delete_item = ctx_menu_item(
+        t,
+        "sidebar/spaces/sw-ctx-delete",
+        icons::trash_2(14.0, t.destructive),
+        "Delete…",
+        true,
+        is_main,
+    );
+    if !is_main {
+        delete_item = delete_item.on_press(move |s: &mut State, _tx: &mut Tx| {
+            open_delete_confirm(s, &id_delete);
+        });
+    }
+    content = content.child(delete_item);
 
     popover_portal(
         cx,
@@ -1165,6 +1182,7 @@ fn switcher_context_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
             .side_offset(4.0)
             .width(Some(212.0))
             .padding(4.0)
+            .radius(12.0)
             .a11y_label(format!("{} options", lens.name))
             .on_close(|s: &mut State, _tx: &mut Tx| {
                 s.sidebar.spaces.context_menu = None;
@@ -1178,6 +1196,7 @@ fn ctx_menu_item(
     icon: El,
     label: &'static str,
     destructive: bool,
+    disabled: bool,
 ) -> El {
     let ink = if destructive {
         t.destructive
@@ -1186,7 +1205,7 @@ fn ctx_menu_item(
     };
     let hover = if destructive { t.danger_bg } else { t.accent };
 
-    row()
+    let mut r = row()
         .key(key)
         .role("menuitem")
         .label(label)
@@ -1197,21 +1216,28 @@ fn ctx_menu_item(
         .items_center()
         .radius(6.0)
         .fill(Color::TRANSPARENT)
-        .hover_fill(hover)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
         .unselectable()
         .child(el().size(14.0, 14.0).center().a11y_hidden().child(icon))
         .child(
             text(label)
                 .font(theme::text_px(13.0, 18.0, weight::NORMAL))
                 .color(ink),
-        )
+        );
+
+    if disabled {
+        r = r.disabled(true).dim(0.45);
+    } else {
+        r = r
+            .hover_fill(hover)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer);
+    }
+    r
 }
 
 // ---------------------------------------------------------------------------
-// `SpaceEditorDialog` (Create & Edit modes + `SpaceIconPicker` + `ProjectMultiSelect`)
+// `SpaceEditorDialog` (Create & Edit modes + `SpaceIconPicker` + `ProjectMultiSelect` + `SpaceEnvironmentsSection`)
 // ---------------------------------------------------------------------------
 
 fn on_editor_color_change(s: &mut State, picked: Option<ProjectColorKey>, _tx: &mut Tx) {
@@ -1230,8 +1256,16 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let t = tok(cx);
+    let (_, win_h) = cx.window_size();
     let is_edit = s.sidebar.spaces.editor_id.is_some();
     let edit_id = s.sidebar.spaces.editor_id.clone();
+    let editing_lens = edit_id
+        .as_deref()
+        .and_then(|id| s.pickers.lenses.iter().find(|l| l.id == id));
+    let editing_name = editing_lens
+        .map(|l| l.name.as_str())
+        .unwrap_or("this space");
+    let editing_archived = editing_lens.is_some_and(|l| l.archived);
     let busy = s.sidebar.spaces.editor_busy;
     let name_trimmed = s.sidebar.spaces.editor_name.text.trim();
     let color_str = s.sidebar.spaces.editor_color.map(ProjectColorKey::as_str);
@@ -1239,9 +1273,9 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
 
     let title_str = if is_edit { "Edit space" } else { "New space" };
     let desc_str = if is_edit {
-        "Update this space's name, appearance, and included projects."
+        format!("Choose which projects and default environments belong to {editing_name}.")
     } else {
-        "Group related projects into a focused sidebar lens."
+        "Group related projects into a focused sidebar lens.".to_string()
     };
 
     let header = dialog_header(vec![
@@ -1314,16 +1348,26 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
     // 4. Project multi-select checkboxes
     let projects_section = project_multi_select(s, cx, edit_id.as_deref(), busy);
 
-    // 5. Optional shortcut slot hint (create mode only)
+    // Scrollable body (`max-h-[85vh]` minus header & footer, preventing dialog overflow)
+    let form_max_h = ((win_h * 0.85) - 130.0).clamp(260.0, 640.0);
     let mut form = col()
         .key("sidebar/spaces/editor-form")
         .w_full()
-        .gap(14.0)
+        .min_h(0.0)
+        .max_h(form_max_h)
+        .gap(12.0)
+        .scroll(ScrollSpec::default())
         .child(name_section)
         .child(color_section)
         .child(icon_section)
         .child(projects_section);
 
+    // 5. Environments section (Edit mode only, matching `SpaceEditorDialog.tsx:131-135`)
+    if let Some(ref id) = edit_id {
+        form = form.child(space_environments_section(s, cx, id, busy));
+    }
+
+    // 6. Optional shortcut slot hint (create mode only)
     if !is_edit {
         let next_slot = active_lenses(s).len();
         if let Some(kbd) = shortcut_hint(next_slot) {
@@ -1353,19 +1397,18 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
     // Footer: edit mode has left-aligned Archive / Delete actions + right-aligned Cancel / Save
     let mut left_actions = row().items_center().gap(6.0);
     if let Some(ref id) = edit_id {
-        let id_arch = id.clone();
-        let id_del = id.clone();
-        left_actions = left_actions
-            .child(
+        if !editing_archived {
+            let id_arch = id.clone();
+            left_actions = left_actions.child(
                 button_with(
                     cx,
                     vec![
-                        icons::archive(13.0, t.fg_secondary),
+                        icons::archive(14.0, t.foreground),
                         text("Archive…")
                             .font(theme::text_xs(weight::MEDIUM))
-                            .color(t.fg_secondary),
+                            .color(t.foreground),
                     ],
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
+                    ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
                         .key("sidebar/spaces/editor-archive-btn")
                         .has_svg(true)
                         .disabled(busy),
@@ -1373,31 +1416,33 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     open_archive_confirm(s, &id_arch);
                 }),
-            )
-            .child(
-                button_with(
-                    cx,
-                    vec![
-                        icons::trash_2(13.0, t.destructive),
-                        text("Delete…")
-                            .font(theme::text_xs(weight::MEDIUM))
-                            .color(t.destructive),
-                    ],
-                    ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
-                        .key("sidebar/spaces/editor-delete-btn")
-                        .has_svg(true)
-                        .disabled(busy),
-                )
-                .on_press(move |s: &mut State, _tx: &mut Tx| {
-                    open_delete_confirm(s, &id_del);
-                }),
             );
+        }
+        let id_del = id.clone();
+        left_actions = left_actions.child(
+            button_with(
+                cx,
+                vec![
+                    icons::trash_2(14.0, t.danger),
+                    text("Delete…")
+                        .font(theme::text_xs(weight::MEDIUM))
+                        .color(t.danger),
+                ],
+                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
+                    .key("sidebar/spaces/editor-delete-btn")
+                    .has_svg(true)
+                    .disabled(busy),
+            )
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                open_delete_confirm(s, &id_del);
+            }),
+        );
     }
 
     let submit_label = if busy {
         if is_edit { "Saving…" } else { "Creating…" }
     } else if is_edit {
-        "Save changes"
+        "Save"
     } else {
         "Create space"
     };
@@ -1445,7 +1490,7 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
     let content = col()
         .key("sidebar/spaces/editor-body")
         .w_full()
-        .gap(16.0)
+        .gap(14.0)
         .child(header)
         .child(form)
         .child(footer);
@@ -1470,17 +1515,16 @@ fn editor_modal(s: &State, cx: &mut Cx<State>) -> El {
 fn space_icon_picker(
     cx: &mut Cx<State>,
     value: Option<&str>,
-    color: Option<&str>,
+    _color: Option<&str>,
     disabled: bool,
 ) -> El {
     let t = tok(cx);
     let r_md = (t.radius - 2.0).max(4.0);
-    let icon_color = color_for(color, t);
 
     let mut grid = el()
         .key("sidebar/spaces/editor-icons")
         .role("radiogroup")
-        .label("Space icon")
+        .label("Icon")
         .focus_group()
         .equal_columns(8)
         .gap(4.0)
@@ -1491,10 +1535,10 @@ fn space_icon_picker(
     let mut none_btn = el()
         .key("sidebar/spaces/editor-icons/none")
         .role("radio")
-        .label("No icon (use dot)")
+        .label("No icon")
         .checked(none_selected)
-        .help("No icon (dot)")
-        .size(32.0, 32.0)
+        .help("Default icon")
+        .size(28.0, 28.0)
         .center()
         .radius(r_md)
         .fill(if none_selected {
@@ -1505,9 +1549,9 @@ fn space_icon_picker(
         .border(
             1.0,
             if none_selected {
-                t.ring
+                t.border
             } else {
-                t.border_subtle
+                Color::TRANSPARENT
             },
         )
         .focusable(!disabled)
@@ -1515,8 +1559,12 @@ fn space_icon_picker(
         .press_on_return()
         .child(
             text("×")
-                .font(TextStyle::new(13.0, weight::MEDIUM).lh(13.0))
-                .color(t.fg_tertiary),
+                .font(TextStyle::new(11.0, weight::MEDIUM).lh(11.0))
+                .color(if none_selected {
+                    t.foreground
+                } else {
+                    t.fg_tertiary
+                }),
         );
 
     if disabled {
@@ -1534,13 +1582,18 @@ fn space_icon_picker(
 
     for name in PROJECT_ICON_NAMES {
         let selected = value == Some(name);
+        let glyph_color = if selected {
+            t.foreground
+        } else {
+            t.fg_secondary
+        };
         let mut btn = el()
             .key(format!("sidebar/spaces/editor-icons/{name}"))
             .role("radio")
             .label(name)
             .checked(selected)
             .help(name)
-            .size(32.0, 32.0)
+            .size(28.0, 28.0)
             .center()
             .radius(r_md)
             .fill(if selected {
@@ -1548,11 +1601,11 @@ fn space_icon_picker(
             } else {
                 Color::TRANSPARENT
             })
-            .border(1.0, if selected { t.ring } else { Color::TRANSPARENT })
+            .border(1.0, if selected { t.border } else { Color::TRANSPARENT })
             .focusable(!disabled)
             .focus_ring(2.0, 0.0, t.ring)
             .press_on_return()
-            .child(render_project_glyph(Some(name), 16.0, icon_color));
+            .child(render_project_glyph(Some(name), 14.0, glyph_color));
 
         if disabled {
             btn = btn.disabled(true).dim(0.5);
@@ -1580,7 +1633,12 @@ fn project_multi_select(
 ) -> El {
     let t = tok(cx);
     let lenses = ordered_lenses(s);
-    let all_projects = s.pickers.known_projects();
+    // Include both known active projects and any currently attached project labels.
+    let mut project_set: BTreeSet<String> = s.pickers.known_projects().into_iter().collect();
+    for p in &s.sidebar.spaces.editor_projects {
+        project_set.insert(p.clone());
+    }
+    let all_projects: Vec<String> = project_set.into_iter().collect();
     let selected_count = s.sidebar.spaces.editor_projects.len();
     let filter_lower = s
         .sidebar
@@ -1609,6 +1667,15 @@ fn project_multi_select(
     }
 
     let mut section = col().w_full().gap(6.0).child(header_row);
+
+    if editing_space_id.is_some() {
+        section = section.child(
+            text("Checked projects belong to this space. Uncheck to remove one.")
+                .font(theme::text_px(11.0, 14.0, weight::NORMAL))
+                .color(t.fg_tertiary)
+                .wrap(),
+        );
+    }
 
     if all_projects.is_empty() {
         return section.child(
@@ -1767,9 +1834,7 @@ fn project_multi_select(
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.accent)
                     .on_press(move |s: &mut State, _tx: &mut Tx| {
-                        if !s.sidebar.spaces.editor_projects.remove(&proj_toggle) {
-                            s.sidebar.spaces.editor_projects.insert(proj_toggle.clone());
-                        }
+                        toggle_editor_project(s, proj_toggle.clone());
                     });
             }
 
@@ -1780,8 +1845,321 @@ fn project_multi_select(
     section.child(checklist)
 }
 
+/// Environments section inside `SpaceEditorDialog` (`SpaceEnvironmentsSection.tsx`).
+///
+/// Lists `get_workspace_environments`, toggles `on` / `available` via `set_workspace_environments`,
+/// removes attached environments, and lets the user attach an environment by slug.
+fn space_environments_section(
+    s: &State,
+    cx: &mut Cx<State>,
+    space_id: &str,
+    parent_busy: bool,
+) -> El {
+    let t = tok(cx);
+    let busy = parent_busy || s.sidebar.spaces.editor_env_busy;
+    let entries = &s.sidebar.spaces.editor_envs;
+    let new_mode_is_avail = s.sidebar.spaces.editor_env_mode == "available";
+    let add_disabled = busy || s.sidebar.spaces.editor_env_input.text.trim().is_empty();
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            text("Environments")
+                .font(theme::text_xs(weight::MEDIUM))
+                .color(t.fg_secondary),
+        )
+        .child(
+            text("Defaults for new chats in this space")
+                .font(theme::text_px(11.0, 14.0, weight::NORMAL))
+                .color(t.fg_tertiary)
+                .truncate(),
+        );
+
+    let mut section = col()
+        .key("sidebar/spaces/editor-envs")
+        .w_full()
+        .gap(8.0)
+        .child(header);
+
+    if entries.is_empty() {
+        let empty_msg = if s.sidebar.spaces.editor_envs_loading {
+            "Loading environments…"
+        } else {
+            "No default environments attached."
+        };
+        section = section.child(
+            el().key("sidebar/spaces/editor-envs-empty")
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .radius(radius::MD)
+                .border(1.0, t.border)
+                .border_dash(4.0, 3.0)
+                .child(
+                    text(empty_msg)
+                        .font(theme::text_xs(weight::NORMAL))
+                        .color(t.fg_tertiary),
+                ),
+        );
+    } else {
+        let mut list = col()
+            .key("sidebar/spaces/editor-envs-list")
+            .w_full()
+            .padding(4.0)
+            .gap(4.0)
+            .radius(radius::MD)
+            .border(1.0, t.border)
+            .fill(t.background.alpha(0.5));
+
+        for entry in entries {
+            let is_avail = entry.mode == "available";
+            let env_on = entry.env.clone();
+            let env_avail = entry.env.clone();
+            let env_rm = entry.env.clone();
+            let sid_on = space_id.to_string();
+            let sid_avail = space_id.to_string();
+            let sid_rm = space_id.to_string();
+
+            let mut on_btn = el()
+                .key(format!("sidebar/spaces/env-on/{}", entry.env))
+                .role("button")
+                .label(format!("Set {} to On", entry.env))
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(if !is_avail {
+                    t.background
+                } else {
+                    Color::TRANSPARENT
+                })
+                .focusable(!busy)
+                .press_on_return()
+                .unselectable()
+                .child(
+                    text("On")
+                        .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                        .color(if !is_avail {
+                            t.foreground
+                        } else {
+                            t.fg_tertiary
+                        }),
+                );
+
+            let mut avail_btn = el()
+                .key(format!("sidebar/spaces/env-avail/{}", entry.env))
+                .role("button")
+                .label(format!("Set {} to Available", entry.env))
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(if is_avail {
+                    t.background
+                } else {
+                    Color::TRANSPARENT
+                })
+                .focusable(!busy)
+                .press_on_return()
+                .unselectable()
+                .child(
+                    text("Available")
+                        .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                        .color(if is_avail {
+                            t.foreground
+                        } else {
+                            t.fg_tertiary
+                        }),
+                );
+
+            let mut rm_btn = el()
+                .key(format!("sidebar/spaces/env-rm/{}", entry.env))
+                .role("button")
+                .label(format!("Remove environment {}", entry.env))
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .fill(Color::TRANSPARENT)
+                .focusable(!busy)
+                .press_on_return()
+                .child(icons::x(14.0, t.fg_tertiary));
+
+            if busy {
+                on_btn = on_btn.disabled(true).dim(0.5);
+                avail_btn = avail_btn.disabled(true).dim(0.5);
+                rm_btn = rm_btn.disabled(true).dim(0.5);
+            } else {
+                on_btn = on_btn
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        apply_editor_env(
+                            s,
+                            sid_on.clone(),
+                            env_on.clone(),
+                            true,
+                            Some("on".to_string()),
+                        );
+                    });
+                avail_btn = avail_btn
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        apply_editor_env(
+                            s,
+                            sid_avail.clone(),
+                            env_avail.clone(),
+                            true,
+                            Some("available".to_string()),
+                        );
+                    });
+                rm_btn = rm_btn
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.accent)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        apply_editor_env(s, sid_rm.clone(), env_rm.clone(), false, None);
+                    });
+            }
+
+            let mode_group = row()
+                .role("group")
+                .label(format!("Mode for {}", entry.env))
+                .items_center()
+                .padding(2.0)
+                .radius(6.0)
+                .fill(t.muted)
+                .border(1.0, t.border)
+                .child(on_btn)
+                .child(avail_btn);
+
+            let env_row = row()
+                .key(format!("sidebar/spaces/env-row/{}", entry.env))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .child(
+                    text(entry.env.clone())
+                        .font(TextStyle::new(12.0, weight::NORMAL).lh(16.0).family(font::MONO))
+                        .color(t.foreground)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(mode_group)
+                .child(rm_btn);
+
+            list = list.child(env_row);
+        }
+
+        section = section.child(list);
+    }
+
+    // Add environment row: input + mode toggle + "+ Add" button
+    let env_input = input_with(
+        cx,
+        "sidebar/spaces/editor-env-input",
+        &s.sidebar.spaces.editor_env_input,
+        InputProps::default()
+            .placeholder("Add environment name…")
+            .disabled(busy)
+            .max_len(48)
+            .a11y_label("Add environment"),
+    )
+    .h(28.0)
+    .grow(1.0)
+    .min_w(0.0)
+    .on_edit(|s: &mut State| &mut s.sidebar.spaces.editor_env_input)
+    .on_input_change(|s: &mut State, _tx: &mut Tx| {
+        if s.sidebar.spaces.editor_env_error.is_some() {
+            s.sidebar.spaces.editor_env_error = None;
+        }
+    })
+    .on_submit(|s: &mut State, _tx: &mut Tx| {
+        add_editor_env(s);
+    });
+
+    let mut mode_cycle = row()
+        .key("sidebar/spaces/editor-env-mode")
+        .role("button")
+        .label("Environment default mode")
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .items_center()
+        .radius(6.0)
+        .fill(t.background)
+        .border(1.0, t.border)
+        .focusable(!busy)
+        .press_on_return()
+        .unselectable()
+        .child(
+            text(if new_mode_is_avail { "Available" } else { "On" })
+                .font(theme::text_xs(weight::NORMAL))
+                .color(t.foreground),
+        )
+        .child(icons::chevron_down(12.0, t.fg_tertiary));
+
+    if busy {
+        mode_cycle = mode_cycle.disabled(true).dim(0.5);
+    } else {
+        mode_cycle = mode_cycle
+            .cursor(Cursor::Pointer)
+            .hover_fill(t.accent)
+            .on_press(|s: &mut State, _tx: &mut Tx| {
+                if s.sidebar.spaces.editor_env_mode == "available" {
+                    s.sidebar.spaces.editor_env_mode = "on".to_string();
+                } else {
+                    s.sidebar.spaces.editor_env_mode = "available".to_string();
+                }
+            });
+    }
+
+    let add_btn = button_with(
+        cx,
+        vec![
+            icons::plus(12.0, t.foreground),
+            text("Add")
+                .font(theme::text_xs(weight::MEDIUM))
+                .color(t.foreground),
+        ],
+        ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
+            .key("sidebar/spaces/editor-env-add")
+            .has_svg(true)
+            .disabled(add_disabled),
+    )
+    .h(28.0)
+    .on_press(|s: &mut State, _tx: &mut Tx| {
+        add_editor_env(s);
+    });
+
+    section = section.child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(env_input)
+            .child(mode_cycle)
+            .child(add_btn),
+    );
+
+    if let Some(ref err) = s.sidebar.spaces.editor_env_error {
+        section = section.child(
+            text(err.clone())
+                .font(theme::text_px(11.0, 14.0, weight::NORMAL))
+                .color(t.danger)
+                .wrap(),
+        );
+    }
+
+    section
+}
+
 // ---------------------------------------------------------------------------
-// `ArchiveSpaceDialog` confirmation (with sole-project checkboxes default ON)
+// `ArchiveSpaceDialog` confirmation (sole-projects default ON, sole-environments default OFF)
 // ---------------------------------------------------------------------------
 
 fn archive_confirm_modal(s: &State, cx: &mut Cx<State>) -> El {
@@ -1805,17 +2183,20 @@ fn archive_confirm_modal(s: &State, cx: &mut Cx<State>) -> El {
         .map(|l| l.name.clone())
         .unwrap_or_else(|| "Space".to_string());
     let sole_projects = sole_projects_of_space(s, target_id);
+    let sole_envs = &s.sidebar.spaces.archive_sole_envs;
 
     let header = dialog_header(vec![
         dialog_title(
             cx,
             Some("sidebar/spaces/archive-title"),
-            format!("Archive \"{space_name}\"?"),
+            format!("Archive “{space_name}”?"),
         ),
         dialog_description(
             cx,
             Some("sidebar/spaces/archive-desc"),
-            "Archived spaces are tucked away from the main list and can be restored anytime. All chats and history are preserved.",
+            format!(
+                "Archive “{space_name}”? The space leaves ⌘1–9 and moves to Archived. Nothing is deleted and nothing stops running."
+            ),
         ),
     ]);
 
@@ -1915,12 +2296,122 @@ fn archive_confirm_modal(s: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    text("Also archive projects that belong only to this space:")
+                    text(format!("Also archive projects used only by {space_name}:"))
                         .font(theme::text_xs(weight::MEDIUM))
                         .color(t.fg_secondary)
                         .wrap(),
                 )
                 .child(list),
+        );
+    }
+
+    if !sole_envs.is_empty() {
+        let mut env_list = col()
+            .key("sidebar/spaces/archive-sole-envs-list")
+            .w_full()
+            .min_h(0.0)
+            .max_h(140.0)
+            .padding(4.0)
+            .gap(2.0)
+            .radius(radius::MD)
+            .border(1.0, t.border_subtle)
+            .fill(t.bg_layer_1.alpha(0.5))
+            .scroll(ScrollSpec::default());
+
+        for env in sole_envs {
+            let checked = s
+                .sidebar
+                .spaces
+                .archive_sole_envs_checked
+                .contains(&env.name);
+            let env_toggle = env.name.clone();
+
+            let checkbox = if checked {
+                el().size(15.0, 15.0)
+                    .center()
+                    .radius(4.0)
+                    .fill(t.primary)
+                    .a11y_hidden()
+                    .child(icons::check(11.0, t.primary_foreground))
+            } else {
+                el().size(15.0, 15.0)
+                    .radius(4.0)
+                    .border(1.5, t.border_strong)
+                    .fill(Color::TRANSPARENT)
+                    .a11y_hidden()
+            };
+
+            let mut item = row()
+                .key(format!("sidebar/spaces/archive-env/{}", env.name))
+                .role("checkbox")
+                .label(env.title.clone())
+                .checked(checked)
+                .w_full()
+                .h(28.0)
+                .min_w(0.0)
+                .px(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .fill(Color::TRANSPARENT)
+                .focusable(!busy)
+                .press_on_return()
+                .unselectable()
+                .child(checkbox)
+                .child(
+                    text(env.title.clone())
+                        .font(theme::text_xs(weight::NORMAL))
+                        .color(t.foreground)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+
+            if env.active_sessions > 0 {
+                item = item.child(
+                    text(format!("pauses {} active", env.active_sessions))
+                        .font(theme::text_px(10.0, 14.0, weight::NORMAL))
+                        .color(t.fg_tertiary),
+                );
+            }
+
+            if busy {
+                item = item.disabled(true).dim(0.5);
+            } else {
+                item = item
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.accent)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        if !s
+                            .sidebar
+                            .spaces
+                            .archive_sole_envs_checked
+                            .remove(&env_toggle)
+                        {
+                            s.sidebar
+                                .spaces
+                                .archive_sole_envs_checked
+                                .insert(env_toggle.clone());
+                        }
+                    });
+            }
+
+            env_list = env_list.child(item);
+        }
+
+        content = content.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(format!(
+                        "Also archive environments used only by {space_name}:"
+                    ))
+                    .font(theme::text_xs(weight::MEDIUM))
+                    .color(t.fg_secondary)
+                    .wrap(),
+                )
+                .child(env_list),
         );
     }
 
@@ -1949,13 +2440,15 @@ fn archive_confirm_modal(s: &State, cx: &mut Cx<State>) -> El {
             )
             .on_press(|s: &mut State, _tx: &mut Tx| {
                 s.sidebar.spaces.archive_confirm_id = None;
+                s.sidebar.spaces.archive_sole_envs.clear();
+                s.sidebar.spaces.archive_sole_envs_checked.clear();
                 s.sidebar.spaces.lifecycle_error = None;
             }),
         )
         .child(
             button_with(
                 cx,
-                if busy { "Archiving…" } else { "Archive space" },
+                if busy { "Archiving…" } else { "Archive" },
                 ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
                     .key("sidebar/spaces/archive-confirm")
                     .default_button(true)
@@ -1981,6 +2474,8 @@ fn archive_confirm_modal(s: &State, cx: &mut Cx<State>) -> El {
             .on_close(|s: &mut State, _tx: &mut Tx| {
                 if !s.sidebar.spaces.lifecycle_busy {
                     s.sidebar.spaces.archive_confirm_id = None;
+                    s.sidebar.spaces.archive_sole_envs.clear();
+                    s.sidebar.spaces.archive_sole_envs_checked.clear();
                     s.sidebar.spaces.lifecycle_error = None;
                 }
             }),

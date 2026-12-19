@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{
     Align, Color, Cursor, Cx, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextStyle, Tx,
@@ -14,21 +14,32 @@ use rune::{
 };
 
 use crate::app::State;
+use crate::composer_meta::money::now_ms;
 use crate::icons;
 use crate::new_chat::pickers::project_style::render_project_glyph;
 use crate::new_chat::pickers::{
     Lens, MAIN_ID, ProjectColorKey, archived_project_names, bg_color_for, resolve_color_key,
     to_ordered_lenses,
 };
+use crate::sidebar::chrome::is_glass;
 use crate::theme::{self, Tok, font, radius, tok, weight};
 use crate::ui::popover::{PopoverProps, popover_with};
 use crate::ui::tooltip::{TooltipOptions, tooltip_with};
 use crate::wire::Event;
 use crate::wire::methods::{
-    ProjectUpdate, WorkspaceArchive, WorkspaceCreate, WorkspaceDelete, WorkspaceFocus,
+    ArchiveEnvironment, GetWorkspaceEnvironments, ListEnvironments, ProjectUpdate,
+    SetWorkspaceEnvironments, WorkspaceArchive, WorkspaceCreate, WorkspaceDelete, WorkspaceFocus,
     WorkspaceRestore, WorkspaceSetProjects, WorkspaceUpdate, WorkspacesList,
 };
-use crate::wire::types::{StreamControl, Workspace};
+use crate::wire::types::{EnvStatus, StreamControl, Workspace, WorkspaceEnvEntry};
+
+/// Environment attached exclusively to a Space being archived (`ArchiveSpaceDialog.tsx`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SoleEnvOffer {
+    pub name: String,
+    pub title: String,
+    pub active_sessions: usize,
+}
 
 /// State owned by the `sidebar-spaces` lane (`State::sidebar.spaces`).
 #[derive(Default)]
@@ -50,6 +61,10 @@ pub struct SpacesState {
 
     // --- Lane-internal helper state (non-breaking additions) ---
     pub(crate) sync_epoch: u64,
+    pub(crate) hover_trigger: bool,
+    pub(crate) hover_content: bool,
+    pub(crate) hover_opened: bool,
+    pub(crate) close_at_ms: Option<u64>,
     pub(crate) switcher_query: rune::TextEdit,
     pub(crate) switcher_highlight: usize,
     pub(crate) renaming_id: Option<String>,
@@ -57,8 +72,21 @@ pub struct SpacesState {
     /// Right-click context menu inside `WorkspaceSwitcherDialog`: `(space_id, anchor_rect)`.
     pub(crate) context_menu: Option<(String, [f32; 4])>,
     pub(crate) editor_project_filter: rune::TextEdit,
+    /// Cached workspace environments keyed by space id (synced via `WorkspacesList` + RPCs).
+    pub(crate) envs_by_space: BTreeMap<String, Vec<WorkspaceEnvEntry>>,
+    pub(crate) editor_envs: Vec<WorkspaceEnvEntry>,
+    pub(crate) editor_envs_loading: bool,
+    pub(crate) editor_env_input: rune::TextEdit,
+    /// `"on"` | `"available"` (empty defaults to `"on"`).
+    pub(crate) editor_env_mode: String,
+    pub(crate) editor_env_busy: bool,
+    pub(crate) editor_env_error: Option<String>,
     pub(crate) archive_confirm_id: Option<String>,
     pub(crate) archive_sole_checked: BTreeSet<String>,
+    pub(crate) archive_sole_envs: Vec<SoleEnvOffer>,
+    pub(crate) archive_sole_envs_checked: BTreeSet<String>,
+    pub(crate) archive_envs_loading: bool,
+    pub(crate) archive_envs_epoch: u64,
     pub(crate) delete_confirm_id: Option<String>,
     pub(crate) lifecycle_busy: bool,
     pub(crate) lifecycle_error: Option<String>,
@@ -245,6 +273,10 @@ fn canonical_space_id(s: &State, raw: &str) -> String {
 /// Upsert a single `Workspace` returned by a mutation RPC into `s.pickers.lenses` immediately
 /// so the UI reflects changes without waiting for the next `WorkspacesList` round-trip.
 fn upsert_workspace_in_lenses(s: &mut State, ws: &Workspace) {
+    s.sidebar
+        .spaces
+        .envs_by_space
+        .insert(ws.id.clone(), ws.environments.clone());
     let updated = Lens::from_workspace(ws);
     if let Some(existing) = s.pickers.lenses.iter_mut().find(|l| l.id == updated.id) {
         *existing = updated;
@@ -276,6 +308,46 @@ fn upsert_workspace_in_lenses(s: &mut State, ws: &Workspace) {
     s.pickers.lenses.push(main);
     s.pickers.lenses.extend(active);
     s.pickers.lenses.extend(archived);
+}
+
+/// Close the Spaces popover and reset hover-dwell timers.
+pub(crate) fn close_popover(s: &mut State) {
+    s.sidebar.spaces.popover_open = false;
+    s.sidebar.spaces.hover_trigger = false;
+    s.sidebar.spaces.hover_content = false;
+    s.sidebar.spaces.hover_opened = false;
+    s.sidebar.spaces.close_at_ms = None;
+}
+
+/// Tick the 150 ms hover-dwell close grace timer for the Spaces popover (`CLOSE_DELAY_MS`).
+pub(crate) fn poll(s: &mut State, now: u64) -> bool {
+    if let Some(deadline) = s.sidebar.spaces.close_at_ms {
+        if s.sidebar.spaces.hover_trigger || s.sidebar.spaces.hover_content {
+            s.sidebar.spaces.close_at_ms = None;
+        } else if now >= deadline {
+            s.sidebar.spaces.close_at_ms = None;
+            s.sidebar.spaces.hover_opened = false;
+            if s.sidebar.spaces.popover_open {
+                s.sidebar.spaces.popover_open = false;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Validate an environment slug (`^[a-z0-9][a-z0-9-]{0,47}$`, matching `SpaceEnvironmentsSection.tsx`).
+pub(crate) fn is_valid_env_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 48 {
+        return false;
+    }
+    if !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9') {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
 // ---------------------------------------------------------------------------
@@ -345,7 +417,7 @@ pub fn switch_space(s: &mut State, id: &str, tx: &mut Tx) {
     let target_id = target_lens.id.clone();
 
     s.pickers.active_lens_id = target_id.clone();
-    s.sidebar.spaces.popover_open = false;
+    close_popover(s);
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.remote_notice = None;
 
@@ -435,7 +507,28 @@ pub(crate) fn refresh_workspaces(s: &mut State, silent: bool) {
                 .find(|l| l.id == prev_active_id)
                 .cloned();
 
-            let next_lenses = to_ordered_lenses(&rows);
+            // Cache per-space default environments returned by the server.
+            s.sidebar.spaces.envs_by_space.clear();
+            for row in &rows {
+                s.sidebar
+                    .spaces
+                    .envs_by_space
+                    .insert(row.id.clone(), row.environments.clone());
+            }
+
+            // Preserve any local-only Main colour override if the server didn't send one.
+            let prev_main_color = s
+                .pickers
+                .lenses
+                .iter()
+                .find(|l| l.id == MAIN_ID)
+                .and_then(|l| l.color.clone());
+            let mut next_lenses = to_ordered_lenses(&rows);
+            if let Some(main_lens) = next_lenses.iter_mut().find(|l| l.id == MAIN_ID) {
+                if main_lens.color.is_none() {
+                    main_lens.color = prev_main_color;
+                }
+            }
             s.pickers.lenses = next_lenses;
 
             if prev_active_id != MAIN_ID {
@@ -482,7 +575,7 @@ pub(crate) fn refresh_workspaces(s: &mut State, silent: bool) {
 
 /// Open `WorkspaceSwitcherDialog` with clean search and selection state.
 pub(crate) fn open_switcher(s: &mut State) {
-    s.sidebar.spaces.popover_open = false;
+    close_popover(s);
     s.sidebar.spaces.switcher_query.clear();
     s.sidebar.spaces.switcher_highlight = 0;
     s.sidebar.spaces.renaming_id = None;
@@ -505,7 +598,7 @@ pub(crate) fn close_switcher(s: &mut State) {
 pub(crate) fn open_create_space_editor(s: &mut State) {
     let lenses = ordered_lenses(s);
     let suggested = next_workspace_name(&lenses);
-    s.sidebar.spaces.popover_open = false;
+    close_popover(s);
     s.sidebar.spaces.switcher_open = false;
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.editor_id = None;
@@ -514,12 +607,19 @@ pub(crate) fn open_create_space_editor(s: &mut State) {
     s.sidebar.spaces.editor_icon = None;
     s.sidebar.spaces.editor_projects.clear();
     s.sidebar.spaces.editor_project_filter.clear();
+    s.sidebar.spaces.editor_envs.clear();
+    s.sidebar.spaces.editor_envs_loading = false;
+    s.sidebar.spaces.editor_env_input.clear();
+    s.sidebar.spaces.editor_env_mode = "on".to_string();
+    s.sidebar.spaces.editor_env_busy = false;
+    s.sidebar.spaces.editor_env_error = None;
     s.sidebar.spaces.editor_busy = false;
     s.sidebar.spaces.editor_error = None;
     s.sidebar.spaces.editor_open = true;
 }
 
-/// Open `SpaceEditorDialog` in Edit mode (`editor_id == Some(space_id)`).
+/// Open `SpaceEditorDialog` in Edit mode (`editor_id == Some(space_id)`) and fetch attached
+/// default environments via `GetWorkspaceEnvironments`.
 pub(crate) fn open_edit_space_editor(s: &mut State, space_id: &str) {
     let Some(lens) = s
         .pickers
@@ -530,7 +630,14 @@ pub(crate) fn open_edit_space_editor(s: &mut State, space_id: &str) {
     else {
         return;
     };
-    s.sidebar.spaces.popover_open = false;
+    let initial_envs = s
+        .sidebar
+        .spaces
+        .envs_by_space
+        .get(&lens.id)
+        .cloned()
+        .unwrap_or_default();
+    close_popover(s);
     s.sidebar.spaces.switcher_open = false;
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.editor_id = Some(lens.id.clone());
@@ -543,9 +650,174 @@ pub(crate) fn open_edit_space_editor(s: &mut State, space_id: &str) {
         .into_iter()
         .collect();
     s.sidebar.spaces.editor_project_filter.clear();
+    s.sidebar.spaces.editor_envs = initial_envs;
+    s.sidebar.spaces.editor_envs_loading = true;
+    s.sidebar.spaces.editor_env_input.clear();
+    s.sidebar.spaces.editor_env_mode = "on".to_string();
+    s.sidebar.spaces.editor_env_busy = false;
+    s.sidebar.spaces.editor_env_error = None;
     s.sidebar.spaces.editor_busy = false;
     s.sidebar.spaces.editor_error = None;
     s.sidebar.spaces.editor_open = true;
+
+    let fetch_id = lens.id.clone();
+    let cb_id = lens.id;
+    s.rpc
+        .call::<GetWorkspaceEnvironments>((fetch_id,), move |s, res, _tx| {
+            if s.sidebar.spaces.editor_id.as_deref() == Some(cb_id.as_str()) {
+                s.sidebar.spaces.editor_envs_loading = false;
+            }
+            if let Ok(env_res) = res {
+                s.sidebar
+                    .spaces
+                    .envs_by_space
+                    .insert(cb_id.clone(), env_res.environments.clone());
+                if s.sidebar.spaces.editor_id.as_deref() == Some(cb_id.as_str()) {
+                    s.sidebar.spaces.editor_envs = env_res.environments;
+                }
+            }
+        });
+}
+
+/// Toggle a project inside `SpaceEditorDialog`.
+///
+/// Matches `SpaceEditorDialog.tsx` + `NewSpaceDialog.tsx`:
+/// - In Create mode (`editor_id == None`): updates the local pending selection.
+/// - In Edit mode (`editor_id == Some(id)`): fires `WorkspaceSetProjects` immediately with
+///   optimistic update and rollback on error.
+pub(crate) fn toggle_editor_project(s: &mut State, project: String) {
+    let next_checked = !s.sidebar.spaces.editor_projects.contains(&project);
+    if next_checked {
+        s.sidebar.spaces.editor_projects.insert(project.clone());
+    } else {
+        s.sidebar.spaces.editor_projects.remove(&project);
+    }
+
+    let Some(space_id) = s.sidebar.spaces.editor_id.clone() else {
+        return;
+    };
+
+    // Optimistically reflect membership in `s.pickers.lenses` immediately.
+    if let Some(lens) = s.pickers.lenses.iter_mut().find(|l| l.id == space_id) {
+        let list = lens.projects.get_or_insert_with(Vec::new);
+        if next_checked {
+            if !list.iter().any(|p| p == &project) {
+                list.push(project.clone());
+                list.sort();
+            }
+        } else {
+            list.retain(|p| p != &project);
+        }
+        crate::sidebar::store::rebuild_rows(s);
+    }
+
+    let add = if next_checked {
+        Some(vec![project.clone()])
+    } else {
+        None
+    };
+    let remove = if next_checked {
+        None
+    } else {
+        Some(vec![project.clone()])
+    };
+    let cb_space_id = space_id.clone();
+    let cb_project = project;
+    s.rpc
+        .call::<WorkspaceSetProjects>((space_id, add, remove), move |s, res, _tx| match res {
+            Ok(ws) => {
+                upsert_workspace_in_lenses(s, &ws);
+                if s.sidebar.spaces.editor_id.as_deref() == Some(cb_space_id.as_str()) {
+                    s.sidebar.spaces.editor_projects = ws.projects.into_iter().collect();
+                }
+                crate::sidebar::store::rebuild_rows(s);
+                refresh_workspaces(s, true);
+            }
+            Err(err) => {
+                // Roll back optimistic toggle on failure.
+                if s.sidebar.spaces.editor_id.as_deref() == Some(cb_space_id.as_str()) {
+                    if next_checked {
+                        s.sidebar.spaces.editor_projects.remove(&cb_project);
+                    } else {
+                        s.sidebar.spaces.editor_projects.insert(cb_project.clone());
+                    }
+                    s.sidebar.spaces.editor_error = Some(err.to_string());
+                }
+                if let Some(lens) = s.pickers.lenses.iter_mut().find(|l| l.id == cb_space_id) {
+                    let list = lens.projects.get_or_insert_with(Vec::new);
+                    if next_checked {
+                        list.retain(|p| p != &cb_project);
+                    } else if !list.iter().any(|p| p == &cb_project) {
+                        list.push(cb_project);
+                        list.sort();
+                    }
+                    crate::sidebar::store::rebuild_rows(s);
+                }
+            }
+        });
+}
+
+/// Apply `SetWorkspaceEnvironments` for the space currently open in `SpaceEditorDialog`.
+pub(crate) fn apply_editor_env(
+    s: &mut State,
+    space_id: String,
+    env: String,
+    on: bool,
+    mode: Option<String>,
+) {
+    if s.sidebar.spaces.editor_env_busy {
+        return;
+    }
+    s.sidebar.spaces.editor_env_busy = true;
+    s.sidebar.spaces.editor_env_error = None;
+
+    let cb_space_id = space_id.clone();
+    s.rpc.call::<SetWorkspaceEnvironments>(
+        (space_id, env, on, mode),
+        move |s, res, _tx| {
+            s.sidebar.spaces.editor_env_busy = false;
+            match res {
+                Ok(env_res) => {
+                    s.sidebar
+                        .spaces
+                        .envs_by_space
+                        .insert(cb_space_id.clone(), env_res.environments.clone());
+                    if s.sidebar.spaces.editor_id.as_deref() == Some(cb_space_id.as_str()) {
+                        s.sidebar.spaces.editor_envs = env_res.environments;
+                    }
+                    refresh_workspaces(s, true);
+                }
+                Err(err) => {
+                    s.sidebar.spaces.editor_env_error = Some(err.to_string());
+                }
+            }
+        },
+    );
+}
+
+/// Validate `editor_env_input` and attach the environment with `editor_env_mode`.
+pub(crate) fn add_editor_env(s: &mut State) {
+    let Some(space_id) = s.sidebar.spaces.editor_id.clone() else {
+        return;
+    };
+    let clean = s.sidebar.spaces.editor_env_input.text.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return;
+    }
+    if !is_valid_env_name(&clean) {
+        s.sidebar.spaces.editor_env_error = Some(
+            "Environment names use lowercase letters, digits, and hyphens (1–48 chars)."
+                .to_string(),
+        );
+        return;
+    }
+    let mode = if s.sidebar.spaces.editor_env_mode == "available" {
+        "available".to_string()
+    } else {
+        "on".to_string()
+    };
+    s.sidebar.spaces.editor_env_input.clear();
+    apply_editor_env(s, space_id, clean, true, Some(mode));
 }
 
 /// Close `SpaceEditorDialog` (no-op while a save request is in flight).
@@ -555,9 +827,10 @@ pub(crate) fn close_space_editor(s: &mut State) {
     }
     s.sidebar.spaces.editor_open = false;
     s.sidebar.spaces.editor_error = None;
+    s.sidebar.spaces.editor_env_error = None;
 }
 
-/// Submit `SpaceEditorDialog` (`WorkspaceCreate` or `WorkspaceUpdate` + `WorkspaceSetProjects`).
+/// Submit `SpaceEditorDialog` (`WorkspaceCreate` or `WorkspaceUpdate` + any remaining project diff).
 pub(crate) fn submit_space_editor(s: &mut State, _tx: &mut Tx) {
     if s.sidebar.spaces.editor_busy {
         return;
@@ -680,13 +953,24 @@ pub(crate) fn submit_space_editor(s: &mut State, _tx: &mut Tx) {
 
 /// Inline update of a Space's name or colour (used by `WorkspaceSwitcherDialog` inline rename and
 /// right-click colour picker). Pass `Some(String::new())` for `color` to clear colour.
+/// Supports local colour assignment on `MAIN_ID` (matching `WorkspaceSwitcher.tsx:610`).
 pub(crate) fn update_space_inline(
     s: &mut State,
     id: String,
     name: Option<String>,
     color: Option<String>,
 ) {
-    if id == MAIN_ID || s.sidebar.spaces.lifecycle_busy {
+    if id == MAIN_ID {
+        if let Some(c) = color {
+            let next_color = if c.trim().is_empty() { None } else { Some(c) };
+            if let Some(main) = s.pickers.lenses.iter_mut().find(|l| l.id == MAIN_ID) {
+                main.color = next_color;
+            }
+            s.sidebar.spaces.context_menu = None;
+        }
+        return;
+    }
+    if s.sidebar.spaces.lifecycle_busy {
         return;
     }
     s.sidebar.spaces.lifecycle_busy = true;
@@ -712,20 +996,95 @@ pub(crate) fn update_space_inline(
     );
 }
 
-/// Open `ArchiveSpaceDialog` pre-checking every project exclusive to `space_id`.
+/// Open `ArchiveSpaceDialog` pre-checking every project exclusive to `space_id` and fetching
+/// non-archived environments exclusive to `space_id` (default unchecked, per `ArchiveSpaceDialog.tsx`).
 pub(crate) fn open_archive_confirm(s: &mut State, space_id: &str) {
     if space_id == MAIN_ID {
         return;
     }
     let sole: BTreeSet<String> = sole_projects_of_space(s, space_id).into_iter().collect();
-    s.sidebar.spaces.popover_open = false;
+    close_popover(s);
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.lifecycle_error = None;
     s.sidebar.spaces.archive_sole_checked = sole;
-    s.sidebar.spaces.archive_confirm_id = Some(space_id.to_string());
+    s.sidebar.spaces.archive_sole_envs.clear();
+    s.sidebar.spaces.archive_sole_envs_checked.clear();
+    s.sidebar.spaces.archive_envs_loading = true;
+    s.sidebar.spaces.archive_envs_epoch = s.sidebar.spaces.archive_envs_epoch.wrapping_add(1);
+    let epoch = s.sidebar.spaces.archive_envs_epoch;
+    let target_id = space_id.to_string();
+    s.sidebar.spaces.archive_confirm_id = Some(target_id.clone());
+
+    s.rpc.call::<ListEnvironments>((), move |s, env_res, _tx| {
+        if s.sidebar.spaces.archive_envs_epoch != epoch
+            || s.sidebar.spaces.archive_confirm_id.as_deref() != Some(target_id.as_str())
+        {
+            return;
+        }
+        let Ok(all_envs) = env_res else {
+            s.sidebar.spaces.archive_envs_loading = false;
+            return;
+        };
+        let target_for_cb = target_id.clone();
+        s.rpc
+            .call::<GetWorkspaceEnvironments>((target_id,), move |s, ws_res, _tx| {
+                if s.sidebar.spaces.archive_envs_epoch != epoch
+                    || s.sidebar.spaces.archive_confirm_id.as_deref()
+                        != Some(target_for_cb.as_str())
+                {
+                    return;
+                }
+                s.sidebar.spaces.archive_envs_loading = false;
+                let Ok(target_ws) = ws_res else {
+                    return;
+                };
+                s.sidebar
+                    .spaces
+                    .envs_by_space
+                    .insert(target_for_cb.clone(), target_ws.environments.clone());
+
+                let mut shared: BTreeSet<String> = BTreeSet::new();
+                for lens in &s.pickers.lenses {
+                    if lens.id == MAIN_ID || lens.id == target_for_cb || lens.archived {
+                        continue;
+                    }
+                    if let Some(entries) = s.sidebar.spaces.envs_by_space.get(&lens.id) {
+                        for entry in entries {
+                            shared.insert(entry.env.clone());
+                        }
+                    }
+                }
+
+                let mut offers = Vec::new();
+                let mut seen = BTreeSet::new();
+                for entry in &target_ws.environments {
+                    if !seen.insert(entry.env.clone()) || shared.contains(&entry.env) {
+                        continue;
+                    }
+                    let Some(meta) = all_envs.iter().find(|e| e.name == entry.env) else {
+                        continue;
+                    };
+                    if meta.archived || meta.status == EnvStatus::Archived {
+                        continue;
+                    }
+                    offers.push(SoleEnvOffer {
+                        name: entry.env.clone(),
+                        title: if meta.title.trim().is_empty() {
+                            entry.env.clone()
+                        } else {
+                            meta.title.clone()
+                        },
+                        active_sessions: meta.active_sessions.len(),
+                    });
+                }
+                s.sidebar.spaces.archive_sole_envs = offers;
+                s.sidebar.spaces.archive_sole_envs_checked.clear();
+            });
+    });
 }
 
-/// Execute `WorkspaceArchive` (plus `ProjectUpdate` status `"archived"` for checked sole projects).
+/// Execute `WorkspaceArchive` (plus `ProjectUpdate` status `"archived"` for checked sole projects
+/// and `ArchiveEnvironment` for checked sole environments).
 pub(crate) fn confirm_archive_space(s: &mut State) {
     if s.sidebar.spaces.lifecycle_busy {
         return;
@@ -734,6 +1093,14 @@ pub(crate) fn confirm_archive_space(s: &mut State) {
         return;
     };
     let checked_sole: BTreeSet<String> = s.sidebar.spaces.archive_sole_checked.clone();
+    let checked_envs: Vec<String> = s
+        .sidebar
+        .spaces
+        .archive_sole_envs
+        .iter()
+        .filter(|e| s.sidebar.spaces.archive_sole_envs_checked.contains(&e.name))
+        .map(|e| e.name.clone())
+        .collect();
     s.sidebar.spaces.lifecycle_busy = true;
     s.sidebar.spaces.lifecycle_error = None;
 
@@ -759,11 +1126,18 @@ pub(crate) fn confirm_archive_space(s: &mut State) {
                         );
                     }
                 }
+                // Archive every sole environment that the user opted into archiving.
+                for env_name in &checked_envs {
+                    s.rpc
+                        .call::<ArchiveEnvironment>((env_name.clone(),), |_s, _res, _tx| {});
+                }
                 if let Some(lens) = s.pickers.lenses.iter_mut().find(|l| l.id == id_for_cb) {
                     lens.archived = true;
                 }
                 s.sidebar.spaces.archive_confirm_id = None;
                 s.sidebar.spaces.archive_sole_checked.clear();
+                s.sidebar.spaces.archive_sole_envs.clear();
+                s.sidebar.spaces.archive_sole_envs_checked.clear();
                 s.sidebar.spaces.editor_open = false;
                 if s.pickers.active_lens_id == id_for_cb {
                     s.sidebar.spaces.remote_archived_banner = None;
@@ -821,7 +1195,7 @@ pub(crate) fn open_delete_confirm(s: &mut State, space_id: &str) {
     if space_id == MAIN_ID {
         return;
     }
-    s.sidebar.spaces.popover_open = false;
+    close_popover(s);
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.lifecycle_error = None;
     s.sidebar.spaces.delete_confirm_id = Some(space_id.to_string());
@@ -845,6 +1219,7 @@ pub(crate) fn confirm_delete_space(s: &mut State) {
             Ok(_) => {
                 s.pickers.lenses.retain(|l| l.id != id_for_cb);
                 s.pickers.last_project_by_lens.remove(&id_for_cb);
+                s.sidebar.spaces.envs_by_space.remove(&id_for_cb);
                 s.sidebar.spaces.delete_confirm_id = None;
                 s.sidebar.spaces.editor_open = false;
                 if s.sidebar
@@ -874,18 +1249,22 @@ pub(crate) fn confirm_delete_space(s: &mut State) {
 // Expanded sidebar row (`workspace_row`) & collapsed rail button (`workspace_rail`)
 // ---------------------------------------------------------------------------
 
-/// Render the Space's leading marker: allow-listed glyph when `lens.icon` is set, mineral dot when
-/// `lens.color` is set, or a subtle neutral dot/ring otherwise.
+/// Render the Space's leading marker for the centered switcher dialog (`WorkspaceSwitcher.tsx`):
+/// allow-listed glyph when `lens.icon` is set, mineral dot when `lens.color` is set, or a subtle
+/// neutral dot/ring otherwise.
 pub(crate) fn space_marker(lens: &Lens, t: &Tok, size: f32) -> El {
     let swatch = space_swatch_color(lens, t);
     if let Some(icon_name) = lens.icon.as_deref().filter(|n| !n.trim().is_empty()) {
         let icon_color = swatch.unwrap_or(t.fg_secondary);
         return el()
             .size(size, size)
-            
             .center()
             .a11y_hidden()
-            .child(render_project_glyph(Some(icon_name), (size - 2.0).max(12.0), icon_color));
+            .child(render_project_glyph(
+                Some(icon_name),
+                (size - 2.0).max(12.0),
+                icon_color,
+            ));
     }
 
     let dot = if let Some(fill) = swatch {
@@ -906,92 +1285,144 @@ pub(crate) fn space_marker(lens: &Lens, t: &Tok, size: f32) -> El {
         .child(dot)
 }
 
-/// Expanded sidebar Spaces row + `SpacesPopoverBody` popover (`Workspaces.tsx`).
+/// Optional leading marker for a row inside `SpacesPopoverBody` (`Workspaces.tsx:344-349`):
+/// renders an icon when `lens.icon` is set, a `size-2` (`8×8`) mineral dot when `lens.color` is
+/// set, and `None` otherwise (no hollow ring on uncoloured Main).
+fn popover_space_marker(lens: &Lens, t: &Tok) -> Option<El> {
+    let swatch = space_swatch_color(lens, t);
+    if let Some(icon_name) = lens.icon.as_deref().filter(|n| !n.trim().is_empty()) {
+        let icon_color = swatch.unwrap_or(t.fg_secondary);
+        return Some(
+            el().size(14.0, 14.0)
+                .center()
+                .a11y_hidden()
+                .child(render_project_glyph(Some(icon_name), 13.0, icon_color)),
+        );
+    }
+    swatch.map(|fill| {
+        el().size(8.0, 8.0)
+            .radius(4.0)
+            .fill(fill)
+            .a11y_hidden()
+    })
+}
+
+/// Shared hover-enter / hover-leave handler for both the expanded `WorkspaceRow` and collapsed
+/// `WorkspaceRail` triggers (`useSpacesTrigger` in `Workspaces.tsx`).
+fn on_trigger_hover(s: &mut State, inside: bool) {
+    s.sidebar.spaces.hover_trigger = inside;
+    if inside {
+        s.sidebar.spaces.close_at_ms = None;
+        // Close competing rail/library popovers cleanly when hovering Spaces.
+        crate::sidebar::rail::close_popover(s);
+        s.sidebar.library.close_reset();
+        if !s.sidebar.spaces.popover_open {
+            s.sidebar.spaces.popover_open = true;
+            s.sidebar.spaces.hover_opened = true;
+        }
+    } else if s.sidebar.spaces.popover_open && !s.sidebar.spaces.hover_content {
+        s.sidebar.spaces.close_at_ms =
+            Some(now_ms().saturating_add(crate::sidebar::rail::CLOSE_DELAY_MS));
+    }
+}
+
+/// Shared press handler for Spaces triggers:
+/// - If closed, opens the popover and pins it (`hover_opened = false`).
+/// - If already opened by hover, pins it open instead of flickering shut on click.
+/// - If already pinned open, toggles it closed.
+fn on_trigger_press(s: &mut State) {
+    if s.sidebar.spaces.popover_open && !s.sidebar.spaces.hover_opened {
+        close_popover(s);
+    } else {
+        crate::sidebar::rail::close_popover(s);
+        s.sidebar.library.close_reset();
+        s.sidebar.spaces.popover_open = true;
+        s.sidebar.spaces.hover_opened = false;
+        s.sidebar.spaces.close_at_ms = None;
+    }
+}
+
+/// Expanded sidebar Spaces row + `SpacesPopoverBody` popover (`WorkspaceRow` in `Workspaces.tsx`).
 ///
-/// Exact Tailwind metrics:
-/// `h-9` (36 px) nav row with `Eye` (`16px`), `"Spaces"` label, right-aligned active space mineral
-/// colour dot (when a non-Main space or coloured space is active) + truncated active space name +
-/// trailing `ChevronRight` (`14px`). Clicking toggles `popover_open`; right-clicking opens
+/// Exact React metrics:
+/// `h-9` (36 px), `rounded-[10px]` (`8px` liquid-glass), `px-2.5` (10 px), `Eye` (`16px`),
+/// `"Spaces"` (`text-sm`), right-aligned active space pill (`max-w-[5.5rem]` = `88px`, `gap-1`,
+/// optional `size-1.5` = `6px` colour dot when coloured + truncated name in `text-xs text-fg-tertiary`).
+/// Hover opens the popover immediately with a 150 ms cross-over close delay; right-click opens
 /// `WorkspaceSwitcherDialog`; `ArrowRight` opens the popover.
 pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
+    let glass = is_glass(cx);
     let active = active_lens(s);
     let open = s.sidebar.spaces.popover_open && s.sidebar.shell.open;
-    let is_custom = active.id != MAIN_ID;
     let active_swatch = space_swatch_color(&active, t);
+    let pill_bg = if glass { t.lg_pill } else { t.sidebar_accent };
+    let row_radius = if glass { 8.0 } else { 10.0 };
 
-    let bg = if open {
-        t.sidebar_accent
-    } else {
-        Color::TRANSPARENT
-    };
-
-    let mut active_chip = row().items_center().gap(6.0).min_w(0.0).shrink();
-    if is_custom || active_swatch.is_some() {
-        if let Some(icon_name) = active.icon.as_deref().filter(|n| !n.trim().is_empty()) {
-            let icon_col = active_swatch.unwrap_or(t.fg_secondary);
-            active_chip = active_chip.child(
-                el().size(14.0, 14.0)
-                    
-                    .center()
-                    .a11y_hidden()
-                    .child(render_project_glyph(Some(icon_name), 13.0, icon_col)),
-            );
-        } else {
-            let dot_color = active_swatch.unwrap_or(t.fg_accent);
-            active_chip = active_chip.child(
-                el().size(8.0, 8.0)
-                    
-                    .radius(4.0)
-                    .fill(dot_color)
-                    .a11y_hidden(),
-            );
-        }
+    let mut active_pill = row()
+        .items_center()
+        .gap(4.0)
+        .max_w(88.0)
+        .min_w(0.0)
+        .shrink();
+    if let Some(dot_color) = active_swatch {
+        active_pill = active_pill.child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(dot_color)
+                .a11y_hidden(),
+        );
     }
-    active_chip = active_chip.child(
+    active_pill = active_pill.child(
         text(active.name.clone())
-            .font(theme::text_xs(if is_custom {
-                weight::MEDIUM
-            } else {
-                weight::NORMAL
-            }))
-            .color(if is_custom {
-                t.sidebar_foreground
-            } else {
-                t.fg_tertiary
-            })
-            .max_w(108.0)
+            .font(theme::text_xs(weight::NORMAL))
+            .color(t.fg_tertiary)
+            .min_w(0.0)
+            .shrink()
             .truncate(),
     );
+
+    let icon_col = if open {
+        t.sidebar_accent_foreground
+    } else {
+        t.fg_secondary
+    };
 
     let trigger = row()
         .key("sidebar/spaces/row-trigger")
         .role("button")
-        .label(format!("Spaces: {}", active.name))
+        .label("Spaces")
         .w_full()
         .h(36.0)
         .min_w(0.0)
-        .px(8.0)
+        .px(10.0)
         .gap(8.0)
         .items_center()
-        .radius(radius::SM)
-        .fill(bg)
-        .hover_fill(t.sidebar_accent)
-        .press_fill(t.bg_layer_3)
+        .radius(row_radius)
+        .fill(if open { pill_bg } else { Color::TRANSPARENT })
+        .hover_fill(pill_bg)
+        .press_fill(pill_bg)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.sidebar_ring)
         .cursor(Cursor::Pointer)
         .unselectable()
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+            on_trigger_hover(s, inside);
+        })
         .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.sidebar.spaces.popover_open = !s.sidebar.spaces.popover_open;
+            on_trigger_press(s);
         })
         .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
             open_switcher(s);
         })
         .on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
             if ev.key == Key::Right && !s.sidebar.spaces.popover_open {
+                crate::sidebar::rail::close_popover(s);
+                s.sidebar.library.close_reset();
                 s.sidebar.spaces.popover_open = true;
+                s.sidebar.spaces.hover_opened = false;
+                s.sidebar.spaces.close_at_ms = None;
                 true
             } else {
                 false
@@ -999,26 +1430,21 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
         })
         .child(
             el().size(16.0, 16.0)
-                
                 .center()
                 .a11y_hidden()
-                .child(icons::eye(16.0, t.fg_secondary)),
+                .child(icons::eye(16.0, icon_col)),
         )
         .child(
             text("Spaces")
-                .font(theme::text_px(13.5, 18.0, weight::NORMAL))
-                .color(t.sidebar_foreground)
-                ,
+                .font(theme::text_sm(weight::NORMAL))
+                .color(if open {
+                    t.sidebar_accent_foreground
+                } else {
+                    t.sidebar_foreground
+                }),
         )
         .child(spacer())
-        .child(active_chip)
-        .child(
-            el().size(14.0, 14.0)
-                
-                .center()
-                .a11y_hidden()
-                .child(icons::chevron_right(14.0, t.fg_tertiary.alpha(0.75))),
-        );
+        .child(active_pill);
 
     let content = spaces_popover_body(s, cx);
     popover_with(
@@ -1033,71 +1459,86 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
             .side_offset(8.0)
             .width(Some(240.0))
             .padding(4.0)
+            .radius(12.0)
             .wire_trigger_toggle(false)
             .a11y_label("Spaces")
             .on_close(|s: &mut State, _tx: &mut Tx| {
-                s.sidebar.spaces.popover_open = false;
+                close_popover(s);
             }),
     )
 }
 
-/// Collapsed 56 pt rail Spaces icon button + popover (`Rail.tsx` + `Workspaces.tsx`).
+/// Collapsed 56 pt rail Spaces icon button + popover (`WorkspaceRail` in `Workspaces.tsx`).
 ///
-/// Exact metrics: `36×36` (`rounded-[10px]`) button with `Eye` (`18px`) + `8px` active space
-/// mineral colour dot pinned bottom-right with a `2px` `t.sidebar` cutout ring when a custom
-/// Space is active (or Main has a colour). Clicking toggles `popover_open` (`Side::Right`).
+/// Exact React metrics: `36×36` (`rounded-[10px]`, `8px` liquid-glass) button with `Eye` (`18px`)
+/// + `8px` (`size-2`) mineral colour dot with `2px` `t.sidebar` ring pinned top-right of the icon
+/// ONLY when `active.color` is set. Hover opens the popover with a 150 ms cross-over close delay;
+/// right-click opens `WorkspaceSwitcherDialog`; `ArrowRight` opens the popover.
 pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
+    let glass = is_glass(cx);
     let active = active_lens(s);
     let open = s.sidebar.spaces.popover_open && !s.sidebar.shell.open;
-    let is_custom = active.id != MAIN_ID;
     let active_swatch = space_swatch_color(&active, t);
-
-    let bg = if open {
-        t.sidebar_accent
-    } else {
-        Color::TRANSPARENT
-    };
+    let pill_bg = if glass { t.lg_pill } else { t.sidebar_accent };
+    let btn_radius = if glass { 8.0 } else { 10.0 };
 
     let mut btn = el()
         .key("sidebar/spaces/rail-trigger")
         .role("button")
-        .label(format!("Spaces — {}", active.name))
+        .label("Spaces")
         .size(36.0, 36.0)
         .center()
-        .radius(radius::MD)
-        .fill(bg)
-        .hover_fill(t.sidebar_accent)
-        .press_fill(t.bg_layer_3)
+        .radius(btn_radius)
+        .fill(if open { pill_bg } else { Color::TRANSPARENT })
+        .hover_fill(pill_bg)
+        .press_fill(pill_bg)
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 0.0, t.sidebar_ring)
         .cursor(Cursor::Pointer)
         .unselectable()
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+            on_trigger_hover(s, inside);
+        })
         .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.sidebar.spaces.popover_open = !s.sidebar.spaces.popover_open;
+            on_trigger_press(s);
         })
         .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
             open_switcher(s);
         })
+        .on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.key == Key::Right && !s.sidebar.spaces.popover_open {
+                crate::sidebar::rail::close_popover(s);
+                s.sidebar.library.close_reset();
+                s.sidebar.spaces.popover_open = true;
+                s.sidebar.spaces.hover_opened = false;
+                s.sidebar.spaces.close_at_ms = None;
+                true
+            } else {
+                false
+            }
+        })
         .child(icons::eye(
             18.0,
-            if open || is_custom {
-                t.sidebar_foreground
+            if open {
+                t.sidebar_accent_foreground
             } else {
                 t.fg_secondary
             },
         ));
 
-    if is_custom || active_swatch.is_some() {
-        let dot_color = active_swatch.unwrap_or(t.fg_accent);
+    if let Some(dot_color) = active_swatch {
+        // Equivalent to `-top-1 -right-1 size-2 ring-2 ring-sidebar` around the centered 18px icon,
+        // kept strictly inside the 36×36 button bounds (x=19..31, y=5..17).
         btn = btn.child(
             el().key("sidebar/spaces/rail-dot")
-                .pin(None, None, Some(4.0), Some(4.0))
-                .size(10.0, 10.0)
-                .radius(5.0)
+                .pin(None, Some(5.0), Some(5.0), None)
+                .size(12.0, 12.0)
+                .radius(6.0)
                 .fill(dot_color)
                 .border(2.0, t.sidebar)
+                .inert()
                 .a11y_hidden(),
         );
     }
@@ -1128,10 +1569,11 @@ pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
             .side_offset(8.0)
             .width(Some(240.0))
             .padding(4.0)
+            .radius(12.0)
             .wire_trigger_toggle(false)
             .a11y_label("Spaces")
             .on_close(|s: &mut State, _tx: &mut Tx| {
-                s.sidebar.spaces.popover_open = false;
+                close_popover(s);
             }),
     )
 }
@@ -1147,48 +1589,19 @@ fn spaces_popover_body(s: &State, cx: &mut Cx<State>) -> El {
     let archived_list = archived_lenses(s);
     let busy = s.sidebar.spaces.lifecycle_busy;
 
-    // Header row: "SPACES" + manage button
-    let header = row()
+    // Sentence-case header (`px-2 py-1 text-[11px] font-medium text-fg-tertiary`)
+    let header = el()
         .key("sidebar/spaces/pop-header")
         .w_full()
         .px(8.0)
         .py(4.0)
-        .items_center()
-        .justify_between()
         .child(
-            text("SPACES")
-                .font(
-                    TextStyle::new(10.5, weight::SEMIBOLD)
-                        .lh(14.0)
-                        .family(font::SANS)
-                        .tracking(0.6),
-                )
+            text("Spaces")
+                .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_tertiary),
-        )
-        .child(tooltip_with(
-            el().key("sidebar/spaces/pop-manage-icon")
-                .role("button")
-                .label("Manage spaces")
-                .size(22.0, 22.0)
-                .center()
-                .radius(6.0)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.accent)
-                .press_fill(t.bg_layer_3)
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    open_switcher(s);
-                })
-                .child(icons::sliders_horizontal(12.0, t.fg_tertiary)),
-            "Manage spaces",
-            TooltipOptions::default()
-                .side(Side::Top)
-                .keys(["⌘", "`"]),
-        ));
+        );
 
-    // Active spaces list
+    // Scrollable active spaces list (`max-h-72` = 288px)
     let mut list_col = col()
         .key("sidebar/spaces/pop-active-list")
         .w_full()
@@ -1206,174 +1619,115 @@ fn spaces_popover_body(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .min_h(0.0)
         .gap(2.0)
+        .focus_group()
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+            s.sidebar.spaces.hover_content = inside;
+            if inside {
+                s.sidebar.spaces.close_at_ms = None;
+            } else if s.sidebar.spaces.popover_open
+                && s.sidebar.spaces.hover_opened
+                && !s.sidebar.spaces.hover_trigger
+            {
+                s.sidebar.spaces.close_at_ms =
+                    Some(now_ms().saturating_add(crate::sidebar::rail::CLOSE_DELAY_MS));
+            }
+        })
         .child(header)
         .child(list_col);
 
-    // Optional collapsible Archived section
+    // Always-visible Archived section whenever archived spaces exist (`Workspaces.tsx:376-402`)
     if !archived_list.is_empty() {
-        let show_arch = s.sidebar.spaces.show_archived;
-        let arch_toggle = row()
-            .key("sidebar/spaces/pop-archived-toggle")
-            .role("button")
-            .label(format!("Archived ({})", archived_list.len()))
-            .expanded(show_arch)
+        let mut arch_col = col()
+            .key("sidebar/spaces/pop-archived-list")
             .w_full()
-            .h(26.0)
-            .px(8.0)
-            .gap(6.0)
-            .items_center()
-            .radius(6.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.accent)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .unselectable()
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                s.sidebar.spaces.show_archived = !s.sidebar.spaces.show_archived;
-            })
-            .child(if show_arch {
-                icons::chevron_down(12.0, t.fg_tertiary)
-            } else {
-                icons::chevron_right(12.0, t.fg_tertiary)
-            })
-            .child(
-                text(format!("Archived ({})", archived_list.len()))
-                    .font(theme::text_xs(weight::MEDIUM))
-                    .color(t.fg_tertiary),
-            );
+            .min_h(0.0)
+            .max_h(140.0)
+            .gap(1.0)
+            .scroll(ScrollSpec::default());
+
+        for lens in &archived_list {
+            let lens_id_switch = lens.id.clone();
+            let lens_id_restore = lens.id.clone();
+
+            let restore_btn = row()
+                .key(format!("sidebar/spaces/pop-restore/{}", lens.id))
+                .role("button")
+                .label(format!("Restore {}", lens.name))
+                .items_center()
+                .gap(4.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.accent)
+                .focusable(!busy)
+                .press_on_return()
+                .disabled(busy)
+                .cursor(if busy {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
+                .unselectable()
+                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                    restore_space_rpc(s, lens_id_restore.clone(), true);
+                })
+                .child(icons::rotate_ccw(12.0, t.fg_secondary))
+                .child(
+                    text("Restore")
+                        .font(theme::text_px(11.0, 14.0, weight::NORMAL))
+                        .color(t.fg_secondary),
+                );
+
+            let arch_row = row()
+                .key(format!("sidebar/spaces/pop-arch/{}", lens.id))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .gap(4.0)
+                .items_center()
+                .child(
+                    el().key(format!("sidebar/spaces/pop-arch-btn/{}", lens.id))
+                        .role("button")
+                        .label(format!("View archived space {}", lens.name))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            switch_space(s, &lens_id_switch, tx);
+                        })
+                        .child(
+                            text(lens.name.clone())
+                                .font(theme::text_xs(weight::NORMAL))
+                                .color(t.fg_tertiary)
+                                .truncate(),
+                        ),
+                )
+                .child(restore_btn);
+
+            arch_col = arch_col.child(arch_row);
+        }
 
         body = body
             .child(popover_divider(t))
-            .child(arch_toggle);
-
-        if show_arch {
-            let mut arch_col = col()
-                .key("sidebar/spaces/pop-archived-list")
-                .w_full()
-                .min_h(0.0)
-                .max_h(140.0)
-                .gap(1.0)
-                .scroll(ScrollSpec::default());
-
-            for lens in &archived_list {
-                let is_curr = lens.id == active.id;
-                let lens_id_switch = lens.id.clone();
-                let lens_id_restore = lens.id.clone();
-                let lens_id_delete = lens.id.clone();
-
-                let restore_btn = tooltip_with(
-                    el().key(format!("sidebar/spaces/pop-restore/{}", lens.id))
-                        .role("button")
-                        .label(format!("Restore {}", lens.name))
-                        .size(22.0, 22.0)
-                        
-                        .center()
-                        .radius(5.0)
-                        .fill(Color::TRANSPARENT)
-                        .hover_fill(t.bg_layer_2)
-                        .focusable(!busy)
-                        .press_on_return()
-                        .disabled(busy)
-                        .cursor(if busy {
-                            Cursor::Default
-                        } else {
-                            Cursor::Pointer
-                        })
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            restore_space_rpc(s, lens_id_restore.clone(), true);
-                        })
-                        .child(icons::rotate_ccw(12.0, t.fg_secondary)),
-                    "Restore space",
-                    TooltipOptions::default().side(Side::Top),
-                );
-
-                let delete_btn = tooltip_with(
-                    el().key(format!("sidebar/spaces/pop-delete/{}", lens.id))
-                        .role("button")
-                        .label(format!("Delete {}", lens.name))
-                        .size(22.0, 22.0)
-                        
-                        .center()
-                        .radius(5.0)
-                        .fill(Color::TRANSPARENT)
-                        .hover_fill(t.danger_bg)
-                        .focusable(!busy)
-                        .press_on_return()
-                        .disabled(busy)
-                        .cursor(if busy {
-                            Cursor::Default
-                        } else {
-                            Cursor::Pointer
-                        })
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            open_delete_confirm(s, &lens_id_delete);
-                        })
-                        .child(icons::trash_2(12.0, t.destructive)),
-                    "Delete space",
-                    TooltipOptions::default().side(Side::Top),
-                );
-
-                let arch_row = row()
-                    .key(format!("sidebar/spaces/pop-arch/{}", lens.id))
+            .child(
+                el().key("sidebar/spaces/pop-archived-heading")
                     .w_full()
-                    .h(30.0)
-                    .min_w(0.0)
-                    .px(6.0)
-                    .gap(6.0)
-                    .items_center()
-                    .radius(6.0)
-                    .fill(if is_curr {
-                        t.accent.alpha(0.6)
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(t.accent)
-                    .hover_group()
+                    .px(8.0)
+                    .py(2.0)
                     .child(
-                        row()
-                            .key(format!("sidebar/spaces/pop-arch-btn/{}", lens.id))
-                            .role("button")
-                            .label(format!("View archived space {}", lens.name))
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .h_full()
-                            .gap(6.0)
-                            .items_center()
-                            .focusable(true)
-                            .press_on_return()
-                            .cursor(Cursor::Pointer)
-                            .dim(0.72)
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                switch_space(s, &lens_id_switch, tx);
-                            })
-                            .child(space_marker(lens, t, 14.0))
-                            .child(
-                                text(lens.name.clone())
-                                    .font(theme::text_px(13.0, 18.0, weight::NORMAL))
-                                    .color(t.fg_secondary)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(2.0)
-                            .group_opacity(0.0, 1.0)
-                            .child(restore_btn)
-                            .child(delete_btn),
-                    );
-
-                arch_col = arch_col.child(arch_row);
-            }
-
-            body = body.child(arch_col);
-        }
+                        text("Archived")
+                            .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
+                            .color(t.fg_tertiary),
+                    ),
+            )
+            .child(arch_col);
     }
 
-    // Divider + Footer actions
+    // Divider + Footer actions (`Workspaces.tsx:403-419`)
     body = body.child(popover_divider(t));
 
     if active.id != MAIN_ID {
@@ -1382,9 +1736,8 @@ fn spaces_popover_body(s: &State, cx: &mut Cx<State>) -> El {
             popover_action_row(
                 t,
                 "sidebar/spaces/pop-edit-active",
-                icons::pencil(14.0, t.fg_secondary),
+                icons::sliders_horizontal(16.0, t.fg_secondary),
                 format!("Edit {}…", active.name),
-                None,
             )
             .on_press(move |s: &mut State, _tx: &mut Tx| {
                 open_edit_space_editor(s, &edit_id);
@@ -1392,43 +1745,29 @@ fn spaces_popover_body(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
-    body = body
-        .child(
-            popover_action_row(
-                t,
-                "sidebar/spaces/pop-new-space",
-                icons::plus(14.0, t.fg_secondary),
-                "New space…".to_string(),
-                None,
-            )
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                open_create_space_editor(s);
-            }),
+    body = body.child(
+        popover_action_row(
+            t,
+            "sidebar/spaces/pop-new-space",
+            icons::plus(16.0, t.fg_secondary),
+            "New space…".to_string(),
         )
-        .child(
-            popover_action_row(
-                t,
-                "sidebar/spaces/pop-manage-spaces",
-                icons::sliders_horizontal(14.0, t.fg_secondary),
-                "Manage spaces…".to_string(),
-                Some("⌘`"),
-            )
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                open_switcher(s);
-            }),
-        );
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            open_create_space_editor(s);
+        }),
+    );
 
     body
 }
 
 fn popover_space_row(
     s: &State,
-    _cx: &mut Cx<State>,
+    cx: &mut Cx<State>,
     lens: &Lens,
     active_index: usize,
     is_active: bool,
 ) -> El {
-    let t = theme::tok(_cx);
+    let t = theme::tok(cx);
     let is_main = lens.id == MAIN_ID;
     let project_count = lens_project_count(s, lens);
     let hint = shortcut_hint(active_index);
@@ -1444,9 +1783,11 @@ fn popover_space_row(
         .checked(is_active)
         .grow(1.0)
         .min_w(0.0)
-        .h_full()
+        .h(32.0)
+        .px(8.0)
         .gap(8.0)
         .items_center()
+        .radius(6.0)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -1460,54 +1801,53 @@ fn popover_space_row(
             } else {
                 open_edit_space_editor(s, &id_ctx);
             }
-        })
-        .child(space_marker(lens, t, 16.0))
-        .child(
-            text(lens.name.clone())
-                .font(theme::text_px(
-                    13.0,
-                    18.0,
-                    if is_active {
-                        weight::MEDIUM
-                    } else {
-                        weight::NORMAL
-                    },
-                ))
-                .color(t.popover_foreground)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
+        });
 
-    if project_count > 0 {
+    if let Some(marker) = popover_space_marker(lens, t) {
+        main_btn = main_btn.child(marker);
+    }
+
+    main_btn = main_btn.child(
+        text(lens.name.clone())
+            .font(theme::text_sm(weight::NORMAL))
+            .color(t.popover_foreground)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+
+    if is_active {
         main_btn = main_btn.child(
-            text(format!("{project_count}"))
-                .font(theme::text_px(11.0, 14.0, weight::NORMAL))
-                .color(t.fg_tertiary)
-                ,
+            el().size(14.0, 14.0)
+                .center()
+                .a11y_hidden()
+                .child(icons::check(14.0, t.fg_secondary)),
         );
     }
+
+    // Always show count (including `0`) matching `Workspaces.tsx:352`.
+    main_btn = main_btn.child(
+        text(format!("{project_count}"))
+            .font(theme::text_px(11.0, 14.0, weight::NORMAL))
+            .color(t.fg_tertiary),
+    );
 
     if let Some(kbd) = hint {
         main_btn = main_btn.child(
             text(kbd)
-                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
-                .color(t.fg_tertiary.alpha(0.7))
-                ,
+                .font(TextStyle::new(10.0, weight::NORMAL).lh(14.0).family(font::MONO))
+                .color(t.fg_tertiary),
         );
     }
 
     let mut item = row()
         .key(format!("sidebar/spaces/pop-item/{}", lens.id))
         .w_full()
-        .h(32.0)
         .min_w(0.0)
-        .px(8.0)
-        .gap(4.0)
         .items_center()
         .radius(6.0)
         .fill(if is_active {
-            t.accent.alpha(0.65)
+            t.accent
         } else {
             Color::TRANSPARENT
         })
@@ -1517,59 +1857,41 @@ fn popover_space_row(
         .child(main_btn);
 
     if !is_main {
+        // Always visible at 60% opacity, 100% on row hover (`opacity-60 group-hover/space-row:opacity-100`).
         let edit_btn = tooltip_with(
             el().key(format!("sidebar/spaces/pop-item-edit/{}", lens.id))
                 .role("button")
                 .label(format!("Edit {}", lens.name))
-                .size(22.0, 22.0)
-                
+                .mr(4.0)
+                .size(24.0, 24.0)
                 .center()
-                .radius(5.0)
+                .radius(4.0)
                 .fill(Color::TRANSPARENT)
-                .hover_fill(t.bg_layer_2)
+                .hover_fill(t.background.alpha(0.7))
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .group_opacity(0.0, 1.0)
+                .group_opacity(0.60, 1.0)
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     open_edit_space_editor(s, &id_edit);
                 })
-                .child(icons::pencil(12.0, t.fg_secondary)),
+                .child(icons::sliders_horizontal(14.0, t.fg_tertiary)),
             "Edit space",
             TooltipOptions::default().side(Side::Top),
         );
         item = item.child(edit_btn);
     }
 
-    if is_active {
-        item = item.child(
-            el().size(14.0, 14.0)
-                
-                .center()
-                .a11y_hidden()
-                .child(icons::check(14.0, t.fg_accent)),
-        );
-    } else if is_main {
-        // Reserve check slot width so names align cleanly across rows.
-        item = item.child(el().size(14.0, 14.0).a11y_hidden());
-    }
-
     item
 }
 
-fn popover_action_row(
-    t: &Tok,
-    key: &'static str,
-    icon: El,
-    label: String,
-    shortcut: Option<&'static str>,
-) -> El {
-    let mut r = row()
+fn popover_action_row(t: &Tok, key: &'static str, icon: El, label: String) -> El {
+    row()
         .key(key)
         .role("menuitem")
         .label(label.clone())
         .w_full()
-        .h(30.0)
+        .h(32.0)
         .min_w(0.0)
         .px(8.0)
         .gap(8.0)
@@ -1583,36 +1905,25 @@ fn popover_action_row(
         .cursor(Cursor::Pointer)
         .unselectable()
         .child(
-            el().size(14.0, 14.0)
-                
+            el().size(16.0, 16.0)
                 .center()
                 .a11y_hidden()
                 .child(icon),
         )
         .child(
             text(label)
-                .font(theme::text_px(13.0, 18.0, weight::NORMAL))
+                .font(theme::text_sm(weight::NORMAL))
                 .color(t.popover_foreground)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
-        );
-
-    if let Some(kbd) = shortcut {
-        r = r.child(
-            text(kbd)
-                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
-                .color(t.fg_tertiary.alpha(0.75))
-                ,
-        );
-    }
-    r
+        )
 }
 
 fn popover_divider(t: &Tok) -> El {
     el().w_full()
         .h(1.0)
-        .my(2.0)
-        .fill(t.border_subtle)
+        .my(4.0)
+        .fill(t.border)
         .a11y_hidden()
 }

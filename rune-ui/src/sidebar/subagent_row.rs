@@ -172,7 +172,8 @@ pub fn subagent_row(
         content = content.child(el().w(16.0).h(16.0).center().help(tip).child(glyph));
     }
 
-    // Truncated agent name (`grow(1.0).min_w(0.0).truncate().help_when_truncated(...)`).
+    // Truncated agent name (`grow(1.0).shrink_by(1.0).min_w(60.0).truncate()`):
+    // holds readable width while trailing model/machine badges yield with higher `shrink_by` weights.
     let name_el = if stream {
         text(display_name.to_owned())
             .font(text_xs_mono(weight::SEMIBOLD))
@@ -182,7 +183,8 @@ pub fn subagent_row(
                 t.fg_secondary
             })
             .grow(1.0)
-            .min_w(0.0)
+            .shrink_by(1.0)
+            .min_w(60.0)
             .truncate()
             .help_when_truncated(display_name.to_owned())
     } else {
@@ -190,7 +192,8 @@ pub fn subagent_row(
             .font(text_px(12.0, 16.0, row_weight))
             .color(text_color)
             .grow(1.0)
-            .min_w(0.0)
+            .shrink_by(1.0)
+            .min_w(60.0)
             .truncate()
             .help_when_truncated(display_name.to_owned())
     };
@@ -283,7 +286,7 @@ pub fn subagent_row(
                 text(short)
                     .font(text_px(11.0, 16.0, weight::NORMAL))
                     .color(t.fg_tertiary)
-                    .shrink()
+                    .shrink_by(24.0)
                     .min_w(0.0)
                     .max_w(112.0)
                     .truncate()
@@ -302,6 +305,7 @@ pub fn subagent_row(
     {
         content = content.child(
             el().max_w(112.0)
+                .shrink_by(4.0)
                 .min_w(0.0)
                 .px(5.0)
                 .py(1.0)
@@ -315,6 +319,8 @@ pub fn subagent_row(
                     text(machine_name)
                         .font(text_px(10.0, 14.0, weight::NORMAL))
                         .color(t.fg_tertiary)
+                        .shrink()
+                        .min_w(0.0)
                         .truncate(),
                 ),
         );

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::app::State;
-use crate::new_chat::pickers::{Lens, MAIN_ID};
+use crate::new_chat::pickers::{Lens, MAIN_ID, ProjectColorKey};
 use crate::sidebar::app_sidebar::SIDEBAR_WIDTH_DEFAULT;
 use crate::sidebar::library_popover::UserTerminalItem;
 use crate::sidebar::rail::RailPopoverKind;
@@ -16,9 +16,9 @@ use crate::sidebar::store::{LiveActivity, PendingCounts};
 use crate::wire::types::{
     AgentCoverage, AgentInfo, AgentState, AgentStatus, AgentSummary, AttentionItem, AttentionKind,
     AttentionLane, Binding, Budget, ChildCost, CostBucket, CostScope, DeckPin, DeckSummary,
-    DecksRuntimeState, DocKind, DocSummary, MemoryMode, Money, Project, ProjectStyle, Retention,
-    RosterAgentFile, SessionActivity, SessionActivityState, SessionCost, SessionKind,
-    SessionSummary, TokenTotals,
+    DecksRuntimeState, DocKind, DocSummary, HubPref, LeaseState, MemoryMode, MeshStatus, Money,
+    Peer, PeerPath, Project, ProjectStyle, Retention, RosterAgentFile, SessionActivity,
+    SessionActivityState, SessionCost, SessionKind, SessionSummary, TokenTotals, WorkspaceEnvEntry,
 };
 
 /// Fixed wall clock for deterministic relative timestamps (`2025-10-15T16:00:00Z`).
@@ -286,6 +286,39 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
     s.pickers.projects_loaded = true;
     s.pickers.project_styles = styles;
 
+    // ── Mesh (so EngineSwitcher renders "333" in sidebar header) ──
+    s.pickers.mesh = Some(MeshStatus {
+        docs_homes_on: true,
+        lease: LeaseState {
+            holder: Some("engine-local".to_owned()),
+            reason: "elected".to_owned(),
+            since_ms: SCENE_NOW_MS - 3_600_000,
+        },
+        mesh_name: Some("home-mesh".to_owned()),
+        messaging_off: Vec::new(),
+        nearby: true,
+        peers: vec![Peer {
+            addrs: vec!["192.168.1.42:9940".to_owned()],
+            hub_pref: HubPref::Eligible,
+            id: "engine-studio".to_owned(),
+            last_seen_ms: SCENE_NOW_MS - 1_500,
+            name: "studio".to_owned(),
+            path: PeerPath::Lan,
+            reachable: true,
+            rtt_ms: Some(2),
+            version: Some("0.4.2".to_owned()),
+        }],
+        quarantined: Vec::new(),
+        relay: None,
+        replica: None,
+        self_class_override: None,
+        self_hub_pref: HubPref::Eligible,
+        self_id: "engine-local".to_owned(),
+        self_name: "333".to_owned(),
+        stats: Vec::new(),
+        traffic: Vec::new(),
+    });
+
     // ── Spaces / Lenses ──
     s.pickers.lenses = vec![
         Lens::main_lens(),
@@ -301,12 +334,33 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
             id: "space-research".to_owned(),
             name: "Research".to_owned(),
             archived: false,
-            projects: Some(vec!["research".to_owned()]),
+            projects: Some(vec!["research".to_owned(), "theuth".to_owned()]),
             color: Some("lapis".to_owned()),
             icon: Some("Book".to_owned()),
         },
+        Lens {
+            id: "space-legacy".to_owned(),
+            name: "Legacy".to_owned(),
+            archived: true,
+            projects: Some(vec!["archive-app".to_owned()]),
+            color: Some("slate".to_owned()),
+            icon: Some("Archive".to_owned()),
+        },
     ];
     s.pickers.active_lens_id = MAIN_ID.to_owned();
+    s.sidebar.spaces.envs_by_space.insert(
+        "space-core".to_owned(),
+        vec![
+            WorkspaceEnvEntry {
+                env: "dev-box".to_owned(),
+                mode: "on".to_owned(),
+            },
+            WorkspaceEnvEntry {
+                env: "staging".to_owned(),
+                mode: "available".to_owned(),
+            },
+        ],
+    );
 
     // ── Sessions (Active, Pinned, Multi-project, Ungrouped, Archived, Subagents) ──
     s.sidebar.store.loading = false;
@@ -810,8 +864,60 @@ pub fn scene_sidebar_library(s: &mut State) {
     s.sidebar.library.open = true;
 }
 
-/// Expanded sidebar with the `Spaces` (Workspace switcher) popover open.
+/// Expanded sidebar with the `Spaces` (Workspace switcher) popover open (light, Main active).
 pub fn scene_sidebar_spaces(s: &mut State) {
     seed_sidebar_fixtures(s, true, true);
+    s.sidebar.spaces.popover_open = true;
+}
+
+/// Dark-mode expanded sidebar with `Core` active (coloured dot on Spaces row + `Edit Core…` footer)
+/// and the `Spaces` popover open.
+pub fn scene_sidebar_spaces_dark(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.pickers.active_lens_id = "space-core".to_owned();
+    crate::sidebar::store::rebuild_rows(s);
+    s.sidebar.spaces.popover_open = true;
+}
+
+/// Expanded sidebar with `SpaceEditorDialog` open in Edit mode for `Core` (name, icon, colour,
+/// project multi-select with shared-space badges, and the Environments section).
+pub fn scene_sidebar_spaces_editor(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.pickers.active_lens_id = "space-core".to_owned();
+    crate::sidebar::store::rebuild_rows(s);
+
+    let envs = s
+        .sidebar
+        .spaces
+        .envs_by_space
+        .get("space-core")
+        .cloned()
+        .unwrap_or_default();
+    let sp = &mut s.sidebar.spaces;
+    sp.editor_open = true;
+    sp.editor_id = Some("space-core".to_owned());
+    sp.editor_name.replace_text("Core");
+    sp.editor_color = Some(ProjectColorKey::Ochre);
+    sp.editor_icon = Some("Code".to_owned());
+    sp.editor_projects = ["rune-port".to_owned(), "theuth".to_owned()]
+        .into_iter()
+        .collect();
+    sp.editor_project_filter.replace_text("");
+    sp.editor_envs = envs;
+    sp.editor_envs_loading = false;
+    sp.editor_env_input.replace_text("");
+    sp.editor_env_mode = "on".to_owned();
+    sp.editor_env_busy = false;
+    sp.editor_env_error = None;
+    sp.editor_error = None;
+    sp.editor_busy = false;
+}
+
+/// Collapsed 56 pt icon rail with `Core` active (top-right colour dot on Eye rail icon)
+/// and the `Spaces` popover open beside the rail.
+pub fn scene_sidebar_spaces_rail(s: &mut State) {
+    seed_sidebar_fixtures(s, false, true);
+    s.pickers.active_lens_id = "space-core".to_owned();
+    crate::sidebar::store::rebuild_rows(s);
     s.sidebar.spaces.popover_open = true;
 }
