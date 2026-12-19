@@ -238,6 +238,27 @@ pub(crate) fn seed_notes_once(
     });
 }
 
+/// Apply live `Event::MediaNotes` updates to all mounted cards matching `card_id`.
+pub(crate) fn replace_notes(card_id: &str, notes: &[types::MediaNote]) {
+    ANNOTATION_STORE.with(|store| {
+        let mut map = store.borrow_mut();
+        let mut updated_any = false;
+        for (k, st) in map.iter_mut() {
+            if k == card_id || k.ends_with(card_id) {
+                st.notes = notes.to_vec();
+                st.rpc_loaded = true;
+                updated_any = true;
+            }
+        }
+        if !updated_any {
+            let mut st = CardAnnotationState::default();
+            st.notes = notes.to_vec();
+            st.rpc_loaded = true;
+            map.insert(card_id.to_owned(), st);
+        }
+    });
+}
+
 /// Returns `(total_notes, agent_notes)`.
 pub(crate) fn note_counts(key: &str) -> (usize, usize) {
     ANNOTATION_STORE.with(|store| {

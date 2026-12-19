@@ -513,29 +513,38 @@ pub fn view_file_card(
         if !fv.holder.is_empty() && !fv.id.is_empty() {
             let h_exp = fv.holder.clone();
             let i_exp = fv.id.clone();
-            let dest = local_path;
+            let default_name = fv.name.clone();
             actions = actions.child(
                 button(cx, "Save as…", ButtonVariant::Ghost, ButtonSize::Xs)
                     .key(format!("{key_prefix}/export-{}", fv.id))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let k_e = (h_exp.clone(), i_exp.clone());
-                        s.rpc.call::<ContactFileExport>(
-                            (h_exp.clone(), i_exp.clone(), dest.clone()),
-                            move |_s, res, tx| {
-                                if let Ok(mut g) = panel_store().lock() {
-                                    match res {
-                                        Ok(exported) => {
-                                            g.fetched_paths.insert(k_e, exported);
+                    .on_press(move |_s: &mut State, tx: &mut Tx| {
+                        let h_cb = h_exp.clone();
+                        let i_cb = i_exp.clone();
+                        let mut opts = rune::FileDialogOptions::new();
+                        opts.title = "Save file".to_owned();
+                        opts.file_name = Some(default_name.clone());
+                        tx.save_file::<State>(opts, move |s, res, _tx2| {
+                            if let Ok(Some(path)) = res {
+                                let dest = path.to_string_lossy().into_owned();
+                                let k_e = (h_cb.clone(), i_cb.clone());
+                                s.rpc.call::<ContactFileExport>(
+                                    (h_cb.clone(), i_cb.clone(), dest),
+                                    move |_s, exp_res, tx3| {
+                                        if let Ok(mut g) = panel_store().lock() {
+                                            match exp_res {
+                                                Ok(exported) => {
+                                                    g.fetched_paths.insert(k_e, exported);
+                                                }
+                                                Err(err) => {
+                                                    g.file_errors.insert(k_e, err.message);
+                                                }
+                                            }
                                         }
-                                        Err(err) => {
-                                            g.file_errors.insert(k_e, err.message);
-                                        }
-                                    }
-                                }
-                                tx.instant();
-                            },
-                        );
-                        tx.instant();
+                                        tx3.instant();
+                                    },
+                                );
+                            }
+                        });
                     }),
             );
         }
@@ -705,7 +714,49 @@ pub(crate) fn view_attach_files(
     let cb = std::rc::Rc::new(on_change);
     let mut bar = row().w_full().min_w(0.0).items_center().gap(6.0).flex_wrap();
 
-    if files.is_empty() {
+    if !disabled {
+        let existing: Vec<String> = files.to_vec();
+        let cb_add = cb.clone();
+        bar = bar.child(
+            row()
+                .key(format!("{form_key}/att-add"))
+                .items_center()
+                .gap(4.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(radius::FULL)
+                .fill(t.bg_layer_2)
+                .hover_fill(t.bg_layer_3)
+                .border(1.0, t.border_subtle)
+                .cursor(Cursor::Pointer)
+                .press_on_return()
+                .on_press(move |_s: &mut State, tx: &mut Tx| {
+                    let mut opts = rune::FileDialogOptions::new();
+                    opts.title = "Attach files".to_owned();
+                    let cur = existing.clone();
+                    let cb_inner = cb_add.clone();
+                    tx.open_files::<State>(opts, move |_s, res, tx2| {
+                        if let Ok(Some(picked)) = res {
+                            let mut next = cur;
+                            for p in picked {
+                                let ps = p.to_string_lossy().into_owned();
+                                if !next.contains(&ps) {
+                                    next.push(ps);
+                                }
+                            }
+                            cb_inner(next);
+                            tx2.instant();
+                        }
+                    });
+                })
+                .child(icons::paperclip(10.0, t.fg_secondary))
+                .child(
+                    text("Attach…")
+                        .font(text_px(11.0, 14.0, weight::MEDIUM))
+                        .color(t.fg_secondary),
+                ),
+        );
+    } else if files.is_empty() {
         return bar.child(
             row()
                 .items_center()

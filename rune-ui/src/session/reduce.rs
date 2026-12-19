@@ -181,6 +181,67 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
 
         _ => {}
     }
+
+    refresh_open_sheet_on_event(s, ev);
+}
+
+fn refresh_open_sheet_on_event(s: &mut State, ev: &Event) {
+    let Some((open_sid, kind)) = s.session.open_sheet.clone() else {
+        return;
+    };
+    use crate::session::OpenSheet;
+    match kind {
+        OpenSheet::Jobs => {
+            if matches!(ev, Event::ToolsJobs(_)) {
+                crate::session::sheets::fetch_jobs(s, &open_sid, true);
+            }
+        }
+        OpenSheet::Tools => {
+            if matches!(
+                ev,
+                Event::ToolsApprovalsChanged(_)
+                    | Event::AgentEvents(AgentEvent::ToolCallFinished { .. } | AgentEvent::TurnFinished { .. })
+            ) {
+                crate::session::sheets::fetch_tools(s, &open_sid, true);
+            }
+        }
+        OpenSheet::Messaging => {
+            if matches!(ev, Event::AgentCommunication(_) | Event::AgentPeerMessage(_)) {
+                crate::session::sheets::fetch_messaging(s, &open_sid, true);
+            }
+        }
+        OpenSheet::Memory => {
+            if matches!(
+                ev,
+                Event::AgentEndlessProgress(_)
+                    | Event::AgentEvents(AgentEvent::TurnFinished { .. } | AgentEvent::Compacted { .. })
+            ) {
+                crate::session::memory_panel::fetch_memory(s, &open_sid, true);
+            }
+        }
+        OpenSheet::Loadout => {
+            if matches!(
+                ev,
+                Event::AgentEvents(AgentEvent::TurnFinished { .. } | AgentEvent::ModelChanged { .. })
+                    | Event::EnvironmentsChanged(_)
+            ) {
+                crate::session::loadout::fetch_loadout(s, &open_sid, true);
+            }
+        }
+        OpenSheet::ContextView => {
+            if matches!(
+                ev,
+                Event::AgentEvents(
+                    AgentEvent::TurnFinished { .. }
+                        | AgentEvent::Compacted { .. }
+                        | AgentEvent::ContextChanged { .. }
+                )
+            ) {
+                crate::session::context_view::fetch_context(s, &open_sid, true);
+            }
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -498,13 +498,46 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
     reduce::on_event(s, ev, tx);
     approvals_store::on_event(s, ev, tx);
     cells::on_event(s, ev, tx);
+    diagram_frame::on_event(s, ev, tx);
+
+    match ev {
+        Event::WidgetsRenderRequested(req) => {
+            surface::widgets::handle_widget_render_requested(s, req);
+        }
+        Event::MediaControl(req) => {
+            media_player::handle_media_control(s, req);
+        }
+        Event::MediaNotes(mn) => {
+            media_annotations::replace_notes(&mn.card, &mn.notes);
+            tx.instant();
+        }
+        Event::ChatshareChanged(c) => {
+            share_chat::on_share_changed(c.share.clone());
+            tx.instant();
+        }
+        Event::ChatsharePresence(p) => {
+            share_chat::on_presence_event(p.clone());
+            tx.instant();
+        }
+        Event::AgentEvents(crate::wire::types::AgentEvent::ContactFileChanged { file, .. }) => {
+            peers::on_contact_file_changed(file.clone());
+            tx.instant();
+        }
+        Event::AgentPeerMessage(pm) => {
+            if !pm.session.is_empty() && s.session.slices.contains_key(&pm.session) {
+                peers::refresh_peer_messages(s, pm.session.clone(), None, false);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let a = scroll::poll(s, now, tx);
     let b = approvals_store::poll(s, now, tx);
     let c = cells::poll(s, now, tx);
-    a || b || c
+    let d = media_player::poll(s, now, tx);
+    a || b || c || d
 }
 
 pub fn ensure_loaded(s: &mut State, session_id: &str) {

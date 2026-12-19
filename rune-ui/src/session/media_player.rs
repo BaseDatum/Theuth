@@ -311,7 +311,7 @@ pub fn deterministic_peaks(seed: &str, count: usize) -> Vec<f32> {
 // Per-card player state (thread-local store)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct PlayerLocalState {
     playing: bool,
     current_ms: f64,
@@ -331,6 +331,9 @@ struct PlayerLocalState {
     regions: Vec<MediaRegion>,
     region_seq: u32,
     seeded: bool,
+    card_id: String,
+    source_path: String,
+    native_player: Option<Rc<rune::Player>>,
 }
 
 impl Default for PlayerLocalState {
@@ -354,6 +357,9 @@ impl Default for PlayerLocalState {
             regions: Vec::new(),
             region_seq: 0,
             seeded: false,
+            card_id: String::new(),
+            source_path: String::new(),
+            native_player: None,
         }
     }
 }
@@ -361,13 +367,47 @@ impl Default for PlayerLocalState {
 thread_local! {
     static PLAYER_STORE: RefCell<BTreeMap<String, PlayerLocalState>> =
         const { RefCell::new(BTreeMap::new()) };
+    static LAST_POLL_SECS: RefCell<Option<f64>> = const { RefCell::new(None) };
 }
 
 fn with_player_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> R {
     PLAYER_STORE.with(|store| {
         let mut map = store.borrow_mut();
         let st = map.entry(key.to_owned()).or_default();
-        f(st)
+        let prev_playing = st.playing;
+        let prev_ms = st.current_ms;
+        let prev_rate = st.rate;
+        let prev_vol = st.volume;
+        let prev_muted = st.muted;
+        let prev_loop = st.looping;
+
+        let out = f(st);
+
+        if let Some(player) = st.native_player.as_ref() {
+            if (st.current_ms - prev_ms).abs() > 1.0 {
+                player.seek((st.current_ms / 1000.0).max(0.0));
+            }
+            if (st.rate - prev_rate).abs() > 0.001 {
+                player.set_rate(st.rate);
+            }
+            if (st.volume - prev_vol).abs() > 0.001 {
+                player.set_volume(st.volume);
+            }
+            if st.muted != prev_muted {
+                player.set_muted(st.muted);
+            }
+            if st.looping != prev_loop {
+                player.set_looping(st.looping);
+            }
+            if st.playing != prev_playing {
+                if st.playing {
+                    player.play();
+                } else {
+                    player.pause();
+                }
+            }
+        }
+        out
     })
 }
 
@@ -375,17 +415,217 @@ fn snapshot_player(key: &str) -> PlayerLocalState {
     PLAYER_STORE.with(|store| store.borrow().get(key).cloned().unwrap_or_default())
 }
 
+fn open_native_player(spec: &MediaPlayerSpec) -> Option<Rc<rune::Player>> {
+    if rune::is_headless() || !spec.inline_playback || spec.path.trim().is_empty() {
+        return None;
+    }
+    let path = spec.path.trim();
+    if path.starts_with("http://") || path.starts_with("https://") {
+        let player = rune::Player::url(path);
+        player.preload();
+        return Some(Rc::new(player));
+    }
+    let fs_path = std::path::Path::new(path);
+    if fs_path.is_file() {
+        let player = rune::Player::file(fs_path);
+        player.preload();
+        return Some(Rc::new(player));
+    }
+    None
+}
+
 fn seed_player_once(key: &str, spec: &MediaPlayerSpec) {
-    with_player_mut(key, |st| {
+    PLAYER_STORE.with(|store| {
+        let mut map = store.borrow_mut();
+        let st = map.entry(key.to_owned()).or_default();
         if st.seeded {
             return;
         }
         st.seeded = true;
+        st.card_id = spec.card_id.clone();
+        st.source_path = spec.path.clone();
         st.duration_ms = spec.duration_ms.max(1000.0);
         st.current_ms = spec.initial_time_ms.clamp(0.0, st.duration_ms);
         st.captions_on = spec.initial_captions_on;
         st.regions = spec.initial_regions.clone();
+        st.native_player = open_native_player(spec);
+        if let Some(player) = st.native_player.as_ref() {
+            player.set_volume(st.volume);
+            player.set_muted(st.muted);
+            player.set_rate(st.rate);
+            player.set_looping(st.looping);
+            if st.current_ms > 0.0 {
+                player.seek(st.current_ms / 1000.0);
+            }
+        }
     });
+}
+
+/// Advance playing media players every frame (syncing from native `rune::Player` when backed by
+/// a real media file/URL, or stepping the transport clock otherwise). Returns `true` only while
+/// at least one player is actively playing so idle sessions stay at 0% CPU.
+pub fn poll(_s: &mut State, now_secs: f64, _tx: &mut Tx) -> bool {
+    if rune::is_headless() {
+        return false;
+    }
+    let dt_secs = LAST_POLL_SECS.with(|cell| {
+        let prev = cell.borrow_mut().replace(now_secs);
+        prev.map(|p| (now_secs - p).clamp(0.0, 0.25)).unwrap_or(0.016)
+    });
+
+    PLAYER_STORE.with(|store| {
+        let mut map = store.borrow_mut();
+        let mut any_active = false;
+        for st in map.values_mut() {
+            if !st.playing {
+                continue;
+            }
+            any_active = true;
+            if let Some(player) = st.native_player.as_ref() {
+                if let Some(dur_s) = player.duration().filter(|d| d.is_finite() && *d > 0.0) {
+                    st.duration_ms = dur_s * 1000.0;
+                }
+                let t_ms = (player.time() * 1000.0).max(0.0);
+                if let Some(wrap_a) = check_ab_loop_wrap(t_ms, st.ab_loop) {
+                    st.current_ms = wrap_a;
+                    player.seek(wrap_a / 1000.0);
+                } else {
+                    st.current_ms = t_ms.min(st.duration_ms.max(t_ms));
+                }
+                if !player.is_playing() && st.duration_ms > 0.0 && st.current_ms + 50.0 >= st.duration_ms {
+                    if st.looping {
+                        st.current_ms = 0.0;
+                        player.seek(0.0);
+                        player.play();
+                    } else {
+                        st.playing = false;
+                    }
+                }
+            } else {
+                let next_ms = st.current_ms + dt_secs * 1000.0 * f64::from(st.rate);
+                if let Some(wrap_a) = check_ab_loop_wrap(next_ms, st.ab_loop) {
+                    st.current_ms = wrap_a;
+                } else if st.duration_ms > 0.0 && next_ms >= st.duration_ms {
+                    if st.looping {
+                        st.current_ms = 0.0;
+                    } else {
+                        st.current_ms = st.duration_ms;
+                        st.playing = false;
+                    }
+                } else {
+                    st.current_ms = next_ms;
+                }
+            }
+        }
+        any_active
+    })
+}
+
+/// Handle `Event::MediaControl(MediaControlRequested)` from the agent `media_control` tool and
+/// respond via `methods::MediaControlReply`.
+pub fn handle_media_control(s: &mut State, req: &crate::wire::types::MediaControlRequested) {
+    let target_key = PLAYER_STORE.with(|store| {
+        let map = store.borrow();
+        map.iter()
+            .find(|(k, st)| st.card_id == req.card || k.ends_with(&req.card))
+            .map(|(k, _)| k.clone())
+    });
+
+    let reply = match target_key {
+        Some(key) => {
+            let mut err: Option<String> = None;
+            let state_json = with_player_mut(&key, |p| {
+                match req.action.as_str() {
+                    "play" => p.playing = true,
+                    "pause" => p.playing = false,
+                    "seek" => {
+                        if let Some(ms) = req
+                            .args
+                            .get("t_ms")
+                            .or_else(|| req.args.get("ms"))
+                            .and_then(Value::as_f64)
+                            .or_else(|| req.args.get("seconds").and_then(Value::as_f64).map(|s| s * 1000.0))
+                        {
+                            p.current_ms = ms.clamp(0.0, p.duration_ms.max(ms));
+                        }
+                    }
+                    "frame_step" => {
+                        let frames = req.args.get("frames").and_then(Value::as_i64).unwrap_or(1) as i32;
+                        p.playing = false;
+                        p.current_ms = compute_frame_step_ms(p.current_ms, p.duration_ms, 30.0, frames);
+                    }
+                    "rate" => {
+                        if let Some(r) = req.args.get("rate").and_then(Value::as_f64) {
+                            p.rate = clamp_rate(r as f32);
+                        }
+                    }
+                    "loop" => {
+                        if let Some(b) = req.args.get("enabled").or_else(|| req.args.get("loop")).and_then(Value::as_bool) {
+                            p.looping = b;
+                        } else {
+                            p.looping = !p.looping;
+                        }
+                        if let (Some(a), Some(b)) = (
+                            req.args.get("a_ms").and_then(Value::as_f64),
+                            req.args.get("b_ms").and_then(Value::as_f64),
+                        ) {
+                            p.ab_loop = if b > a { Some((a, b)) } else { None };
+                        }
+                    }
+                    "mute" => {
+                        p.muted = req
+                            .args
+                            .get("muted")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(!p.muted);
+                    }
+                    "volume" => {
+                        if let Some(v) = req.args.get("volume").and_then(Value::as_f64) {
+                            p.volume = clamp_volume(v as f32);
+                        }
+                    }
+                    "captions" => {
+                        p.captions_on = req
+                            .args
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(!p.captions_on);
+                    }
+                    "state" => {}
+                    other => {
+                        err = Some(format!("Unsupported media_control action: {other}"));
+                    }
+                }
+                serde_json::json!({
+                    "playing": p.playing,
+                    "t_ms": p.current_ms,
+                    "duration_ms": p.duration_ms,
+                    "rate": p.rate,
+                    "volume": p.volume,
+                    "muted": p.muted,
+                    "loop": p.looping,
+                    "captions": p.captions_on,
+                })
+            });
+            crate::wire::types::MediaControlReply {
+                request_id: req.request_id.clone(),
+                ok: err.is_none(),
+                error: err,
+                result: Some(state_json),
+            }
+        }
+        None => crate::wire::types::MediaControlReply {
+            request_id: req.request_id.clone(),
+            ok: false,
+            error: Some(format!("Media card not mounted: {}", req.card)),
+            result: None,
+        },
+    };
+
+    s.rpc.fire::<crate::wire::methods::MediaControlReply>((
+        reply,
+        Some(req.session.clone()),
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,19 +1307,26 @@ fn view_video_card(
         )
         .child(open_pane);
 
-    // ---- Video viewport (poster/frame canvas + captions + paused-frame annotation bridge) ----
+    // ---- Video viewport (native `rune::Player` surface when live, else poster/frame canvas) ----
     let progress = if st.duration_ms > 0.0 {
         (st.current_ms / st.duration_ms).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
-    let poster = render_video_frame_canvas(
-        t,
-        format!("{key}/frame-canvas"),
-        &spec.path,
-        progress,
-        false,
-    );
+    let poster = if let Some(player) = st.native_player.as_ref() {
+        el().key(format!("{key}/native-video"))
+            .w_full()
+            .h_full()
+            .video(player.as_ref(), rune::SurfaceFit::Fit)
+    } else {
+        render_video_frame_canvas(
+            t,
+            format!("{key}/frame-canvas"),
+            &spec.path,
+            progress,
+            false,
+        )
+    };
 
     let mut stage = el()
         .key(format!("{key}/video-stage"))

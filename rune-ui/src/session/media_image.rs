@@ -10,8 +10,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, Phase, Pixels, Shape, SurfaceFit, Tx,
-    WheelEvent, canvas_with, col, el, row, spacer, text,
+    Color, Cursor, Cx, Drag, El, FileDialogOptions, ImageLimits, Key, KeyEvent, LineCap, Phase,
+    Pixels, Shape, SurfaceFit, Tx, WheelEvent, canvas_with, col, el, row, spacer, text,
 };
 use rune_kit::media_viewer::{
     AspectRatio, MediaRect, ViewerCamera, ViewerMode, compute_viewer_layout, media_to_screen,
@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::icons;
-use crate::panes::{DropEdge, TileKind};
 use crate::session::{
-    CardCtx, Entry, EntryKind, ToolStatus, media_annotations, media_compare, media_gallery,
+    CardCtx, Entry, EntryKind, PaneOpenRequest, ToolStatus, media_annotations, media_compare,
+    media_gallery,
 };
 use crate::theme::{Tok, radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::wire::methods;
@@ -99,6 +99,7 @@ pub(crate) struct ImageCardState {
     pub fetch_error: Option<String>,
     pub fetched_mime: Option<String>,
     pub fetched_byte_len: Option<usize>,
+    pub raw_bytes: Option<Vec<u8>>,
     pub pixels: Option<Pixels>,
 }
 
@@ -115,6 +116,7 @@ impl Default for ImageCardState {
             fetch_error: None,
             fetched_mime: None,
             fetched_byte_len: None,
+            raw_bytes: None,
             pixels: None,
         }
     }
@@ -586,12 +588,29 @@ pub(crate) fn maybe_fetch_artifact_bytes(
                 match res {
                     Ok(payload) => {
                         let decoded = decode_base64(&payload.bytes);
+                        let is_svg = payload.mime.contains("svg")
+                            || decoded
+                                .iter()
+                                .take(64)
+                                .position(|&b| b == b'<')
+                                .is_some_and(|i| decoded[i..].starts_with(b"<svg"));
+                        let pixels = if is_svg {
+                            rune::svg_rgba_with_options(
+                                &decoded,
+                                &rune::SvgRasterOptions::new(1600),
+                            )
+                            .ok()
+                            .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
+                        } else {
+                            rune::raster_rgba_contain(&decoded, 2048, 2048, ImageLimits::new())
+                                .ok()
+                                .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
+                        };
                         st.fetched_mime = Some(payload.mime);
                         st.fetched_byte_len = Some(decoded.len());
+                        st.raw_bytes = Some(decoded);
+                        st.pixels = pixels;
                         st.fetch_error = None;
-                        // Raw RGBA blobs (e.g. `image/x-rgba`) can upload directly to `Pixels::from_rgba`.
-                        // Standard PNG/JPEG/WebP decoding uses the procedural preview fallback until
-                        // an image decoder crate is wired in Cargo.toml (noted in notes/session-media.md).
                     }
                     Err(err) => {
                         st.fetch_error = Some(err.to_string());
@@ -641,21 +660,19 @@ pub(crate) fn open_media_in_pane(
     media_kind: &str,
     tx: &mut Tx,
 ) {
-    crate::panes::open_tile(
-        s,
-        TileKind::Media,
-        ctx.session_id.to_owned(),
-        Some(format!("media:{card_id}")),
-        title.to_owned(),
-        json!({
+    s.session.pending_pane_requests.push(PaneOpenRequest {
+        kind: "media".to_owned(),
+        host_session: ctx.session_id.to_owned(),
+        key: Some(format!("media:{card_id}")),
+        title: title.to_owned(),
+        props: json!({
             "cardId": card_id,
             "path": path,
             "title": title,
             "mediaKind": media_kind,
         }),
-        Some(DropEdge::Right),
-        tx,
-    );
+    });
+    tx.instant();
 }
 
 // ---------------------------------------------------------------------------
@@ -1296,6 +1313,53 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
         },
     );
 
+    // Save to disk button (`tx.save_file`)
+    let k_save = key.clone();
+    let save_title = spec.title.clone();
+    let save_path = spec.primary.path.clone();
+    let save_btn = chrome_icon_btn(
+        t,
+        format!("{key}/save"),
+        "Save image to disk",
+        if img_st.downloaded {
+            icons::check(13.0, t.status_success_fg)
+        } else {
+            icons::download(13.0, t.fg_secondary)
+        },
+        false,
+        false,
+        move |_s, tx| {
+            let k_cb = k_save.clone();
+            let src_path = save_path.clone();
+            let mut opts = FileDialogOptions::new();
+            opts.title = "Save image".to_owned();
+            opts.file_name = Some(save_title.clone());
+            tx.save_file::<State>(opts, move |st_app, res, tx2| {
+                if let Ok(Some(dest)) = res {
+                    let bytes = snapshot_image_state(&k_cb).raw_bytes.or_else(|| {
+                        std::fs::read(&src_path).ok()
+                    });
+                    match bytes {
+                        Some(data) => match std::fs::write(&dest, data) {
+                            Ok(()) => {
+                                with_image_state_mut(&k_cb, |st| st.downloaded = true);
+                            }
+                            Err(err) => {
+                                st_app.new_chat.status_notice =
+                                    Some(format!("Save image failed: {err}"));
+                            }
+                        },
+                        None => {
+                            st_app.new_chat.status_notice =
+                                Some("Image bytes not loaded yet".to_owned());
+                        }
+                    }
+                    tx2.instant();
+                }
+            });
+        },
+    );
+
     let controls = row()
         .items_center()
         .gap(2.0)
@@ -1307,6 +1371,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
         .child(ann_btn)
         .child(expand_btn)
         .child(copy_btn)
+        .child(save_btn)
         .child(open_pane_btn);
 
     let header = row()
