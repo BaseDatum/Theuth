@@ -14,5 +14,9 @@
   <!-- 121 (W2 LINK): ScreenCaptureKit screenshots in `computer`; Apple lists this key at https://developer.apple.com/documentation/screencapturekit. -->
   <key>NSScreenCaptureUsageDescription</key>
   <string>theuth takes screenshots of your displays when you ask it to look at or drive your screen.</string>
+  <!-- 158 §7.2: the companion's Calendars request is attributed to this app (its responsible process), so the prompt
+       needs the usage string here as well as in the companion's plist (scripts/bundle-companion.sh). -->
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>theuth matches detected meetings to your calendar and seeds the meeting's context. Events never leave this Mac except as text sent to the model you chose.</string>
 </dict>
 </plist>

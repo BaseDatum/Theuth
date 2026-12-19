@@ -16,3 +16,8 @@ pub fn meeting() -> RpcResult<ActorRef<meeting::Meeting>> {
 pub fn client_of(ext: &Extensions) -> Option<&'static str> {
     ext.get::<rpc_core::Client>().map(|c| c.0)
 }
+
+/// 158 §7.2: a calendar call from the local companion marks it running for `calendar_sources`.
+pub async fn seen(rt: &runtime::Runtime, ext: &Extensions) {
+    meeting::calendar::companion_seen(rt, client_of(ext), ext.get::<rpc_core::RpcPeer>()).await;
+}

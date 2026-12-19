@@ -30538,7 +30538,7 @@
             "type": "object"
           },
           {
-            "description": "A source was added, removed, refreshed or errored; Settings re-reads the list.",
+            "description": "A source was added, removed, refreshed or errored, or the companion connected or went\naway; Settings re-reads the list.",
             "properties": {
               "type": {
                 "const": "SourcesChanged",
@@ -30574,7 +30574,7 @@
             "type": "object"
           },
           {
-            "description": "A source was added, removed, refreshed or errored; Settings re-reads the list.",
+            "description": "A source was added, removed, refreshed or errored, or the companion connected or went\naway; Settings re-reads the list.",
             "properties": {
               "type": {
                 "const": "SourcesChanged",
@@ -149251,7 +149251,7 @@
           },
           "state": {
             "default": null,
-            "description": "Companion-reported state for EventKit (`granted` / `denied` / `not_running`).",
+            "description": "EventKit, as `calendar_sources` reports it: the companion's last word (`granted` /\n`denied` / `not_determined`) while a companion is connected, `not_running` while none\nis; `null` when a connected companion has not reported yet.",
             "type": [
               "string",
               "null"
@@ -151872,7 +151872,7 @@
           },
           "state": {
             "default": null,
-            "description": "Companion-reported state for EventKit (`granted` / `denied` / `not_running`).",
+            "description": "EventKit, as `calendar_sources` reports it: the companion's last word (`granted` /\n`denied` / `not_determined`) while a companion is connected, `not_running` while none\nis; `null` when a connected companion has not reported yet.",
             "type": [
               "string",
               "null"

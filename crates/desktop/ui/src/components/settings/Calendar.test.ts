@@ -39,7 +39,7 @@ test('Calendars: ICS rows by name with sync age or the warning error, the EventK
   expect(html).toContain('synced 3 min ago')
   expect(html).toMatch(/class="text-warning">URL rejected/)
   expect(html).not.toContain('<div class="text-sm">macOS Calendar</div>') // the eventkit source is not a subscription row
-  expect(html).toContain('System Settings › Privacy › Calendars')
+  expect(html).toContain('System Settings › Privacy &amp; Security › Calendars')
   expect(html).toMatch(/aria-checked="true"[^>]*aria-label="Use macOS Calendar"/)
   expect(html).toMatch(/type="password"[^>]*aria-label="Subscription URL"/)
   expect(html).not.toContain('private-')

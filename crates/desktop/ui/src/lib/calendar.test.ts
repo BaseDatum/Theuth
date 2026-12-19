@@ -47,7 +47,16 @@ test('the macOS Calendar state line: ICS hint off-Mac, companion states on Mac',
   const src = { id: 'eventkit', kind: 'eventkit', name: 'macOS Calendar', enabled: true, last_fetch: null, last_error: null, state: 'granted' }
   expect(eventkitState(true, false, src)).toMatch(/available on Mac/)
   expect(eventkitState(false, true, src)).toMatch(/^Off/)
-  expect(eventkitState(true, true, src)).toBe('Access granted')
-  expect(eventkitState(true, true, { ...src, state: 'denied' })).toMatch(/System Settings › Privacy › Calendars/)
-  expect(eventkitState(true, true, undefined)).toBe('Companion not running')
+  expect(eventkitState(true, true, src)).toBe('Connected · access granted')
+  expect(eventkitState(true, true, { ...src, state: 'denied' })).toMatch(/System Settings › Privacy & Security › Calendars/)
+})
+
+test('"Companion not running" only when the engine says no companion is connected; a connected one shows its permission', () => {
+  const src = { id: 'eventkit', kind: 'eventkit', name: 'macOS Calendar', enabled: true, last_fetch: null, last_error: null, state: 'not_running' }
+  expect(eventkitState(true, true, src)).toBe('Companion not running')
+  // Running, but macOS never answered the permission request: says so, never "not running".
+  expect(eventkitState(true, true, { ...src, state: 'not_determined' })).toBe('Calendar access not granted yet — switch this off and on to ask macOS again')
+  expect(eventkitState(true, true, { ...src, state: null })).toBe('Companion connected · checking calendar access')
+  expect(eventkitState(true, true, { ...src, state: 'restricted' })).toBe('Companion connected · calendar access: restricted')
+  expect(eventkitState(true, true, undefined)).not.toMatch(/not running/)
 })

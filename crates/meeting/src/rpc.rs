@@ -1,5 +1,5 @@
 use crate as meeting;
-use crate::rpc_support::{client_of, meeting};
+use crate::rpc_support::{client_of, meeting, seen};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
@@ -222,8 +222,9 @@ pub trait MeetingsApi {
     /// 158 §7.4 (W2): events overlapping `[from, to]` (RFC 3339), start ascending.
     #[method(name = "calendar_events")]
     async fn calendar_events(&self, from: String, to: String) -> RpcResult<Vec<meeting::CalEvent>>;
-    /// 158 §7.6 (W2): the `meeting.calendar` block.
-    #[method(name = "calendar_settings_get")]
+    /// 158 §7.6 (W2): the `meeting.calendar` block. The companion calls it on every connect,
+    /// which is how Settings learns a companion is running.
+    #[method(name = "calendar_settings_get", with_extensions)]
     async fn calendar_settings_get(&self) -> RpcResult<meeting::CalendarConfig>;
     /// 158 §7.6 (W2): persist and apply the `meeting.calendar` block.
     #[method(name = "calendar_settings_set")]
@@ -585,6 +586,7 @@ impl MeetingsApiServer for Server {
         window: (String, String),
         events: Vec<meeting::CalEvent>,
     ) -> RpcResult<u32> {
+        seen(&self.rt, ext).await;
         meeting::calendar::rpc_push(&self.rt, client_of(ext), source, window, events)
             .await
             .map_err(stub_err)
@@ -596,6 +598,7 @@ impl MeetingsApiServer for Server {
         source: String,
         state: String,
     ) -> RpcResult<()> {
+        seen(&self.rt, ext).await;
         meeting::calendar::rpc_source_state(&self.rt, client_of(ext), source, state)
             .await
             .map_err(stub_err)
@@ -607,7 +610,8 @@ impl MeetingsApiServer for Server {
             .map_err(stub_err)
     }
 
-    async fn calendar_settings_get(&self) -> RpcResult<meeting::CalendarConfig> {
+    async fn calendar_settings_get(&self, ext: &Extensions) -> RpcResult<meeting::CalendarConfig> {
+        seen(&self.rt, ext).await;
         meeting::calendar::rpc_settings_get(&self.rt)
             .await
             .map_err(stub_err)

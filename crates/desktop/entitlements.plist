@@ -8,5 +8,9 @@
   <!-- Voice notes (design doc 45): the hardened runtime denies getUserMedia without this, no prompt. -->
   <key>com.apple.security.device.audio-input</key>
   <true/>
+  <!-- 158 §7.2: the login-item companion asks for Calendars, but TCC judges its responsible app (this one): without
+       this entitlement tccd logs "requires entitlement … missing" and refuses to prompt, leaving `not_determined`. -->
+  <key>com.apple.security.personal-information.calendars</key>
+  <true/>
 </dict>
 </plist>

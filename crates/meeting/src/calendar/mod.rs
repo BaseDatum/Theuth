@@ -11,12 +11,14 @@ pub mod matcher;
 pub mod prebrief;
 pub mod store;
 
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
+use rpc_core::RpcPeer;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
@@ -190,7 +192,9 @@ pub struct CalSource {
     /// Redacted error of the last attempt.
     #[serde(default)]
     pub last_error: Option<String>,
-    /// Companion-reported state for EventKit (`granted` / `denied` / `not_running`).
+    /// EventKit, as `calendar_sources` reports it: the companion's last word (`granted` /
+    /// `denied` / `not_determined`) while a companion is connected, `not_running` while none
+    /// is; `null` when a connected companion has not reported yet.
     #[serde(default)]
     pub state: Option<String>,
 }
@@ -205,7 +209,8 @@ pub enum CalendarEvent {
         /// New value.
         enabled: bool,
     },
-    /// A source was added, removed, refreshed or errored; Settings re-reads the list.
+    /// A source was added, removed, refreshed or errored, or the companion connected or went
+    /// away; Settings re-reads the list.
     SourcesChanged,
 }
 
@@ -532,8 +537,62 @@ pub async fn rpc_set_event(
 
 /// `calendar_sources() -> Vec<CalSource>` (§7.4).
 pub async fn rpc_sources(rt: &Runtime) -> anyhow::Result<Vec<CalSource>> {
-    let store = store_and_poll(rt).await?;
-    store::sources(&store).await
+    let (store, cfg) = handles().await?;
+    ensure_poll(rt);
+    sources_view(&store, cfg.eventkit).await
+}
+
+/// The source rows with the `eventkit` row's [`CalSource::state`] as of now: the stored word is
+/// the companion's last report, which outlives the companion, so a closed companion reads
+/// [`NOT_RUNNING`]. With the switch on and no report ever stored, the row is still listed.
+pub async fn sources_view(store: &Store, eventkit_on: bool) -> anyhow::Result<Vec<CalSource>> {
+    let mut rows = store::sources(store).await?;
+    let connected = companion_connected();
+    match rows.iter_mut().find(|s| s.id == store::EVENTKIT) {
+        Some(row) if !connected => row.state = Some(NOT_RUNNING.into()),
+        Some(_) => {}
+        None if eventkit_on => {
+            let mut row = eventkit_row();
+            row.state = (!connected).then(|| NOT_RUNNING.into());
+            rows.insert(0, row);
+        }
+        None => {}
+    }
+    Ok(rows)
+}
+
+/// [`CalSource::state`] of the `eventkit` row while no companion connection is open.
+pub const NOT_RUNNING: &str = "not_running";
+
+/// Peer ids of the open local companion connections that called a calendar method; the
+/// companion calls `calendar_settings_get` on every connect (§7.2).
+static COMPANIONS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+fn companions() -> std::sync::MutexGuard<'static, BTreeSet<u64>> {
+    COMPANIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a local companion connection is open now.
+pub fn companion_connected() -> bool {
+    !companions().is_empty()
+}
+
+/// Note the caller when it is the local companion (`x-theuth-client: companion` on a local
+/// socket): a new connection and its close each publish `SourcesChanged`, so Settings follows.
+pub async fn companion_seen(rt: &Runtime, client: Option<&str>, peer: Option<&RpcPeer>) {
+    let Some(peer) = peer.filter(|p| client == Some("companion") && !p.remote()) else {
+        return;
+    };
+    if !companions().insert(peer.id()) {
+        return;
+    }
+    rt.publish(CalendarEvent::SourcesChanged).await;
+    let (rt, peer) = (rt.clone(), peer.clone());
+    tokio::spawn(async move {
+        peer.closed().await;
+        companions().remove(&peer.id());
+        rt.publish(CalendarEvent::SourcesChanged).await;
+    });
 }
 
 /// `calendar_source_add(name, url) -> CalSource` (§7.3): vault row `calendar.ics.<id>` +

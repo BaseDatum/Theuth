@@ -35,17 +35,28 @@ export function candidateWindow(at: number): [string, string] {
   return [new Date(at - 15 * MIN).toISOString(), new Date(at + 10 * MIN).toISOString()]
 }
 
-/** The macOS Calendar state line (§7.2, §7.6) from the switch and the companion-reported `eventkit` source row. */
+/**
+ * The macOS Calendar state line (§7.2, §7.6) from the switch and the `eventkit` source row: the engine reports
+ * `not_running` while no companion is connected, else the companion's permission word (`null` before its first).
+ */
 export function eventkitState(on: boolean, mac: boolean, source: CalSource | undefined): string {
   if (!mac) return 'macOS Calendar is available on Mac. Add a calendar subscription instead.'
   if (!on) return 'Off. One permission covers every account macOS Calendar knows.'
-  switch (source?.state) {
+  if (!source) return 'Waiting for the engine to list macOS Calendar'
+  switch (source.state) {
     case 'granted':
-      return source?.last_fetch ? `Access granted · pushed ${formatAt(Date.parse(source.last_fetch))}` : 'Access granted'
+      return source.last_fetch ? `Connected · access granted · pushed ${formatAt(Date.parse(source.last_fetch))}` : 'Connected · access granted'
     case 'denied':
-      return 'Calendar access denied — allow theuth Companion in System Settings › Privacy › Calendars'
-    default:
+      return 'Calendar access denied — allow theuth in System Settings › Privacy & Security › Calendars, then switch this off and on'
+    case 'not_determined':
+      return 'Calendar access not granted yet — switch this off and on to ask macOS again'
+    case 'not_running':
       return 'Companion not running'
+    case null:
+    case undefined:
+      return 'Companion connected · checking calendar access'
+    default:
+      return `Companion connected · calendar access: ${source.state}`
   }
 }
 

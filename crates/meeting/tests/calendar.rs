@@ -685,3 +685,78 @@ fn calendar_event_wire_shape_matches_the_companion() {
     let v = serde_json::to_value(meeting::CalendarEvent::SourcesChanged).unwrap();
     assert_eq!(v, serde_json::json!({"type": "SourcesChanged"}));
 }
+
+// ---- §7.2 / §7.6: the EventKit row's running state
+
+/// `calendar_sources` says "not running" only while no local companion connection is open: the
+/// stored permission word (here `not_determined`, what TCC leaves when it never prompts) is
+/// shown while the companion is connected, and its socket closing flips the row back.
+#[tokio::test]
+async fn eventkit_state_follows_the_companion_connection() {
+    use meeting::calendar::{companion_connected, companion_seen, sources_view};
+    use rpc_core::RpcPeer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_owned());
+    let eventkit = |on: bool| {
+        let store = &store;
+        async move {
+            sources_view(store, on)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == store::EVENTKIT)
+                .map(|s| s.state)
+        }
+    };
+    let not_running = Some(Some("not_running".to_owned()));
+
+    // Switch on, nothing ever reported, no companion: listed, not running. Off: not listed.
+    assert_eq!(eventkit(true).await, not_running);
+    assert_eq!(eventkit(false).await, None);
+
+    // The desktop app, or a companion header over the mesh, is not this machine's companion.
+    let (desktop, _d) = RpcPeer::open();
+    companion_seen(&rt, Some("desktop"), Some(&desktop)).await;
+    let (remote, _r) = RpcPeer::open_remote();
+    companion_seen(&rt, Some("companion"), Some(&remote)).await;
+    assert!(!companion_connected());
+
+    // The companion connects (its `calendar_settings_get`): running, no word yet.
+    let (peer, guard) = RpcPeer::open();
+    companion_seen(&rt, Some("companion"), Some(&peer)).await;
+    assert_eq!(eventkit(true).await, Some(None));
+
+    // It reports the permission it got: that word, whatever the switch.
+    let mut row = meeting::CalSource {
+        id: store::EVENTKIT.into(),
+        kind: "eventkit".into(),
+        name: "macOS Calendar".into(),
+        enabled: true,
+        last_fetch: None,
+        last_error: None,
+        state: Some("not_determined".into()),
+    };
+    store::insert_source(&store, &row, None).await.unwrap();
+    assert_eq!(eventkit(true).await, Some(Some("not_determined".into())));
+    row.state = Some("granted".into());
+    store::insert_source(&store, &row, None).await.unwrap();
+    assert_eq!(eventkit(false).await, Some(Some("granted".into())));
+
+    // Its socket closes: not running again, though `granted` stays stored.
+    drop(guard);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while companion_connected() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the close is noticed");
+    assert_eq!(eventkit(true).await, not_running);
+    let stored = store::source(&store, store::EVENTKIT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state.as_deref(), Some("granted"));
+}
