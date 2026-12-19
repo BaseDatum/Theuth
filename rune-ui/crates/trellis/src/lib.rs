@@ -72,4 +72,4 @@ pub use navigation::NavigationMode;
 pub use persist::{FileStorage, MemoryStorage, PersistConfig, StorageBackend};
 pub use sanitize::sanitize;
 pub use style::{MotionPref, ShadowSpec, Theme, ThemeTokens, resolve_tokens, tokens_for_theme};
-pub use workspace::{Workspace, WorkspaceAccess, workspace_view};
+pub use workspace::{Workspace, WorkspaceAccess, workspace_view, workspace_view_with_tokens};

@@ -463,9 +463,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     }
 
     // Root transcript stage with overlaid right-edge `Ruler` and floating Jump-to-Latest button.
-    let mut stage = el()
+    let mut stage = col()
         .key(format!("session/{session_id}/transcript-stage"))
         .w_full()
+        .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .grow(1.0)
@@ -476,7 +477,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         stage = stage.child(
             el()
                 .key(format!("session/{session_id}/ruler-host"))
-                .pin(Some(48.0), Some(16.0), Some(48.0), None)
+                .pin(None, Some(48.0), Some(16.0), Some(48.0))
                 .center()
                 .child(ruler::view(s, cx, session_id)),
         );
@@ -490,7 +491,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         stage = stage.child(
             row()
                 .key(format!("session/{session_id}/jump-latest-host"))
-                .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                .pin(Some(0.0), None, Some(0.0), Some(12.0))
                 .justify_center()
                 .child(
                     el()

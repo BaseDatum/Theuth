@@ -631,7 +631,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
     }
 
-    let ws_el = trellis::workspace_view(s, cx, workspace_access(), &TheuthViewRenderer);
+    let live_tokens = crate::theme_kit::trellis_tokens(crate::theme::tok(cx), cx.system_dark());
+    let ws_el = trellis::workspace_view_with_tokens(
+        s,
+        cx,
+        workspace_access(),
+        &TheuthViewRenderer,
+        Some(live_tokens),
+    );
 
     let mut root = col()
         .key("panes/root")

@@ -134,7 +134,9 @@ pub(crate) fn assistant_stamp_label(
         }
     }
     if let Some(st) = stamp.filter(|s| !s.trim().is_empty()) {
-        parts.push(st.to_string());
+        let now_ms = crate::composer_meta::money::now_ms();
+        let formatted = crate::session::describe::format_at(st, now_ms);
+        parts.push(formatted);
     } else if ts_ms > 0 {
         let wall = format_wall_time(ts_ms);
         if !wall.is_empty() {

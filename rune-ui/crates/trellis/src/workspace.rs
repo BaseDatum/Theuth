@@ -2369,13 +2369,23 @@ pub fn workspace_view<S: 'static, R: ViewRenderer<S>>(
     access: WorkspaceAccess<S>,
     renderer: &R,
 ) -> El {
+    workspace_view_with_tokens(state, cx, access, renderer, None)
+}
+
+pub fn workspace_view_with_tokens<S: 'static, R: ViewRenderer<S>>(
+    state: &S,
+    cx: &mut Cx<S>,
+    access: WorkspaceAccess<S>,
+    renderer: &R,
+    tokens_override: Option<ThemeTokens>,
+) -> El {
     let ws = (access.get)(state);
     let system_dark = cx.system_dark();
     let forced_colors = ws.forced_colors || cx.system_contrast().is_some();
     let tokens = resolve_tokens(
         ws.options.theme,
         system_dark,
-        ws.options.tokens.as_ref(),
+        tokens_override.as_ref().or(ws.options.tokens.as_ref()),
         forced_colors,
     );
 

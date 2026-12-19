@@ -53,6 +53,46 @@ pub fn uid(prefix: &str) -> String {
     format!("{prefix}-{}", to_base36(n))
 }
 
+fn observe_uid(id: &str) {
+    if let Some((_, suffix)) = id.rsplit_once('-') {
+        if let Ok(n) = u64::from_str_radix(suffix, 36) {
+            UID_COUNTER.fetch_max(n, Ordering::Relaxed);
+        }
+    }
+}
+
+fn observe_node_uids(node: &LayoutNode) {
+    match node {
+        LayoutNode::Panel(p) => observe_uid(&p.id),
+        LayoutNode::Split(s) => {
+            observe_uid(&s.id);
+            for child in &s.children {
+                observe_node_uids(child);
+            }
+        }
+        LayoutNode::Stage(st) => {
+            observe_uid(&st.id);
+            if let Some(child) = st.child.as_deref() {
+                observe_node_uids(child);
+            }
+        }
+    }
+}
+
+/// Advance the monotonic UID counter past every node ID already present in `doc`
+/// so newly created panels/splits never collide with IDs loaded from persistence.
+pub fn sync_uid_counter(doc: &LayoutDocument) {
+    if let Some(root) = doc.root.as_ref() {
+        observe_node_uids(root);
+    }
+    for f in &doc.floating {
+        observe_uid(&f.panel.id);
+    }
+    for h in &doc.hidden {
+        observe_uid(&h.panel.id);
+    }
+}
+
 pub fn empty_document() -> LayoutDocument {
     LayoutDocument::default()
 }

@@ -128,8 +128,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, wide: bool) -> El {
         stack = stack.child(held_strip::view(s, cx, session_id));
     }
 
-    // 3. Session pills + live ContextMeter + CostPill + StopHoldMenu row
-    if has_pills || has_meta || running {
+    // 3. Session pills + StopHoldMenu row (context meter & cost pill live inside Composer's top meta row)
+    if has_pills || running {
         let mut meta_bar = row()
             .key(format!("status/session-composer-pills-row/{session_id}"))
             .w_full()
@@ -144,12 +144,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, wide: bool) -> El {
         }
 
         meta_bar = meta_bar.child(spacer());
-
-        if has_meta {
-            meta_bar = meta_bar
-                .child(context_meter(s, cx, session_id, true, false))
-                .child(cost_pill(s, cx, session_id, false));
-        }
 
         if running {
             meta_bar = meta_bar.child(composer_pills::stop_hold_menu(s, cx, session_id));

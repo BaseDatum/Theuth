@@ -620,31 +620,65 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
 
-    // 8. Open in split / Open in new window (stubs) + Select / Copy id (from SessionItem.tsx)
-    items.push(dropdown_menu_item(
-        cx,
-        SESSION_MENU_KEY,
-        format!("{SESSION_MENU_KEY}/open-split"),
-        "Open in split",
-        DropdownMenuItemProps::default().icon(icons::columns_2(16.0, t.muted_foreground)),
-        |s: &mut State, _tx: &mut Tx| {
-            close_session_menu(s);
-            s.new_chat.status_notice = Some("TODO: Open in split is not ported yet.".to_owned());
-        },
-    ));
+    // 8. Open in split / Open in new window + Select / Copy id (from SessionItem.tsx)
+    {
+        let sid = sess.id.clone();
+        let stitle = sess.title.clone();
+        items.push(dropdown_menu_item(
+            cx,
+            SESSION_MENU_KEY,
+            format!("{SESSION_MENU_KEY}/open-split"),
+            "Open in split",
+            DropdownMenuItemProps::default().icon(icons::columns_2(16.0, t.muted_foreground)),
+            move |s: &mut State, tx: &mut Tx| {
+                close_session_menu(s);
+                let target = crate::panes::lib_panes::active_pane_leaf(s)
+                    .or_else(|| match &s.route {
+                        crate::app::Route::Session(id) => Some(id.clone()),
+                        crate::app::Route::NewChat => None,
+                    });
+                if let Some(target_leaf) = target {
+                    if target_leaf != sid {
+                        crate::panes::lib_panes::place_payload(
+                            s,
+                            &target_leaf,
+                            crate::panes::DragPayload::Session {
+                                session_id: sid.clone(),
+                                title: stitle.clone(),
+                            },
+                            crate::panes::DropEdge::Right,
+                            tx,
+                        );
+                    } else {
+                        crate::panes::open_chat(s, sid.clone(), tx);
+                    }
+                } else {
+                    crate::panes::open_chat(s, sid.clone(), tx);
+                }
+                tx.instant();
+            },
+        ));
+    }
 
-    items.push(dropdown_menu_item(
-        cx,
-        SESSION_MENU_KEY,
-        format!("{SESSION_MENU_KEY}/open-window"),
-        "Open in new window",
-        DropdownMenuItemProps::default().icon(icons::external_link(16.0, t.muted_foreground)),
-        |s: &mut State, _tx: &mut Tx| {
-            close_session_menu(s);
-            s.new_chat.status_notice =
-                Some("TODO: Open in new window is not ported yet.".to_owned());
-        },
-    ));
+    {
+        let sid = sess.id.clone();
+        items.push(dropdown_menu_item(
+            cx,
+            SESSION_MENU_KEY,
+            format!("{SESSION_MENU_KEY}/open-window"),
+            "Open in new window",
+            DropdownMenuItemProps::default().icon(icons::external_link(16.0, t.muted_foreground)),
+            move |s: &mut State, tx: &mut Tx| {
+                close_session_menu(s);
+                crate::panes::popout::open_popout(
+                    s,
+                    crate::panes::PopoutTarget::Session(sid.clone()),
+                    tx,
+                );
+                tx.instant();
+            },
+        ));
+    }
 
     {
         let sid = sess.id.clone();

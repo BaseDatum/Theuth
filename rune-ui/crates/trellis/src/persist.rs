@@ -323,6 +323,7 @@ pub fn prepare_document(
     for id in &drop_ids {
         result = crate::document::close_view(&result, id);
     }
+    crate::document::sync_uid_counter(&result);
     result
 }
 
