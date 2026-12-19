@@ -4133,20 +4133,24 @@ async fn attempt(name: &str, spec: &ServerSpec, auth_dir: &Path) -> Attempt {
     attempt_with_cache(name, spec, auth_dir, None).await
 }
 
-async fn attempt_with_cache(
-    name: &str,
-    spec: &ServerSpec,
-    auth_dir: &Path,
+/// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+/// again in every crate that polls it; through this box other crates share one compiled copy.
+fn attempt_with_cache<'a>(
+    name: &'a str,
+    spec: &'a ServerSpec,
+    auth_dir: &'a Path,
     app_cache: Option<Arc<apps::McpAppResourceCache>>,
-) -> Attempt {
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let service = connect_with_cache(name, spec, auth_dir, app_cache).await?;
-        let remote = service.list_all_tools().await?;
-        anyhow::Ok((service, remote))
+) -> BoxFuture<'a, Attempt> {
+    Box::pin(async move {
+        tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let service = connect_with_cache(name, spec, auth_dir, app_cache).await?;
+            let remote = service.list_all_tools().await?;
+            anyhow::Ok((service, remote))
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("no response within {CONNECT_TIMEOUT:?}"))
+        .and_then(|r| r)
     })
-    .await
-    .map_err(|_| anyhow::anyhow!("no response within {CONNECT_TIMEOUT:?}"))
-    .and_then(|r| r)
 }
 
 /// Effective risk of remote tool `t` on `server`: its gate line (tool → server)

@@ -634,21 +634,30 @@ impl LiveActor {
         self.tell_cancel_with(keep, false, hold_queue).await;
     }
 
-    async fn tell_cancel_with(&self, keep: Option<String>, drain_queue: bool, hold_queue: bool) {
-        let m = CancelTurn {
-            keep,
-            drain_queue,
-            hold_queue,
-        };
-        match self {
-            Self::Native(a) => {
-                let _ = a.tell(m).await;
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    fn tell_cancel_with(
+        &self,
+        keep: Option<String>,
+        drain_queue: bool,
+        hold_queue: bool,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let m = CancelTurn {
+                keep,
+                drain_queue,
+                hold_queue,
+            };
+            match self {
+                Self::Native(a) => {
+                    let _ = a.tell(m).await;
+                }
+                #[cfg(not(target_os = "ios"))]
+                Self::Acp(a) => {
+                    let _ = a.tell(m).await;
+                }
             }
-            #[cfg(not(target_os = "ios"))]
-            Self::Acp(a) => {
-                let _ = a.tell(m).await;
-            }
-        }
+        })
     }
 
     /// 139 D19: cancel the turn, then stop once the cancel is processed —

@@ -2914,231 +2914,240 @@ impl Session {
     /// suppressed peer exchange, each already reported — and the state went
     /// straight back: no model call, no `TurnStarted`. `true` whenever the
     /// state is owned afterwards (a turn started, or one was already running).
-    async fn start_turn(&mut self, inputs: Vec<Queued>, me: &ActorRef<Self>) -> bool {
-        // Change B (`pause_all` actor safety net): BEFORE claim()/take_input,
-        // hold non-owner / non-in-tree turns while paused, preserving input order.
-        if self.should_hold_turn_while_paused(&inputs) {
-            self.requeue_front(inputs);
-            self.arm_pause_all_waiter(me);
-            return false;
-        }
-        // 47 §5.2: a resumed actor starts with an unread plan.
-        // ponytail: version 0 also means "never had a plan", so such a session
-        // re-reads one indexed row per turn start; keep a loaded flag if that shows.
-        if self.state.as_ref().is_some_and(|s| s.todo_version == 0) {
-            self.load_todos(false).await;
-        }
-        let Some(mut state) = self.claim().await else {
-            // Only reachable if a turn is already running; the caller checked `inflight`.
-            return true;
-        };
-        // 01a25c7c-8688: any real turn resets the idle keep-warm stretch.
-        state.tail_cache.idle_pings = 0;
-        state.tail_cache.last_ping_at = None;
-        let inputs = self.join_quiet(inputs);
-        let Some((_, opener)) = inputs.first() else {
-            self.state = Some(state);
-            return false;
-        };
-        let scope = TurnScope::of(opener);
-        let turn = TurnId::new();
-        let cancel = self.shared.rt.shutdown.child_token();
-        self.enter(cancel.clone(), Some(turn)).await;
-        // 251 §5: a chat-share guest's turn runs under the share's ceiling and the fixed guest
-        // deny set, and its approval cards name the guest; all cleared with the cap
-        // (`clear_limits`). Not installed, the turn does not run (fail closed).
-        if let Some(g) = &opener.guest
-            && let Err(e) = set_guest_limits(self.shared.id, g.ceiling, g.guest.clone()).await
-        {
-            tracing::error!(session = %self.shared.id, %turn, "guest turn limits not installed, stopping it: {e}");
-            cancel.cancel();
-        }
-        self.scope = scope;
-        let mut task = Turn::new(self.shared.clone(), Some(turn), cancel, state);
-        task.scope = scope;
-        // 109 §4.1: an open turn of an earlier process is closed before the
-        // opener's row, so its tool message follows its `tool_use` row.
-        task.settle_open_turns(turn).await;
-        // 137 §8.1: settle and freeze the view before the input row is logged.
-        // ponytail: this await runs on the actor (bounded by `settle_secs`);
-        // moving the opener's persist into the task would free the mailbox.
-        task.endless_start().await;
-        let mut inputs = inputs.into_iter();
-        let mut ids = Vec::new();
-        // 251 §5: guest inputs of the batch, withdrawn if none of it opens the turn.
-        let mut guest_ids = Vec::new();
-        let mut texts = Vec::new();
-        let mut opened = false;
-        let mut channel = None;
-        // 218 M5: a whiteboard marker binds only from the owner's own words — not a peer's, a
-        // contact's, a channel's or a parent agent's.
-        let foreign = |i: &Input| i.peer.is_some() || i.scope.is_some() || i.channel.is_some();
-        let mut owner = self.shared.depth == 0;
-        // 01a2589c-da59: the correction pin reads the batch, not its joined text.
-        let mut pin_batch = self.shared.depth == 0;
-        for (id, input) in inputs.by_ref() {
-            let text = input.text.clone();
-            let origin = input.channel.clone();
-            let peer = bounded(self.shared.depth, &input);
-            let from_other = foreign(&input);
-            let direct = direct_user_input(&input);
-            ids.extend(id);
-            if input.guest.is_some() {
-                guest_ids.extend(id);
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    fn start_turn<'a>(
+        &'a mut self,
+        inputs: Vec<Queued>,
+        me: &'a ActorRef<Self>,
+    ) -> futures::future::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            // Change B (`pause_all` actor safety net): BEFORE claim()/take_input,
+            // hold non-owner / non-in-tree turns while paused, preserving input order.
+            if self.should_hold_turn_while_paused(&inputs) {
+                self.requeue_front(inputs);
+                self.arm_pause_all_waiter(me);
+                return false;
             }
-            if task.take_input(input).await {
-                owner &= !from_other;
-                pin_batch &= direct;
-                texts.push(text);
-                channel = origin;
-                if peer {
-                    // 50 §8: peer-triggered execution shares the child-work cap
-                    // and the child wall deadline, waits included.
-                    let cap = Duration::from_secs(self.shared.cfg.subagents.max_runtime_secs);
-                    self.bind_turn(&mut task, turn, cap).await;
+            // 47 §5.2: a resumed actor starts with an unread plan.
+            // ponytail: version 0 also means "never had a plan", so such a session
+            // re-reads one indexed row per turn start; keep a loaded flag if that shows.
+            if self.state.as_ref().is_some_and(|s| s.todo_version == 0) {
+                self.load_todos(false).await;
+            }
+            let Some(mut state) = self.claim().await else {
+                // Only reachable if a turn is already running; the caller checked `inflight`.
+                return true;
+            };
+            // 01a25c7c-8688: any real turn resets the idle keep-warm stretch.
+            state.tail_cache.idle_pings = 0;
+            state.tail_cache.last_ping_at = None;
+            let inputs = self.join_quiet(inputs);
+            let Some((_, opener)) = inputs.first() else {
+                self.state = Some(state);
+                return false;
+            };
+            let scope = TurnScope::of(opener);
+            let turn = TurnId::new();
+            let cancel = self.shared.rt.shutdown.child_token();
+            self.enter(cancel.clone(), Some(turn)).await;
+            // 251 §5: a chat-share guest's turn runs under the share's ceiling and the fixed guest
+            // deny set, and its approval cards name the guest; all cleared with the cap
+            // (`clear_limits`). Not installed, the turn does not run (fail closed).
+            if let Some(g) = &opener.guest
+                && let Err(e) = set_guest_limits(self.shared.id, g.ceiling, g.guest.clone()).await
+            {
+                tracing::error!(session = %self.shared.id, %turn, "guest turn limits not installed, stopping it: {e}");
+                cancel.cancel();
+            }
+            self.scope = scope;
+            let mut task = Turn::new(self.shared.clone(), Some(turn), cancel, state);
+            task.scope = scope;
+            // 109 §4.1: an open turn of an earlier process is closed before the
+            // opener's row, so its tool message follows its `tool_use` row.
+            task.settle_open_turns(turn).await;
+            // 137 §8.1: settle and freeze the view before the input row is logged.
+            // ponytail: this await runs on the actor (bounded by `settle_secs`);
+            // moving the opener's persist into the task would free the mailbox.
+            task.endless_start().await;
+            let mut inputs = inputs.into_iter();
+            let mut ids = Vec::new();
+            // 251 §5: guest inputs of the batch, withdrawn if none of it opens the turn.
+            let mut guest_ids = Vec::new();
+            let mut texts = Vec::new();
+            let mut opened = false;
+            let mut channel = None;
+            // 218 M5: a whiteboard marker binds only from the owner's own words — not a peer's, a
+            // contact's, a channel's or a parent agent's.
+            let foreign = |i: &Input| i.peer.is_some() || i.scope.is_some() || i.channel.is_some();
+            let mut owner = self.shared.depth == 0;
+            // 01a2589c-da59: the correction pin reads the batch, not its joined text.
+            let mut pin_batch = self.shared.depth == 0;
+            for (id, input) in inputs.by_ref() {
+                let text = input.text.clone();
+                let origin = input.channel.clone();
+                let peer = bounded(self.shared.depth, &input);
+                let from_other = foreign(&input);
+                let direct = direct_user_input(&input);
+                ids.extend(id);
+                if input.guest.is_some() {
+                    guest_ids.extend(id);
                 }
-                opened = true;
-                break;
+                if task.take_input(input).await {
+                    owner &= !from_other;
+                    pin_batch &= direct;
+                    texts.push(text);
+                    channel = origin;
+                    if peer {
+                        // 50 §8: peer-triggered execution shares the child-work cap
+                        // and the child wall deadline, waits included.
+                        let cap = Duration::from_secs(self.shared.cfg.subagents.max_runtime_secs);
+                        self.bind_turn(&mut task, turn, cap).await;
+                    }
+                    opened = true;
+                    break;
+                }
             }
-        }
-        if !opened {
-            // 251 §5: a guest's input that never entered the context is withdrawn, so its
-            // share frees the guest's queue slot.
-            for id in guest_ids {
+            if !opened {
+                // 251 §5: a guest's input that never entered the context is withdrawn, so its
+                // share frees the guest's queue slot.
+                for id in guest_ids {
+                    self.shared
+                        .rt
+                        .publish(AgentEvent::InputWithdrawn {
+                            session: self.shared.id,
+                            id,
+                        })
+                        .await;
+                }
+                if self.scope.cap.is_some()
+                    && let Err(e) = set_turn_limits(self.shared.id, None, None).await
+                {
+                    tracing::warn!(session = %self.shared.id, "guest turn limits not cleared: {e}");
+                }
+                self.scope = TurnScope::default();
+                self.state = Some(task.state);
+                self.inflight = None;
+                self.entered = None;
+                continuation::notify(TurnReturned {
+                    session: self.shared.id,
+                    turn: Some(turn),
+                })
+                .await;
+                return false;
+            }
+            let rest: Vec<Queued> = inputs.collect();
+            // 201 §9 (P6a): ledger changes since the last input, as a note after it.
+            task.ledger_note().await;
+            // 201 §10/§11 (P6b): `<tools>` announcement and `<recall>` prefetch, after it.
+            task.input_notes(&texts).await;
+            // 171 §9.3: quiet results opened ahead of a channel input; the turn is still its.
+            if channel.is_none() {
+                channel = rest.iter().find_map(|(_, i)| i.channel.clone());
+            }
+            if !self.titled {
+                self.titled = true;
+                // A skill injection titles by the user's words (or the skill's name), never the `<skill>` body;
+                // leading attachment markers are never the name (66 §8), their body or the attachment's title is.
+                let seed = match skills::injected(&texts[0]) {
+                    Some((name, _, "")) => Some(name.to_owned()),
+                    Some((_, _, words)) => Some(words.to_owned()),
+                    // 183 R2: a chat opened by a peer message is named for its sender, never the wrapper.
+                    None => match attach::peer_message_from(&texts[0]) {
+                        Some(from) => {
+                            let agent = match from.strip_prefix("session:").map(str::parse) {
+                                Some(Ok(id)) => self
+                                    .shared
+                                    .store
+                                    .session(id)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|s| s.agent),
+                                _ => None,
+                            };
+                            attach::peer_message_title(&texts[0], agent.as_deref())
+                        }
+                        None => attach::first_line(&texts[0]),
+                    },
+                };
+                if let Some(seed) = seed {
+                    let title = attach::seed_title(&seed);
+                    match self.shared.store.set_title(self.shared.id, &title).await {
+                        Ok(()) => {
+                            self.shared
+                                .rt
+                                .publish(AgentEvent::TitleChanged {
+                                    session: self.shared.id,
+                                    title,
+                                    tags: Vec::new(),
+                                })
+                                .await;
+                        }
+                        Err(e) => tracing::warn!(session = %self.shared.id, "set_title: {e:#}"),
+                    }
+                }
+            }
+            let model = {
+                let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(e) = self.pending_effort.take() {
+                    current.effort = e;
+                }
+                current.model.id.clone()
+            };
+            // Identified inputs resolve before `TurnStarted` so a UI already
+            // showing them skips the echo.
+            ids.extend(rest.iter().filter_map(|(id, _)| *id));
+            for id in ids {
                 self.shared
                     .rt
-                    .publish(AgentEvent::InputWithdrawn {
+                    .publish(AgentEvent::InputInjected {
                         session: self.shared.id,
                         id,
+                        turn,
                     })
                     .await;
             }
-            if self.scope.cap.is_some()
-                && let Err(e) = set_turn_limits(self.shared.id, None, None).await
-            {
-                tracing::warn!(session = %self.shared.id, "guest turn limits not cleared: {e}");
-            }
-            self.scope = TurnScope::default();
-            self.state = Some(task.state);
-            self.inflight = None;
-            self.entered = None;
-            continuation::notify(TurnReturned {
-                session: self.shared.id,
-                turn: Some(turn),
-            })
-            .await;
-            return false;
-        }
-        let rest: Vec<Queued> = inputs.collect();
-        // 201 §9 (P6a): ledger changes since the last input, as a note after it.
-        task.ledger_note().await;
-        // 201 §10/§11 (P6b): `<tools>` announcement and `<recall>` prefetch, after it.
-        task.input_notes(&texts).await;
-        // 171 §9.3: quiet results opened ahead of a channel input; the turn is still its.
-        if channel.is_none() {
-            channel = rest.iter().find_map(|(_, i)| i.channel.clone());
-        }
-        if !self.titled {
-            self.titled = true;
-            // A skill injection titles by the user's words (or the skill's name), never the `<skill>` body;
-            // leading attachment markers are never the name (66 §8), their body or the attachment's title is.
-            let seed = match skills::injected(&texts[0]) {
-                Some((name, _, "")) => Some(name.to_owned()),
-                Some((_, _, words)) => Some(words.to_owned()),
-                // 183 R2: a chat opened by a peer message is named for its sender, never the wrapper.
-                None => match attach::peer_message_from(&texts[0]) {
-                    Some(from) => {
-                        let agent = match from.strip_prefix("session:").map(str::parse) {
-                            Some(Ok(id)) => self
-                                .shared
-                                .store
-                                .session(id)
-                                .await
-                                .ok()
-                                .flatten()
-                                .and_then(|s| s.agent),
-                            _ => None,
-                        };
-                        attach::peer_message_title(&texts[0], agent.as_deref())
-                    }
-                    None => attach::first_line(&texts[0]),
-                },
-            };
-            if let Some(seed) = seed {
-                let title = attach::seed_title(&seed);
-                match self.shared.store.set_title(self.shared.id, &title).await {
-                    Ok(()) => {
-                        self.shared
-                            .rt
-                            .publish(AgentEvent::TitleChanged {
-                                session: self.shared.id,
-                                title,
-                                tags: Vec::new(),
-                            })
-                            .await;
-                    }
-                    Err(e) => tracing::warn!(session = %self.shared.id, "set_title: {e:#}"),
-                }
-            }
-        }
-        let model = {
-            let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(e) = self.pending_effort.take() {
-                current.effort = e;
-            }
-            current.model.id.clone()
-        };
-        // Identified inputs resolve before `TurnStarted` so a UI already
-        // showing them skips the echo.
-        ids.extend(rest.iter().filter_map(|(id, _)| *id));
-        for id in ids {
+            let rest: Vec<Input> = rest.into_iter().map(|(_, input)| input).collect();
+            texts.extend(rest.iter().map(|i| i.text.clone()));
+            let text = texts.join("\n");
+            task.input_text = text.clone();
+            task.input_parts = texts.clone();
+            task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
+            task.input_pin =
+                pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
+            task.state.title_chars += title::user_chars(texts.iter().map(String::as_str));
+            let turn_seq = task.first_seq.unwrap_or(0);
+            task.channel_opened = channel.is_some();
             self.shared
                 .rt
-                .publish(AgentEvent::InputInjected {
+                .publish(AgentEvent::TurnStarted {
                     session: self.shared.id,
-                    id,
                     turn,
+                    text,
+                    model,
+                    turn_seq,
+                    channel,
                 })
                 .await;
-        }
-        let rest: Vec<Input> = rest.into_iter().map(|(_, input)| input).collect();
-        texts.extend(rest.iter().map(|i| i.text.clone()));
-        let text = texts.join("\n");
-        task.input_text = text.clone();
-        task.input_parts = texts.clone();
-        task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
-        task.input_pin =
-            pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
-        task.state.title_chars += title::user_chars(texts.iter().map(String::as_str));
-        let turn_seq = task.first_seq.unwrap_or(0);
-        task.channel_opened = channel.is_some();
-        self.shared
-            .rt
-            .publish(AgentEvent::TurnStarted {
-                session: self.shared.id,
-                turn,
-                text,
-                model,
-                turn_seq,
-                channel,
-            })
-            .await;
-        let me = me.clone();
-        let shared = task.shared.clone();
-        let scope = task.scope.scope;
-        let clear_limits = task.scope.cap.is_some();
-        self.spawn_turn(
-            GuardedTurn {
-                shared,
-                turn: Some(turn),
-                scope,
-                clear_limits,
-            },
-            me,
-            task.run(turn, rest),
-            |_| {},
-        );
-        true
+            let me = me.clone();
+            let shared = task.shared.clone();
+            let scope = task.scope.scope;
+            let clear_limits = task.scope.cap.is_some();
+            self.spawn_turn(
+                GuardedTurn {
+                    shared,
+                    turn: Some(turn),
+                    scope,
+                    clear_limits,
+                },
+                me,
+                task.run(turn, rest),
+                |_| {},
+            );
+            true
+        })
     }
 
     /// 171 §9.3: the quiet results parked here join the turn `inputs` opens, ahead of them

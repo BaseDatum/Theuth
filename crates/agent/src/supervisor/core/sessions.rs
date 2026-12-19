@@ -4,339 +4,344 @@ impl Agents {
     /// harness (design doc 06 §3.2, 75 §4); a row whose `agent` column is set resumes on one.
     /// `pick` = `(model, effort)` chosen by the spawning parent for a new child
     /// (01 §2.4); `None` entries fall back to the subagent config.
-    pub(crate) async fn session(
-        &mut self,
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    pub(crate) fn session<'a>(
+        &'a mut self,
         id: Option<SessionId>,
-        parent: Option<(SessionId, &str)>,
+        parent: Option<(SessionId, &'a str)>,
         acp: Option<AcpSpawn>,
-        pick: (Option<&str>, Option<&str>),
-    ) -> anyhow::Result<(SessionId, LiveActor)> {
-        let id = id.unwrap_or_default();
-        if let Some(live) = self.sessions.get(&id).filter(|l| l.actor.is_alive()) {
-            return Ok((id, live.actor.clone()));
-        }
-        // 51 §4.4: a closed private id is never recreated as a durable row.
-        if self.closing.contains(&id) {
-            anyhow::bail!("session closed");
-        }
-        // A private member, or a new child of one, lives in its root's tree.
-        let private_root = self
-            .private_member
-            .get(&id)
-            .or_else(|| parent.and_then(|p| self.private_member.get(&p.0)))
-            .copied();
-        let store = private_root
-            .and_then(|r| self.private.get(&r))
-            .map_or_else(|| self.store.clone(), |p| (*p.store).clone());
-        let resources = private_root
-            .and_then(|r| self.private.get(&r))
-            .map_or_else(|| self.durable_resources.clone(), |p| p.resources.clone());
-        let row = store.session(id).await?;
-        // 125 §4.1/§4.2: the hidden advisor child is never a peer; the
-        // advised session's loop hooks switch on when a link exists.
-        let kind = row.as_ref().map(|r| r.kind).unwrap_or_default();
-        // 141 §5.4: a watch-only child is the harness's; nothing here drives it.
-        if kind == SessionKind::Observed || row.as_ref().is_some_and(|r| r.observed.is_some()) {
-            anyhow::bail!("{OBSERVED}");
-        }
-        let advised = kind.is_conversational() && store.advisor_link(id).await?.is_some();
-        if kind == SessionKind::Advisor {
-            self.advisors.insert(id);
-            self.communication.0.write().record_hidden(id);
-        }
-        let harness = acp
-            .as_ref()
-            .map(|a| a.0.clone())
-            .or_else(|| row.as_ref().and_then(|r| r.agent.clone()));
-        if let Some(_name) = harness {
-            #[cfg(target_os = "ios")]
-            anyhow::bail!("external ACP harnesses are not supported on iOS");
-            #[cfg(not(target_os = "ios"))]
-            {
-                if private_root.is_some() {
-                    anyhow::bail!("remote agents are unavailable in a private session");
-                }
-                let (cwd, cap, skills) = acp.map_or((None, None, Vec::new()), |a| (a.1, a.2, a.3));
-                let actor = self
-                    .acp_session(id, row, parent, _name, cwd, pick, cap, skills, None)
-                    .await?;
-                return Ok((id, actor));
+        pick: (Option<&'a str>, Option<&'a str>),
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<(SessionId, LiveActor)>> {
+        Box::pin(async move {
+            let id = id.unwrap_or_default();
+            if let Some(live) = self.sessions.get(&id).filter(|l| l.actor.is_alive()) {
+                return Ok((id, live.actor.clone()));
             }
-        }
-        // 136 R-22: the cap set before a restart still meters the resumed turn.
-        let budget = store.budget(id).await?;
-        let desk = row.as_ref().and_then(|r| r.desk.clone());
-        let stream_of = row.as_ref().and_then(|r| r.stream_of);
-        if let Some(desk_id) = stream_of {
-            self.stream_owners.insert(id, desk_id);
-            self.sync_child_defaults();
-        }
-        let stream_label = if stream_of.is_some() {
-            row.as_ref().and_then(|r| r.name.clone())
-        } else if desk.is_some() {
-            Some("s0".to_owned())
-        } else {
-            None
-        };
-        let mut inherited_fallback: Vec<crate::FallbackModel> = Vec::new();
-        let (model, effort, state, parent, resumed) = match row {
-            Some(row) => {
-                let (epoch, head, history) = store.frame(id).await?;
-                // A row with history belonged to an earlier process whose work
-                // cannot be proven stopped (47 §4.5), see `Agents::ledger`.
-                let resumed = epoch > 0 || !history.is_empty();
-                let mut state = SessionState::resume(epoch, head, history);
-                // 47 §5.2: the structured plan, not a parsed summary.
-                let todos = store.todos(id).await?;
-                state.todos = todos.items;
-                state.todo_version = todos.version;
-                // 109 §4.5: the persisted `last_stop` / `finished_at`, so a
-                // cold session reports its real end after a restart.
-                if let Ok(Some(stop)) = store.last_stop(id).await {
-                    self.last_stop.entry(id).or_insert(stop);
-                }
-                (
-                    self.resolve_model(&row.model),
-                    row.effort,
-                    state,
-                    row.parent.zip(row.name),
-                    resumed,
-                )
+            // 51 §4.4: a closed private id is never recreated as a durable row.
+            if self.closing.contains(&id) {
+                anyhow::bail!("session closed");
             }
-            None => {
-                // 01a25c67: a native child of a desk that names no `model` runs on the
-                // desk's model, so it carries the desk's usage-limit `fallback:` list.
-                if pick.0.is_none()
-                    && let Some((p, _)) = parent
-                    && let Some(l) = self.desk_fallbacks.get(&self.desk_subject(p))
+            // A private member, or a new child of one, lives in its root's tree.
+            let private_root = self
+                .private_member
+                .get(&id)
+                .or_else(|| parent.and_then(|p| self.private_member.get(&p.0)))
+                .copied();
+            let store = private_root
+                .and_then(|r| self.private.get(&r))
+                .map_or_else(|| self.store.clone(), |p| (*p.store).clone());
+            let resources = private_root
+                .and_then(|r| self.private.get(&r))
+                .map_or_else(|| self.durable_resources.clone(), |p| p.resources.clone());
+            let row = store.session(id).await?;
+            // 125 §4.1/§4.2: the hidden advisor child is never a peer; the
+            // advised session's loop hooks switch on when a link exists.
+            let kind = row.as_ref().map(|r| r.kind).unwrap_or_default();
+            // 141 §5.4: a watch-only child is the harness's; nothing here drives it.
+            if kind == SessionKind::Observed || row.as_ref().is_some_and(|r| r.observed.is_some()) {
+                anyhow::bail!("{OBSERVED}");
+            }
+            let advised = kind.is_conversational() && store.advisor_link(id).await?.is_some();
+            if kind == SessionKind::Advisor {
+                self.advisors.insert(id);
+                self.communication.0.write().record_hidden(id);
+            }
+            let harness = acp
+                .as_ref()
+                .map(|a| a.0.clone())
+                .or_else(|| row.as_ref().and_then(|r| r.agent.clone()));
+            if let Some(_name) = harness {
+                #[cfg(target_os = "ios")]
+                anyhow::bail!("external ACP harnesses are not supported on iOS");
+                #[cfg(not(target_os = "ios"))]
                 {
-                    inherited_fallback = l.clone();
+                    if private_root.is_some() {
+                        anyhow::bail!("remote agents are unavailable in a private session");
+                    }
+                    let (cwd, cap, skills) = acp.map_or((None, None, Vec::new()), |a| (a.1, a.2, a.3));
+                    let actor = self
+                        .acp_session(id, row, parent, _name, cwd, pick, cap, skills, None)
+                        .await?;
+                    return Ok((id, actor));
                 }
-                let (model, effort) = match parent {
-                    // 148 E2 / 194 / F6: single shared resolver used by both
-                    // child creation and the prompt/tool description text.
-                    Some((p, _)) => {
-                        let (model, effort, _) = self.resolve_child_launch(Some(p), pick);
-                        (model, effort)
+            }
+            // 136 R-22: the cap set before a restart still meters the resumed turn.
+            let budget = store.budget(id).await?;
+            let desk = row.as_ref().and_then(|r| r.desk.clone());
+            let stream_of = row.as_ref().and_then(|r| r.stream_of);
+            if let Some(desk_id) = stream_of {
+                self.stream_owners.insert(id, desk_id);
+                self.sync_child_defaults();
+            }
+            let stream_label = if stream_of.is_some() {
+                row.as_ref().and_then(|r| r.name.clone())
+            } else if desk.is_some() {
+                Some("s0".to_owned())
+            } else {
+                None
+            };
+            let mut inherited_fallback: Vec<crate::FallbackModel> = Vec::new();
+            let (model, effort, state, parent, resumed) = match row {
+                Some(row) => {
+                    let (epoch, head, history) = store.frame(id).await?;
+                    // A row with history belonged to an earlier process whose work
+                    // cannot be proven stopped (47 §4.5), see `Agents::ledger`.
+                    let resumed = epoch > 0 || !history.is_empty();
+                    let mut state = SessionState::resume(epoch, head, history);
+                    // 47 §5.2: the structured plan, not a parsed summary.
+                    let todos = store.todos(id).await?;
+                    state.todos = todos.items;
+                    state.todo_version = todos.version;
+                    // 109 §4.5: the persisted `last_stop` / `finished_at`, so a
+                    // cold session reports its real end after a restart.
+                    if let Ok(Some(stop)) = store.last_stop(id).await {
+                        self.last_stop.entry(id).or_insert(stop);
                     }
-                    None => {
-                        let model =
-                            self.resolve_model(pick.0.unwrap_or(self.default_model.as_str()));
-                        let effort = pick
-                            .1
-                            .map(str::to_owned)
-                            .or_else(|| self.default_effort.clone())
-                            .filter(|e| {
-                                pick.1.is_some()
-                                    || model
-                                        .0
-                                        .model
-                                        .as_ref()
-                                        .is_none_or(|m| m.validate_effort(e).is_ok())
-                            });
-                        (model, effort)
-                    }
-                };
-                store
-                    .create_session(
-                        id,
-                        &model.0.id,
-                        parent.map(|p| p.0),
-                        parent.map(|p| p.1),
-                        None,
+                    (
+                        self.resolve_model(&row.model),
+                        row.effort,
+                        state,
+                        row.parent.zip(row.name),
+                        resumed,
                     )
-                    .await?;
-                // `tool_registry`: under `cfg(test)` only this test's live registry, never a
-                // dead one another test's runtime left registered (that failed every new root).
-                if parent.is_none()
-                    && desk.is_none()
-                    && let Some(reg) = crate::communication::network::tool_registry()
-                        .ok()
-                        .flatten()
-                {
-                    let defaults = reg.ask(DefaultHiddenCategories).await?;
-                    if !defaults.is_empty() {
-                        store.set_session_hidden(id, &defaults).await?;
-                        if private_root.is_some() {
-                            // `inherit_approvals` reads the durable store; private roots
-                            // persist to their private store, so seed the registry directly.
-                            reg.ask(RestoreHidden {
-                                session: id,
-                                tools: defaults,
-                            })
-                            .await?;
+                }
+                None => {
+                    // 01a25c67: a native child of a desk that names no `model` runs on the
+                    // desk's model, so it carries the desk's usage-limit `fallback:` list.
+                    if pick.0.is_none()
+                        && let Some((p, _)) = parent
+                        && let Some(l) = self.desk_fallbacks.get(&self.desk_subject(p))
+                    {
+                        inherited_fallback = l.clone();
+                    }
+                    let (model, effort) = match parent {
+                        // 148 E2 / 194 / F6: single shared resolver used by both
+                        // child creation and the prompt/tool description text.
+                        Some((p, _)) => {
+                            let (model, effort, _) = self.resolve_child_launch(Some(p), pick);
+                            (model, effort)
+                        }
+                        None => {
+                            let model =
+                                self.resolve_model(pick.0.unwrap_or(self.default_model.as_str()));
+                            let effort = pick
+                                .1
+                                .map(str::to_owned)
+                                .or_else(|| self.default_effort.clone())
+                                .filter(|e| {
+                                    pick.1.is_some()
+                                        || model
+                                            .0
+                                            .model
+                                            .as_ref()
+                                            .is_none_or(|m| m.validate_effort(e).is_ok())
+                                });
+                            (model, effort)
+                        }
+                    };
+                    store
+                        .create_session(
+                            id,
+                            &model.0.id,
+                            parent.map(|p| p.0),
+                            parent.map(|p| p.1),
+                            None,
+                        )
+                        .await?;
+                    // `tool_registry`: under `cfg(test)` only this test's live registry, never a
+                    // dead one another test's runtime left registered (that failed every new root).
+                    if parent.is_none()
+                        && desk.is_none()
+                        && let Some(reg) = crate::communication::network::tool_registry()
+                            .ok()
+                            .flatten()
+                    {
+                        let defaults = reg.ask(DefaultHiddenCategories).await?;
+                        if !defaults.is_empty() {
+                            store.set_session_hidden(id, &defaults).await?;
+                            if private_root.is_some() {
+                                // `inherit_approvals` reads the durable store; private roots
+                                // persist to their private store, so seed the registry directly.
+                                reg.ask(RestoreHidden {
+                                    session: id,
+                                    tools: defaults,
+                                })
+                                .await?;
+                            }
                         }
                     }
+                    if let Some(e) = &effort {
+                        store.set_effort(id, Some(e)).await?;
+                    }
+                    // 01a25fc9-e3ef #4: a spawned child with an explicit `model:` keeps
+                    // its explicit marker across restarts.
+                    if parent.is_some()
+                        && pick.0.is_some()
+                        && let Err(e) = store.set_model_explicit(id, true).await
+                    {
+                        tracing::warn!(session = %id, "set_model_explicit: {e:#}");
+                    }
+                    (
+                        model,
+                        effort,
+                        SessionState::resume(0, None, Vec::new()),
+                        parent.map(|(p, n)| (p, n.to_string())),
+                        false,
+                    )
                 }
-                if let Some(e) = &effort {
-                    store.set_effort(id, Some(e)).await?;
-                }
-                // 01a25fc9-e3ef #4: a spawned child with an explicit `model:` keeps
-                // its explicit marker across restarts.
-                if parent.is_some()
-                    && pick.0.is_some()
-                    && let Err(e) = store.set_model_explicit(id, true).await
-                {
-                    tracing::warn!(session = %id, "set_model_explicit: {e:#}");
-                }
+            };
+            let depth = store.depth(id).await?;
+            self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
+                .await;
+            // A private tree is never mirrored into the peer topology (51 §4.2);
+            // `mirror` reads the durable store, so for a member this is a no-op.
+            self.mirror(id).await;
+            // 50 §8: a peer-opened bounded turn draws from the recipient's own
+            // orchestrator tree (01 §2.6) — resolved here for a new child and
+            // for a session loaded lazily after a restart alike.
+            let root = match &parent {
+                Some((p, _)) => store.root_of(*p).await?,
+                None => id,
+            };
+            let permits = self.tree_pools(root).native.clone();
+            // 137: register with the endless service — the pump starts when
+            // `sessions.memory` is `endless`; a private tree hands over its own
+            // store. A native child of a parent running the endless frame gets
+            // the R1-D1 note (its opener carries the view, `start_child_turn`).
+            // 238: a desk stream shares its desk's exact system prompt (never CHILD_VIEW_NOTE).
+            let parent_view = kind != SessionKind::Stream
+                && parent
+                    .as_ref()
+                    .is_some_and(|(p, _)| self.endless.active(*p));
+            let forked_log_frame = match stream_of {
+                Some(desk_id) => match self.live(desk_id) {
+                    Some(LiveActor::Native(desk_actor)) => desk_actor
+                        .ask(crate::loop_::LogMemoryNow)
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|snap| snap.initialized)
+                        .map(|snap| (snap.marker_count, snap.marker_blocks, snap.ledger)),
+                    _ => None,
+                },
+                None => None,
+            };
+            // 01a25fc9-e3ef #1: a desk parallel stream (`stream_of = Some(desk_id)`)
+            // inherits its desk's usage-limit fallback list and configured primary.
+            let (fallback_list, fallback_primary) = if let Some(l) = self.desk_fallbacks.get(&id) {
+                (self.resolve_fallback(id, l), Some(self.desk_primary(id)))
+            } else if let Some(desk_id) = stream_of
+                && let Some(l) = self.desk_fallbacks.get(&desk_id)
+            {
                 (
-                    model,
-                    effort,
-                    SessionState::resume(0, None, Vec::new()),
-                    parent.map(|(p, n)| (p, n.to_string())),
-                    false,
+                    self.resolve_fallback(id, l),
+                    Some(self.desk_primary(desk_id)),
                 )
+            } else {
+                (
+                    self.resolve_fallback(id, &inherited_fallback),
+                    Some(model.0.id.clone()),
+                )
+            };
+            let model_explicit = store.model_explicit(id).await.unwrap_or(false);
+            let desk_suggestions = self.desk_suggestions.get(&id).copied().unwrap_or_else(|| {
+                desk.as_deref()
+                    .zip(self.identity.as_ref())
+                    .is_some_and(|(agent, src)| src.desk_suggestions(agent))
+            });
+            let attached = Attached {
+                model: model.0.clone(),
+                effort: effort.as_deref().and_then(effort_of),
+                agent: desk.unwrap_or_else(|| "theuth".to_owned()),
+                store: private_root.map(|_| store.clone()),
+            };
+            if let Err(e) = self.endless.attach(id, attached).await {
+                tracing::warn!(session = %id, "endless attach: {e:#}");
             }
-        };
-        let depth = store.depth(id).await?;
-        self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
-            .await;
-        // A private tree is never mirrored into the peer topology (51 §4.2);
-        // `mirror` reads the durable store, so for a member this is a no-op.
-        self.mirror(id).await;
-        // 50 §8: a peer-opened bounded turn draws from the recipient's own
-        // orchestrator tree (01 §2.6) — resolved here for a new child and
-        // for a session loaded lazily after a restart alike.
-        let root = match &parent {
-            Some((p, _)) => store.root_of(*p).await?,
-            None => id,
-        };
-        let permits = self.tree_pools(root).native.clone();
-        // 137: register with the endless service — the pump starts when
-        // `sessions.memory` is `endless`; a private tree hands over its own
-        // store. A native child of a parent running the endless frame gets
-        // the R1-D1 note (its opener carries the view, `start_child_turn`).
-        // 238: a desk stream shares its desk's exact system prompt (never CHILD_VIEW_NOTE).
-        let parent_view = kind != SessionKind::Stream
-            && parent
-                .as_ref()
-                .is_some_and(|(p, _)| self.endless.active(*p));
-        let forked_log_frame = match stream_of {
-            Some(desk_id) => match self.live(desk_id) {
-                Some(LiveActor::Native(desk_actor)) => desk_actor
-                    .ask(crate::loop_::LogMemoryNow)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|snap| snap.initialized)
-                    .map(|snap| (snap.marker_count, snap.marker_blocks, snap.ledger)),
-                _ => None,
-            },
-            None => None,
-        };
-        // 01a25fc9-e3ef #1: a desk parallel stream (`stream_of = Some(desk_id)`)
-        // inherits its desk's usage-limit fallback list and configured primary.
-        let (fallback_list, fallback_primary) = if let Some(l) = self.desk_fallbacks.get(&id) {
-            (self.resolve_fallback(id, l), Some(self.desk_primary(id)))
-        } else if let Some(desk_id) = stream_of
-            && let Some(l) = self.desk_fallbacks.get(&desk_id)
-        {
-            (
-                self.resolve_fallback(id, l),
-                Some(self.desk_primary(desk_id)),
+            // 183 §7.6, Z3-R2: a contact's inbox is capped and default-deny before its actor
+            // exists (after a restart, or a child result waking it), failing closed: limits not
+            // installed, no actor.
+            self.reinstall_contact_limits(id)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            // Unbounded (R2.6): `route` awaits `tell_input` inside a supervisor
+            // handler; a full bounded mailbox here would stall the engine.
+            let mut session = Session::new(
+                id,
+                depth,
+                model,
+                effort.as_deref().and_then(effort_of),
+                state,
+                self.cfg.clone(),
+                self.compact_style.clone(),
+                self.title_model.clone(),
+                self.vision_model.clone(),
+                self.escalate_model.clone(),
+                self.subagent_model.clone(),
+                store,
+                self.client.clone(),
+                self.auth.clone(),
+                self.rt.clone(),
+                self.catalog.clone(),
+                self.pool.clone(),
+                permits,
+                resources,
             )
-        } else {
-            (
-                self.resolve_fallback(id, &inherited_fallback),
-                Some(model.0.id.clone()),
-            )
-        };
-        let model_explicit = store.model_explicit(id).await.unwrap_or(false);
-        let desk_suggestions = self.desk_suggestions.get(&id).copied().unwrap_or_else(|| {
-            desk.as_deref()
-                .zip(self.identity.as_ref())
-                .is_some_and(|(agent, src)| src.desk_suggestions(agent))
-        });
-        let attached = Attached {
-            model: model.0.clone(),
-            effort: effort.as_deref().and_then(effort_of),
-            agent: desk.unwrap_or_else(|| "theuth".to_owned()),
-            store: private_root.map(|_| store.clone()),
-        };
-        if let Err(e) = self.endless.attach(id, attached).await {
-            tracing::warn!(session = %id, "endless attach: {e:#}");
-        }
-        // 183 §7.6, Z3-R2: a contact's inbox is capped and default-deny before its actor
-        // exists (after a restart, or a child result waking it), failing closed: limits not
-        // installed, no actor.
-        self.reinstall_contact_limits(id)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?;
-        // Unbounded (R2.6): `route` awaits `tell_input` inside a supervisor
-        // handler; a full bounded mailbox here would stall the engine.
-        let mut session = Session::new(
-            id,
-            depth,
-            model,
-            effort.as_deref().and_then(effort_of),
-            state,
-            self.cfg.clone(),
-            self.compact_style.clone(),
-            self.title_model.clone(),
-            self.vision_model.clone(),
-            self.escalate_model.clone(),
-            self.subagent_model.clone(),
-            store,
-            self.client.clone(),
-            self.auth.clone(),
-            self.rt.clone(),
-            self.catalog.clone(),
-            self.pool.clone(),
-            permits,
-            resources,
-        )
-        .with_kind(kind)
-        .with_desk_suggestions(desk_suggestions)
-        .with_fallback(fallback_list, fallback_primary)
-        .with_fallback_explicit(model_explicit)
-        .with_stream(stream_of, stream_label)
-        .with_advisor(advised)
-        .with_budget(budget)
-        .with_polish_model(self.polish_model.clone())
-        .with_approval_model(self.approval_model.clone())
-        .with_knowledge_harvester_model(self.knowledge_harvester_model.clone())
-        .with_role_efforts(self.role_efforts.clone())
-        .with_subagent_effort(self.subagent_effort.clone())
-        .with_epochs_settings(self.epochs_settings.clone())
-        .with_endless(self.endless.clone())
-        .with_log(self.log_index.clone())
-        .with_parent_view(parent_view)
-        .with_limit_gate(self.limit_gate.clone())
-        .with_clock(self.clock.clone())
-        .with_limits(self.limits.clone());
-        if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
-            session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
-        }
-        let direct_owner_turn = Some(session.direct_owner_turn_flag());
-        let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
-        let actor = LiveActor::Native(actor);
-        self.ledger
-            .register(id, parent.as_ref().map(|p| p.0), resumed);
-        if let Some((p, ref n)) = parent {
-            self.display_activity.record_parent(id, p, n.clone());
-        }
-        self.display_activity.clear_stopped(id);
-        self.sessions.insert(
-            id,
-            Live {
-                actor: actor.clone(),
-                parent,
-                kind,
-                direct_owner_turn,
-            },
-        );
-        // A new child of a private tree joins it: the registry learns the
-        // superset so its resources and every owner's routing cover it.
-        if let Some(root) = private_root
-            && !self.private_member.contains_key(&id)
-        {
-            self.private_member.insert(id, root);
-            if let Some(p) = self.private.get_mut(&root) {
-                p.members.push(id);
+            .with_kind(kind)
+            .with_desk_suggestions(desk_suggestions)
+            .with_fallback(fallback_list, fallback_primary)
+            .with_fallback_explicit(model_explicit)
+            .with_stream(stream_of, stream_label)
+            .with_advisor(advised)
+            .with_budget(budget)
+            .with_polish_model(self.polish_model.clone())
+            .with_approval_model(self.approval_model.clone())
+            .with_knowledge_harvester_model(self.knowledge_harvester_model.clone())
+            .with_role_efforts(self.role_efforts.clone())
+            .with_subagent_effort(self.subagent_effort.clone())
+            .with_epochs_settings(self.epochs_settings.clone())
+            .with_endless(self.endless.clone())
+            .with_log(self.log_index.clone())
+            .with_parent_view(parent_view)
+            .with_limit_gate(self.limit_gate.clone())
+            .with_clock(self.clock.clone())
+            .with_limits(self.limits.clone());
+            if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
+                session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
             }
-            self.open_tree(root).await;
-        }
-        Ok((id, actor))
+            let direct_owner_turn = Some(session.direct_owner_turn_flag());
+            let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
+            let actor = LiveActor::Native(actor);
+            self.ledger
+                .register(id, parent.as_ref().map(|p| p.0), resumed);
+            if let Some((p, ref n)) = parent {
+                self.display_activity.record_parent(id, p, n.clone());
+            }
+            self.display_activity.clear_stopped(id);
+            self.sessions.insert(
+                id,
+                Live {
+                    actor: actor.clone(),
+                    parent,
+                    kind,
+                    direct_owner_turn,
+                },
+            );
+            // A new child of a private tree joins it: the registry learns the
+            // superset so its resources and every owner's routing cover it.
+            if let Some(root) = private_root
+                && !self.private_member.contains_key(&id)
+            {
+                self.private_member.insert(id, root);
+                if let Some(p) = self.private.get_mut(&root) {
+                    p.members.push(id);
+                }
+                self.open_tree(root).await;
+            }
+            Ok((id, actor))
+        })
     }
 }
 

@@ -23,16 +23,21 @@ impl Agents {
     /// checks use stored topology, so a lazily resumed or freshly created
     /// row never routes with a dangling link). Idempotent; a row that cannot
     /// be read stays unknown and every route for it fails closed.
-    pub(crate) async fn mirror(&mut self, id: SessionId) {
-        let root = self.communication.0.read().root_of(id);
-        match root {
-            Err(_) => {
-                let lineage = self.store.lineage(id).await;
-                self.apply_lineage(id, lineage);
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    pub(crate) fn mirror(&mut self, id: SessionId) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let root = self.communication.0.read().root_of(id);
+            match root {
+                Err(_) => {
+                    let lineage = self.store.lineage(id).await;
+                    self.apply_lineage(id, lineage);
+                }
+                Ok(root) => self.refresh_root(root).await,
             }
-            Ok(root) => self.refresh_root(root).await,
-        }
-        self.sync_opt_out(id).await;
+            self.sync_opt_out(id).await;
+        })
     }
 
     /// 183 §6.6: a known root owned by another engine changed its scope or alias there (a
