@@ -496,9 +496,17 @@ pub fn ensure_loaded(s: &mut State, meeting_id: &str) {
         store::stop_segment_audio(s);
         s.viewers.meetings.bump_review();
     }
-    if !s.viewers.meetings.manifests.contains_key(meeting_id)
-        && !s.viewers.meetings.detail_loading.contains(meeting_id)
+    if let Some(session_id) = s
+        .viewers
+        .meetings
+        .manifests
+        .get(meeting_id)
+        .map(|m| m.session.clone())
     {
+        if !session_id.is_empty() {
+            crate::session::ensure_loaded(s, &session_id);
+        }
+    } else if !s.viewers.meetings.detail_loading.contains(meeting_id) {
         store::fetch_meeting_bundle(s, meeting_id);
     }
 }

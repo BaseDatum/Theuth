@@ -3346,6 +3346,91 @@ fn seed_viewer_meetings(s: &mut State) {
         )
         .to_owned(),
     );
+
+    // Seed the linked meeting Note (`note-01`) so the right pane renders real content.
+    seed_yjs_document(
+        s,
+        "note-01",
+        "Weekly Architecture Sync",
+        "note",
+        Some("theuth"),
+        vec![
+            blk("mtg-n1", DocBlockKind::Heading(1), "Weekly Architecture Sync"),
+            blk("mtg-n2", DocBlockKind::Heading(2), "Summary"),
+            blk(
+                "mtg-n3",
+                DocBlockKind::Paragraph,
+                "Confirmed yrs 0.28.2 offline queue replay, unified /notes/:id board routing, and strict Secrets Vault isolation from /library.",
+            ),
+            blk("mtg-n4", DocBlockKind::Heading(2), "Action Items"),
+            blk(
+                "mtg-n5",
+                DocBlockKind::BulletListItem,
+                "Run overflow.py across all 30 Surface 4 light and dark verification scenes.",
+            ),
+            blk(
+                "mtg-n6",
+                DocBlockKind::BulletListItem,
+                "Verify Deck live runtime (run_epoch, seq) monotonicity tests.",
+            ),
+        ],
+        None,
+        BTreeMap::new(),
+    );
+
+    // Seed the linked meeting session (`sess-mtg-01`) so the bottom dock renders real chat turns.
+    let mtg_entries = vec![
+        crate::session::Entry {
+            id: "mtg-e1".to_owned(),
+            seq: Some(1),
+            ts_ms: SCENE_NOW_MS.saturating_sub(22 * MIN_MS),
+            removed: false,
+            kind: crate::session::EntryKind::User {
+                text: "Capture the key Surface 4 decisions from this sync.".to_owned(),
+                attachments: Vec::new(),
+                channel: None,
+                edited: false,
+            },
+        },
+        crate::session::Entry {
+            id: "mtg-e2".to_owned(),
+            seq: Some(2),
+            ts_ms: SCENE_NOW_MS.saturating_sub(21 * MIN_MS),
+            removed: false,
+            kind: crate::session::EntryKind::Assistant {
+                text: "Recorded three decisions in the meeting note: `yrs 0.28.2` V1 diff replay, shared `/notes/:id` board routing, and Secrets Vault isolation.".to_owned(),
+                streaming: false,
+                model: Some("claude-sonnet-4-6".to_owned()),
+                stop_reason: Some("end_turn".to_owned()),
+                usage: None,
+                stamp: Some("14:38".to_owned()),
+            },
+        },
+    ];
+    let mtg_rows = mtg_entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| crate::session::Row::Entry {
+            key: format!("entry:{}", e.id),
+            entry_idx: i,
+            prompts: Vec::new(),
+        })
+        .collect();
+    s.session.slices.insert(
+        "sess-mtg-01".to_owned(),
+        crate::session::SessionSlice {
+            id: "sess-mtg-01".to_owned(),
+            title: "Weekly Architecture Sync".to_owned(),
+            entries: mtg_entries,
+            rows: mtg_rows,
+            rows_version: 1,
+            prefix_version: 1,
+            loaded: true,
+            activity: crate::session::SessionActivity::Idle,
+            scroll: crate::session::TranscriptScrollState::default(),
+            ..Default::default()
+        },
+    );
 }
 
 pub fn scene_viewer_meetings(s: &mut State) {

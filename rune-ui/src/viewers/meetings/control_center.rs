@@ -369,31 +369,49 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
         completed_top_pane(s, cx, meeting_id, manifest)
     };
 
-    // Embedded live session chat bottom pane
+    let ratio = m.center_top_ratio.clamp(0.28, 0.80);
+
+    // Embedded live session chat bottom pane (`ControlCenter.tsx:293`)
     let session_pane = col()
-        .key(format!("meetings/cc/session/{}", manifest.session))
+        .key(format!("meetings/cc/session-wrap/{}", manifest.session))
         .w_full()
-        .grow(1.0)
+        .grow(1.0 - ratio)
+        .h(0.0)
         .min_h(140.0)
         .min_w(0.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-        .child(crate::session::view_live_session(
-            s,
-            cx,
-            &manifest.session,
-            "meeting-session",
-            true,
-            false,
-        ));
+        .px(10.0)
+        .pt(6.0)
+        .pb(10.0)
+        .clip_soft(0.0)
+        .child(
+            col()
+                .key(format!("meetings/cc/session/{}", manifest.session))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .radius(radius::LG)
+                .border(1.0, t.border_subtle)
+                .fill(t.bg_page)
+                .clip_soft(0.0)
+                .child(crate::session::view_live_session(
+                    s,
+                    cx,
+                    &manifest.session,
+                    "meeting-session",
+                    false,
+                    false,
+                )),
+        );
 
     // Horizontal drag splitter between top transcript/review and bottom chat session
     let (_, win_h) = cx.window_size();
-    let usable_h = (win_h - 110.0).max(320.0);
-    let top_h = (usable_h * m.center_top_ratio.clamp(0.28, 0.80)).max(160.0);
+    let usable_h = (win_h - 150.0).max(280.0);
     let h_splitter = el()
         .key("meetings/cc/h-splitter")
         .w_full()
         .h(5.0)
+        .shrink_by(0.0)
         .fill(t.border_subtle.alpha(0.4))
         .hover_fill(t.fg_accent.alpha(0.45))
         .cursor(Cursor::ResizeRow)
@@ -414,7 +432,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
         .h_full()
         .min_h(0.0)
         .min_w(280.0)
-        .child(center_top.h(top_h).min_h(160.0))
+        .clip_soft(0.0)
+        .child(
+            center_top
+                .grow(ratio)
+                .h(0.0)
+                .min_h(120.0)
+                .min_w(0.0)
+                .clip_soft(0.0),
+        )
         .child(h_splitter)
         .child(session_pane);
 
@@ -683,8 +709,11 @@ fn completed_top_pane(
         .padding(14.0)
         .scroll(ScrollSpec::default());
 
-    // Summary markdown card when available (`Summary.tsx`)
-    if let Some(summary_md) = m.summaries.get(meeting_id) {
+    // Summary markdown card when available (`Summary.tsx:15` — omitted once a linked Note owns the summary)
+    if manifest.note.is_none()
+        && manifest.state == MeetingState::Done
+        && let Some(summary_md) = m.summaries.get(meeting_id)
+    {
         let k = kit(cx);
         top_col = top_col.child(
             col()

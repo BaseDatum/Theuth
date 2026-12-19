@@ -52,10 +52,16 @@ pub fn view(
         .layout_size(&root_key)
         .map(|[w, _]| w)
         .filter(|w| *w > 0.0)
-        .unwrap_or_else(|| cx.window_width().max(320.0));
+        .unwrap_or_else(|| {
+            if first {
+                cx.window_width().max(320.0)
+            } else {
+                (cx.window_width() * 0.4).clamp(320.0, 560.0)
+            }
+        });
 
     let slice = s.session.slices.get(session_id);
-    let wide = slice.is_some_and(|sl| sl.wide) && pane_width >= WIDE_TOGGLE_MIN_WIDTH;
+    let wide = first && slice.is_some_and(|sl| sl.wide) && pane_width >= WIDE_TOGGLE_MIN_WIDTH;
     let compact = pane_width < COMPACT_WIDTH_THRESHOLD;
     let effective_read_only = read_only || slice.is_some_and(|sl| sl.read_only);
     let artifact_call_id = slice.and_then(|sl| sl.artifact_panel_call_id.as_deref());
@@ -138,6 +144,9 @@ pub fn view(
         0x11FE_5E55u64.hash(&mut h);
         session_id.hash(&mut h);
         pane_leaf.hash(&mut h);
+        (pane_width.round() as i32).hash(&mut h);
+        compact.hash(&mut h);
+        wide.hash(&mut h);
         first.hash(&mut h);
         effective_read_only.hash(&mut h);
         wide.hash(&mut h);
@@ -277,7 +286,7 @@ pub fn view(
                 .child(status::view_session_composer(s, cx, session_id, wide));
 
             // Bottom-left wide-layout toggle pill when pane is wide enough (`>= 864px`)
-            if pane_width >= WIDE_TOGGLE_MIN_WIDTH {
+            if first && pane_width >= WIDE_TOGGLE_MIN_WIDTH {
                 let sid_wide = session_id.to_string();
                 let toggle_tip = if wide {
                     "Narrow reading column"

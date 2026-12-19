@@ -72,7 +72,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, wide: bool) -> El {
     } else {
         COMPOSER_STD_MAX_W
     };
-    let pane_w = cx.window_size().0;
+    let wrap_key = format!("status/session-composer-wrap/{session_id}");
+    let pane_w = cx
+        .layout_size(&wrap_key)
+        .map(|[w, _]| w)
+        .filter(|w| *w > 0.0)
+        .unwrap_or_else(|| {
+            if matches!(s.route, crate::app::Route::Session(_)) {
+                cx.window_size().0
+            } else {
+                420.0
+            }
+        });
     let show_wide_btn = wide || can_show_wide_toggle(pane_w);
 
     let running = s

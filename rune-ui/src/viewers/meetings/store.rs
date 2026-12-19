@@ -776,13 +776,23 @@ pub fn fetch_meeting(s: &mut State, meeting_id: &str) {
     let mid = meeting_id.to_owned();
     let mid_cb = mid.clone();
     s.rpc
-        .call::<methods::MeetingGet>((mid,), move |s, res, _tx| {
+        .call::<methods::MeetingGet>((mid,), move |s, res, tx| {
             s.viewers.meetings.detail_loading.remove(&mid_cb);
             match res {
                 Ok(manifest) => {
                     let st = manifest.state.clone();
+                    let session_id = manifest.session.clone();
+                    let note_id = manifest.note.clone();
                     s.viewers.meetings.manifests.insert(mid_cb.clone(), manifest);
                     s.viewers.meetings.detail_errors.remove(&mid_cb);
+                    if !session_id.is_empty() {
+                        crate::session::ensure_loaded(s, &session_id);
+                    }
+                    if let Some(ref nid) = note_id
+                        && !nid.is_empty()
+                    {
+                        crate::doc_sync::ensure_open(s, nid, tx);
+                    }
                     // Fetch transcript + summary for post-recording states.
                     if matches!(
                         st,
