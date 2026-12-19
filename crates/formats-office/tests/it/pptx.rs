@@ -240,6 +240,276 @@ fn acceptance_deck_reads_back_everywhere() {
     assert_eq!(titles(&out), TITLES);
 }
 
+/// An element of a parsed XML part (qualified names as written).
+#[derive(Debug, Default)]
+struct El {
+    name: String,
+    attrs: BTreeMap<String, String>,
+    kids: Vec<El>,
+    /// Non-whitespace text directly inside this element.
+    text: String,
+}
+
+impl El {
+    fn parse(xml: &[u8]) -> El {
+        use quick_xml::events::{BytesStart, Event};
+        let open = |e: &BytesStart| El {
+            name: e.name().as_ref().to_string(),
+            attrs: e
+                .attributes()
+                .map(|a| {
+                    let a = a.unwrap();
+                    (a.key.as_ref().to_string(), a.value.to_string())
+                })
+                .collect(),
+            ..El::default()
+        };
+        let mut r = quick_xml::Reader::from_reader(xml);
+        let mut buf = Vec::new();
+        let mut stack = vec![El::default()];
+        loop {
+            match r.read_event_into(&mut buf).unwrap() {
+                Event::Start(e) => stack.push(open(&e)),
+                Event::Empty(e) => {
+                    let el = open(&e);
+                    stack.last_mut().unwrap().kids.push(el);
+                }
+                Event::End(_) => {
+                    let mut el = stack.pop().unwrap();
+                    el.text = el.text.trim().to_string();
+                    stack.last_mut().unwrap().kids.push(el);
+                }
+                Event::Text(t) => stack.last_mut().unwrap().text.push_str(&t),
+                Event::GeneralRef(g) => {
+                    let c = match g.as_ref() {
+                        "amp" => '&',
+                        "lt" => '<',
+                        "gt" => '>',
+                        "quot" => '"',
+                        "apos" => '\'',
+                        _ => g.resolve_char_ref().unwrap().expect("a known entity"),
+                    };
+                    stack.last_mut().unwrap().text.push(c);
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        stack.pop().unwrap().kids.pop().expect("a root element")
+    }
+
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a El> + 'a {
+        self.kids.iter().filter(move |k| k.name == name)
+    }
+
+    fn one(&self, name: &str) -> &El {
+        let mut it = self.kids.iter().filter(|k| k.name == name);
+        let el = it
+            .next()
+            .unwrap_or_else(|| panic!("<{}> has no <{name}>", self.name));
+        assert!(it.next().is_none(), "<{}> has two <{name}>", self.name);
+        el
+    }
+
+    fn val(&self) -> &str {
+        &self.attrs["val"]
+    }
+
+    /// Every descendant named `name`.
+    fn deep<'a>(&'a self, name: &str, out: &mut Vec<&'a El>) {
+        for k in &self.kids {
+            if k.name == name {
+                out.push(k);
+            }
+            k.deep(name, out);
+        }
+    }
+}
+
+/// A `c:strCache` / `c:numCache`: `ptCount` matches and the points are `idx` 0, 1, 2, ...
+fn check_cache(cache: &El, want: usize, at: &str) {
+    assert_eq!(cache.one("c:ptCount").val(), want.to_string(), "{at}");
+    let idx: Vec<String> = cache.all("c:pt").map(|p| p.attrs["idx"].clone()).collect();
+    let seq: Vec<String> = (0..want).map(|i| i.to_string()).collect();
+    assert_eq!(idx, seq, "{at}: point idx must be sequential and unique");
+}
+
+#[test]
+fn every_chart_type_writes_a_valid_chart_part() {
+    let schema = formats_office::spec_schema(OfficeKind::Pptx);
+    let kinds: Vec<String> = schema["properties"]["slides"]["items"]["properties"]["chart"]
+        ["properties"]["type"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap().to_string())
+        .collect();
+    assert!(kinds.len() >= 7, "{kinds:?}");
+    let cats = ["North_East", "South & West", "<Central>"];
+    let series = [
+        ("Plan_2027", [12.5, 20.0, 35.0]),
+        ("Actual", [1.0, -3.0, 4.0]),
+    ];
+    let slides: Vec<Value> = kinds
+        .iter()
+        .map(|k| {
+            json!({"layout": "chart", "title": k, "chart": {"type": k, "title": k, "categories": cats,
+                "series": series.iter().map(|(n, v)| json!({"name": n, "values": v})).collect::<Vec<_>>()}})
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("charts.pptx");
+    let rep = create(
+        OfficeKind::Pptx,
+        &json!({"size": "16:9", "slides": slides}),
+        &out,
+    )
+    .unwrap();
+    assert_eq!(
+        rep.warnings,
+        ["slides[3].chart: a pie shows one series; only `Plan_2027` is drawn"],
+        "{kinds:?}"
+    );
+    let bytes = std::fs::read(&out).unwrap();
+    if let Ok(dir) = std::env::var("OFFICE_EVIDENCE_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Path::new(&dir).join("charts.pptx"), &bytes).unwrap();
+    }
+    validate(&bytes);
+    assert_eq!(inspect(&out)["charts"], kinds.len());
+
+    let parts = zip_parts(&bytes);
+    let mut seen = Vec::new();
+    for (name, data) in parts
+        .iter()
+        .filter(|(n, _)| n.starts_with("ppt/charts/chart") && n.ends_with(".xml"))
+    {
+        let space = El::parse(data);
+        assert_eq!(space.name, "c:chartSpace", "{name}");
+        let chart = space.one("c:chart");
+        let mut texts = Vec::new();
+        chart.one("c:title").deep("a:t", &mut texts);
+        let kind = texts[0].text.clone();
+        let at = format!("{name} ({kind})");
+        let plot = chart.one("c:plotArea");
+        let types: Vec<&El> = plot
+            .kids
+            .iter()
+            .filter(|k| k.name.ends_with("Chart"))
+            .collect();
+        assert_eq!(types.len(), 1, "{at}: one chart-type element");
+        let ty = types[0];
+        let want_ty = match kind.as_str() {
+            "column" | "bar" | "stacked_column" => "c:barChart",
+            "line" => "c:lineChart",
+            "pie" => "c:pieChart",
+            "doughnut" => "c:doughnutChart",
+            "area" => "c:areaChart",
+            other => panic!("{at}: no expectation for chart type {other}"),
+        };
+        assert_eq!(ty.name, want_ty, "{at}");
+
+        // No element with children carries stray text (ppt-rs 0.2.39 wrote a `b` before `<c:crossAx>`).
+        fn no_stray_text(e: &El, at: &str) {
+            assert!(
+                e.kids.is_empty() || e.text.is_empty(),
+                "{at}: stray text {:?} in <{}>",
+                e.text,
+                e.name
+            );
+            for k in &e.kids {
+                no_stray_text(k, at);
+            }
+        }
+        no_stray_text(&space, &at);
+
+        // Series: sequential unique idx/order; categories in c:cat before c:val; caches indexed 0..n.
+        let sers: Vec<&El> = ty.all("c:ser").collect();
+        let want_sers = if kind == "pie" { 1 } else { series.len() };
+        assert_eq!(sers.len(), want_sers, "{at}");
+        for (i, s) in sers.iter().enumerate() {
+            assert_eq!(s.one("c:idx").val(), i.to_string(), "{at}: series idx");
+            assert_eq!(s.one("c:order").val(), i.to_string(), "{at}: series order");
+            let mut names = Vec::new();
+            s.one("c:tx").deep("c:v", &mut names);
+            assert_eq!(names[0].text, series[i].0, "{at}: series name in c:tx");
+            let order: Vec<&str> = s.kids.iter().map(|k| k.name.as_str()).collect();
+            let (ci, vi) = (
+                order.iter().position(|n| *n == "c:cat").expect("c:cat"),
+                order.iter().position(|n| *n == "c:val").expect("c:val"),
+            );
+            assert!(ci < vi, "{at}: c:cat must precede c:val: {order:?}");
+            let cat = s.one("c:cat").one("c:strRef").one("c:strCache");
+            check_cache(cat, cats.len(), &at);
+            let got: Vec<String> = cat.all("c:pt").map(|p| p.one("c:v").text.clone()).collect();
+            assert_eq!(got, cats, "{at}: category labels");
+            let val = s.one("c:val").one("c:numRef").one("c:numCache");
+            check_cache(val, series[i].1.len(), &at);
+        }
+
+        // Axes: siblings of the chart-type element, never inside it, cross-referenced by axId.
+        for ax in ["c:catAx", "c:valAx", "c:dateAx", "c:serAx"] {
+            let mut inside = Vec::new();
+            ty.deep(ax, &mut inside);
+            assert!(inside.is_empty(), "{at}: <{ax}> nested in <{}>", ty.name);
+        }
+        let ids: Vec<&str> = ty.all("c:axId").map(El::val).collect();
+        if matches!(kind.as_str(), "pie" | "doughnut") {
+            assert!(ids.is_empty(), "{at}: no axes");
+            assert_eq!(plot.all("c:catAx").count() + plot.all("c:valAx").count(), 0);
+        } else {
+            let (cat_ax, val_ax) = (plot.one("c:catAx"), plot.one("c:valAx"));
+            let (c, v) = (cat_ax.one("c:axId").val(), val_ax.one("c:axId").val());
+            assert_ne!(c, v, "{at}");
+            assert_eq!(ids, [c, v], "{at}: chart axId must name both axes");
+            assert_eq!(cat_ax.one("c:crossAx").val(), v, "{at}");
+            assert_eq!(val_ax.one("c:crossAx").val(), c, "{at}");
+            let pos = |e: &El| plot.kids.iter().position(|k| std::ptr::eq(k, e)).unwrap();
+            assert!(
+                pos(ty) < pos(cat_ax) && pos(cat_ax) < pos(val_ax),
+                "{at}: axes follow the chart"
+            );
+        }
+        assert!(chart.all("c:legend").count() == 1, "{at}");
+        space.one("c:externalData");
+
+        // The embedded workbook holds the same data.
+        let rels = String::from_utf8(
+            parts[&name
+                .replace("charts/", "charts/_rels/")
+                .replace(".xml", ".xml.rels")]
+                .clone(),
+        )
+        .unwrap();
+        let target = attr(tags(&rels, "<Relationship ")[0], "Target").unwrap();
+        let book = &parts[&format!("ppt/{}", target.trim_start_matches("../"))];
+        let mut wb: calamine::Xlsx<_> =
+            calamine::open_workbook_from_rs(std::io::Cursor::new(book.clone())).unwrap();
+        let sheet = calamine::Reader::worksheet_range(&mut wb, "Sheet1").unwrap();
+        assert_eq!(
+            sheet.get_value((0, 1)),
+            Some(&calamine::Data::String(series[0].0.into())),
+            "{at}"
+        );
+        assert_eq!(
+            sheet.get_value((1, 0)),
+            Some(&calamine::Data::String(cats[0].into())),
+            "{at}"
+        );
+        assert_eq!(
+            sheet.get_value((2, 2)),
+            Some(&calamine::Data::Float(-3.0)),
+            "{at}"
+        );
+        seen.push(kind);
+    }
+    seen.sort();
+    let mut want = kinds.clone();
+    want.sort();
+    assert_eq!(seen, want, "one chart part per type");
+}
+
 #[test]
 fn four_by_three_and_output_kinds() {
     let dir = tempfile::tempdir().unwrap();

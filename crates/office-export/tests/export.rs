@@ -383,6 +383,155 @@ async fn missing_and_unsupported_pictures_print_as_text() {
     assert!(all.contains("[image: a missing one]"), "{all}");
 }
 
+/// A run of slide text: its text and the style attributes the tests look at.
+#[derive(Debug, Default)]
+struct SlideRun {
+    text: String,
+    bold: bool,
+    italic: bool,
+    font: Option<String>,
+    link: Option<String>,
+}
+
+/// Paragraphs of a slide part, each as its runs.
+fn slide_paragraphs(xml: &[u8]) -> Vec<Vec<SlideRun>> {
+    use quick_xml::events::Event;
+    let mut r = quick_xml::Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut paras: Vec<Vec<SlideRun>> = Vec::new();
+    let mut run: Option<SlideRun> = None;
+    let attr = |e: &quick_xml::events::BytesStart, k: &str| {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.as_ref() == k)
+            .map(|a| a.value.to_string())
+    };
+    loop {
+        match r.read_event_into(&mut buf).unwrap() {
+            Event::Start(e) if e.name().as_ref() == "a:p" => paras.push(Vec::new()),
+            Event::Start(e) if e.name().as_ref() == "a:r" => run = Some(SlideRun::default()),
+            Event::Start(e) | Event::Empty(e) => {
+                if let Some(run) = run.as_mut() {
+                    match e.name().as_ref() {
+                        "a:rPr" => {
+                            run.bold = attr(&e, "b").as_deref() == Some("1");
+                            run.italic = attr(&e, "i").as_deref() == Some("1");
+                        }
+                        "a:latin" => run.font = attr(&e, "typeface"),
+                        "a:hlinkClick" => run.link = attr(&e, "r:id"),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Text(t) => {
+                if let Some(run) = run.as_mut() {
+                    run.text.push_str(&t);
+                }
+            }
+            Event::GeneralRef(g) => {
+                if let Some(run) = run.as_mut() {
+                    run.text.push(match g.as_ref() {
+                        "amp" => '&',
+                        "lt" => '<',
+                        "gt" => '>',
+                        "quot" => '"',
+                        "apos" => '\'',
+                        _ => g.resolve_char_ref().unwrap().unwrap(),
+                    });
+                }
+            }
+            Event::End(e) if e.name().as_ref() == "a:r" => {
+                if let (Some(run), Some(p)) = (run.take(), paras.last_mut()) {
+                    p.push(run);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    paras
+}
+
+#[test]
+fn pptx_text_is_literal_and_keeps_bold_italic_code_and_links() {
+    let md = "## Checks_and_balances\n\n\
+              Run `valid_fixtures_match_golden_files` on snake_case_name, *em*, **strong** and \
+              [the_docs](https://example.com/a_b?x=1&y=2).\n\n\
+              - item_with_underscores, 2 * 3 * 4 and a_b_c\n\n\
+              ```rust\nlet body_start = text.find(x).unwrap_or_default();\nlet *p = `q`;\n```\n";
+    let bytes = markdown_to_pptx("Deck_title", md, &[]).unwrap();
+    structure_check(&bytes);
+    let report = ppt_rs::validate_package_bytes(&bytes);
+    assert!(report.is_valid(), "{:?}", report.issues);
+    let parts = unzip(&bytes);
+    let mut paras = Vec::new();
+    let mut rels = String::new();
+    for (name, xml) in &parts {
+        if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
+            paras.extend(slide_paragraphs(xml));
+        } else if name.starts_with("ppt/slides/_rels/") {
+            rels.push_str(&String::from_utf8_lossy(xml));
+        }
+    }
+    let lines: Vec<String> = paras
+        .iter()
+        .map(|p| {
+            let t: String = p.iter().map(|r| r.text.as_str()).collect();
+            t.trim().to_owned()
+        })
+        .collect();
+    for want in [
+        "Deck_title",
+        "Checks_and_balances",
+        "Run valid_fixtures_match_golden_files on snake_case_name, em, strong and the_docs.",
+        "item_with_underscores, 2 * 3 * 4 and a_b_c",
+        "let body_start = text.find(x).unwrap_or_default();",
+        "let *p = `q`;",
+    ] {
+        assert!(
+            lines.iter().any(|l| l == want),
+            "{want:?} not verbatim in {lines:#?}"
+        );
+    }
+    let runs: Vec<&SlideRun> = paras.iter().flatten().collect();
+    let find = |t: &str| {
+        *runs
+            .iter()
+            .find(|r| r.text == t)
+            .unwrap_or_else(|| panic!("no run {t:?}: {runs:#?}"))
+    };
+    assert!(find("strong").bold && !find("strong").italic);
+    assert!(find("em").italic && !find("em").bold);
+    assert_eq!(
+        find("valid_fixtures_match_golden_files").font.as_deref(),
+        Some("Consolas")
+    );
+    assert_eq!(
+        find("let body_start = text.find(x).unwrap_or_default();")
+            .font
+            .as_deref(),
+        Some("Consolas")
+    );
+    let plain = find(" on snake_case_name, ");
+    assert!(!plain.bold && !plain.italic && plain.font.is_none() && plain.link.is_none());
+    let rid = find("the_docs")
+        .link
+        .clone()
+        .expect("the link is a hyperlink");
+    let rel = attrs(rels.as_bytes(), "Relationship", "Id")
+        .into_iter()
+        .find(|(id, _)| *id == rid)
+        .unwrap_or_else(|| panic!("no relationship {rid} in {rels}"))
+        .1;
+    assert_eq!(
+        rel["Target"].replace("&amp;", "&"),
+        "https://example.com/a_b?x=1&y=2"
+    );
+    assert_eq!(rel["TargetMode"], "External");
+    assert!(rel["Type"].ends_with("/hyperlink"));
+}
+
 #[test]
 fn assets_match_by_percent_decoded_path_and_file_name() {
     // Distinct bytes: docx-rs stores identical pictures once.

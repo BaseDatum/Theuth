@@ -143,7 +143,10 @@ Run keys: text, bold, italic, underline, strike, code, color, highlight, size, l
 Every slide may carry `"notes": "speaker notes"`. With `template`: slides use the template's masters/layouts;
 `layout` names a built-in kind above or a template layout by its name; `fill` replaces `{{key}}` text in every
 slide copied from the template (template slides are kept unless `"keep_template_slides": false`). Without
-`template`: ppt-rs's default theme.
+`template`: ppt-rs's default theme. Chart types: column, bar, line, pie (first series), doughnut, area,
+stacked_column. ppt-rs places the chart frame; `pptx/chart.rs` writes the chart part (c:plotArea with the chart
+element, then c:catAx/c:valAx as siblings) and its embedded data workbook, because ppt-rs 0.2.39's chart XML
+is invalid and PowerPoint and LibreOffice refuse the whole deck.
 
 ## 6. Edit ops (`file_edit` → `args.ops`, applied in order; all-or-nothing)
 
@@ -196,7 +199,9 @@ PNG) is **out of scope** (no pure-Rust layout engine is chosen; rdocx is the can
 - `doc_export{format: "docx"|"pptx"}`: the note's/board's markdown plus the same print assets as PDF (rendered
   diagrams) → `office_export::markdown_to_docx(title, md, assets)` / `markdown_to_pptx` (one slide per `##`
   section; the title slide from the doc title; code excerpts as monospace text; diagrams/images as pictures;
-  tables as tables). Headings stay Heading1..n; lists, tables, code blocks, links, images kept.
+  tables as tables). Headings stay Heading1..n; lists, tables, code blocks, links, images kept. Slide text is
+  literal (ppt-rs reads bullet text as markdown, so `_`/`*` would turn into italics): bullets reach ppt-rs as
+  markers and `office-export` writes the runs itself, with bold, italic, strike, monospace code and hyperlinks.
 - UI: `ExportMenu.tsx` gains "Word (.docx)…" and "PowerPoint (.pptx)…" (`EXT` map + `pick`), passing the same
   diagram assets as PDF. Board and note menus both use this component.
 - Decks (DocKind::Deck) → pptx: stretch only (its sections need the app to render); report as a gap if not done.

@@ -1,5 +1,5 @@
-//! Create a deck without a template: ppt-rs's generator (default theme), then package-level touches (slide size,
-//! document properties, content type for .potx/.ppsx).
+//! Create a deck without a template: ppt-rs's generator (default theme), then package-level touches (chart parts,
+//! slide size, document properties, content type for .potx/.ppsx).
 
 use ppt_rs::{
     BulletPoint, ChartBuilder, ChartSeries, ChartType, Image, Shape, ShapeType, SlideContent,
@@ -8,6 +8,7 @@ use ppt_rs::{
 
 use formats::FmtError;
 
+use super::chart;
 use super::pkg::{self, Pkg};
 use super::slides::SlideSpec;
 
@@ -17,24 +18,6 @@ pub const W43: u64 = 9_144_000;
 pub const W169: u64 = 12_192_000;
 /// Height of both.
 pub const H: u64 = 6_858_000;
-
-fn chart_type(kind: &str, warn: &mut Vec<String>) -> ChartType {
-    match kind.to_ascii_lowercase().as_str() {
-        "column" | "col" => ChartType::Bar,
-        "bar" => ChartType::BarHorizontal,
-        "line" => ChartType::Line,
-        "pie" => ChartType::Pie,
-        "doughnut" => ChartType::Doughnut,
-        "area" => ChartType::Area,
-        "stacked_column" => ChartType::BarStacked,
-        other => {
-            warn.push(format!(
-                "chart type `{other}` unknown; column used (column, bar, line, pie, doughnut, area)"
-            ));
-            ChartType::Bar
-        }
-    }
-}
 
 fn with_bullets(mut c: SlideContent, items: &[(u32, String)]) -> SlideContent {
     for (lvl, t) in items {
@@ -182,13 +165,12 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
         }
     }
     if let Some(ch) = &spec.chart {
-        let mut b = ChartBuilder::new(
-            ch.title.as_deref().unwrap_or(&title),
-            chart_type(&ch.kind, warn),
-        )
-        .categories(ch.categories.iter().map(String::as_str).collect())
-        .position(content_box.0, content_box.1)
-        .size(content_box.2, content_box.3);
+        // ppt-rs writes the frame and the part wiring; `chart::apply` writes the part itself, so the type here
+        // does not matter.
+        let mut b = ChartBuilder::new(ch.title.as_deref().unwrap_or(&title), ChartType::Bar)
+            .categories(ch.categories.iter().map(String::as_str).collect())
+            .position(content_box.0, content_box.1)
+            .size(content_box.2, content_box.3);
         for (name, vals) in &ch.series {
             b = b.add_series(ChartSeries::new(name, vals.clone()));
         }
@@ -219,6 +201,7 @@ pub fn create(
     let bytes = create_pptx_with_content(title, contents)
         .map_err(|e| FmtError::Other(format!("ppt-rs: {e}")))?;
     let mut p = Pkg::open(bytes)?;
+    chart::apply(&mut p, specs, warn)?;
     if wide {
         widen(&mut p)?;
     }

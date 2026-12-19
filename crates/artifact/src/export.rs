@@ -1521,9 +1521,7 @@ mod pipeline_tests {
             let a = state.record(&call_id).await.unwrap();
             assert_eq!(a.name, format!("Flow.{ext}"));
             let bytes = std::fs::read(&a.path).unwrap();
-            if ext == "docx" {
-                evidence("note.docx", &bytes);
-            }
+            evidence(&format!("note.{ext}"), &bytes);
             let back = read_back(&bytes, reader).await;
             let text = &back.markdown;
             for want in ["Flow", "Next", "one", "two.a", "Apples", "Qty"] {

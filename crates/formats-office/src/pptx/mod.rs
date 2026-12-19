@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::CreateReport;
 
 mod build;
+mod chart;
 mod pkg;
 mod read;
 mod slides;

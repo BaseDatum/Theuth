@@ -15,11 +15,12 @@ ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native
 # Picture dimensions and JPEG → PNG for docx (docx-rs names every image part .png); already
 # in the lockfile through docx-rs and the workspace (MIT OR Apache-2.0).
 image = { workspace = true, features = ["jpeg"] }
+# Rewrites the slide parts ppt-rs writes (literal, styled bullet text); ppt-rs's own zip 9.
+zip = { workspace = true, features = ["deflate"] }
 
 [dev-dependencies]
 tools = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-zip = { workspace = true, features = ["deflate"] }
 quick-xml = "0.42"
 
 [lints]
