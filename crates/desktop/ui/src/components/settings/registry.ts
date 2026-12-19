@@ -3,6 +3,7 @@ import { calendar } from '@/components/settings/categories/calendar'
 import { channels } from '@/components/settings/categories/channels'
 import { compute } from '@/components/settings/categories/compute'
 import { general } from '@/components/settings/categories/general'
+import { integrations } from '@/components/settings/categories/integrations'
 import { learning } from '@/components/settings/categories/learning'
 import { meetings } from '@/components/settings/categories/meetings'
 import { models } from '@/components/settings/categories/models'
@@ -20,11 +21,11 @@ import { supports, type Discovery } from '@/rpc/discovery'
 
 export { MOVED_TABS, TAB_IDS, type SettingsTabId, isTab }
 
-/** 188: the categories column, top to bottom. Compute (Sandbox VMs, Cloud nodes) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
+/** 188: the categories column, top to bottom. Compute (Sandbox VMs, Cloud nodes) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 255: Integrations (Microsoft 365) after Channels. 216: Plugins last. */
 // Built on first use, not at module init: the categories are imported consts (release chunk order).
 let categoriesCache: readonly SettingsCategory[] | undefined
 export const categories = (): readonly SettingsCategory[] =>
-  (categoriesCache ??= [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins])
+  (categoriesCache ??= [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, integrations, tools, plugins])
 
 /** A tab id and the category it belongs to. */
 export type Placed = { category: SettingsCategory; tab: SettingsTab }

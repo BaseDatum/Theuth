@@ -1,8 +1,10 @@
 //! The people tools (CONTRACT.md §3): the signed-in user's profile, directory search, one
 //! person's card with presence, and the org chart, over Microsoft Graph with the token Outlook on
 //! the web itself uses (the same calls as opencalendarcompanion's People app: its `$select` list,
-//! `/manager` walk and `directReports` paging, 500-person cap). Search falls back to Outlook's own
-//! people-suggestion API when Graph cannot search.
+//! `/manager` walk and `directReports` paging, 500-person cap). On the browser sign-in search
+//! falls back to Outlook's own people-suggestion API when Graph cannot search, and presence comes
+//! from Teams' presence service first; the direct sign-in has only Graph tokens, so it uses
+//! Graph alone (`/me/people`, `/users?$search`, `getPresencesByUserId`; design 255 §6.2).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +15,8 @@ use serde_json::{Map, Value, json};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
 use super::{ToolSpec, enc, finish, odata_str};
+use crate::BackendKind;
+use crate::backend::{Family, Route};
 use crate::client::{GraphClient, GraphError};
 use crate::token::{Resource, TokenError};
 
@@ -90,7 +94,10 @@ where
     Fut: Future<Output = Result<Value, GraphError>>,
 {
     match super::client() {
-        Ok(c) => finish(f(c).await),
+        Ok(c) => {
+            let kind = c.kind();
+            super::finish_on(kind, f(c).await)
+        }
         Err(e) => finish(Err(e)),
     }
 }
@@ -287,19 +294,22 @@ async fn presence(c: &GraphClient, id: &str) -> Option<Value> {
 }
 
 async fn presence_inner(c: &GraphClient, id: &str) -> Option<Value> {
-    let body = json!([{ "mri": format!("8:orgid:{id}") }]);
-    match c
-        .post_json(Resource::Presence, "/v1/presence/getpresence/", &body)
-        .await
-    {
-        Ok(v) => {
-            if let Some(p) = teams_presence(&v, id) {
-                return Some(p);
+    // The direct sign-in holds no Teams presence token: Graph only.
+    if !matches!(c.kind(), BackendKind::Direct) {
+        let body = json!([{ "mri": format!("8:orgid:{id}") }]);
+        match c
+            .post_json(Resource::Presence, "/v1/presence/getpresence/", &body)
+            .await
+        {
+            Ok(v) => {
+                if let Some(p) = teams_presence(&v, id) {
+                    return Some(p);
+                }
+                tracing::debug!(target: "m365", "Teams presence answered without an availability");
             }
-            tracing::debug!(target: "m365", "Teams presence answered without an availability");
-        }
-        Err(e) => {
-            tracing::info!(target: "m365", error = %e, "Teams presence unavailable; trying Graph")
+            Err(e) => {
+                tracing::info!(target: "m365", error = %e, "Teams presence unavailable; trying Graph")
+            }
         }
     }
     match c
@@ -455,6 +465,14 @@ pub async fn people_search(c: &GraphClient, args: PeopleSearchArgs) -> Result<Va
     }
 
     let mut via = "graph";
+    // Outlook's suggestions need an Outlook token, which only the browser sign-in has.
+    if lists.is_empty() && matches!(c.route(Family::PeopleSearch), Route::Graph) {
+        return Err(failures
+            .into_iter()
+            .next()
+            .map(|(_, e)| e)
+            .unwrap_or_else(|| GraphError::Other("Microsoft Graph people search failed".into())));
+    }
     if lists.is_empty() {
         tracing::info!(target: "m365", "Graph people search failed; trying Outlook people suggestions");
         match outlook_suggestions(c, &query, limit).await {

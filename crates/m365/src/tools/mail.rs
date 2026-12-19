@@ -1,7 +1,10 @@
-//! The `m365_mail*` tools (CONTRACT.md §3): the signed-in user's Outlook mailbox, read-only,
-//! through the Outlook REST API (`/api/v2.0`) — the API whose token Outlook on the web itself
-//! holds, so it is always scoped for mail (a Graph token captured from OWA need not carry
-//! `Mail.Read`). No send, move, delete or mark-read: every request is a GET.
+//! The `m365_mail*` tools (CONTRACT.md §3): the signed-in user's Outlook mailbox, read-only.
+//! On the browser sign-in through the Outlook REST API (`/api/v2.0`) — the API whose token
+//! Outlook on the web itself holds, so it is always scoped for mail (a Graph token captured from
+//! OWA need not carry `Mail.Read`); on the direct sign-in through Microsoft Graph
+//! (`/me/messages`, `/me/mailFolders`; [`Family::Mail`], design 255 §6.2), whose answers are
+//! reshaped by [`outlook_shape`] so both routes produce the same output. No send, move, delete or
+//! mark-read: every request is a GET.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -13,7 +16,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
+use super::calendar::outlook_shape;
 use super::{ToolSpec, enc, finish, local_time, odata_str, parse_time_arg, query_time};
+use crate::backend::{Family, Route};
 use crate::client::{GraphClient, GraphError};
 use crate::token::Resource;
 
@@ -48,8 +53,72 @@ const FOLDER_SELECT: &str =
     "DisplayName,ParentFolderId,ChildFolderCount,UnreadItemCount,TotalItemCount";
 const ATTACHMENT_SELECT: &str = "Name,Size,ContentType,IsInline";
 const PREFER_TEXT: (&str, &str) = ("Prefer", "outlook.body-content-type=\"text\"");
-/// Message ids that survive the user moving the message between tool calls.
+/// Message ids that survive the user moving the message between tool calls (the client sends
+/// it on every Graph request by itself).
 const PREFER_IMMUTABLE: (&str, &str) = ("Prefer", "IdType=\"ImmutableId\"");
+
+const GRAPH_LIST_SELECT: &str = "subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,\
+bodyPreview,webLink,conversationId";
+const GRAPH_READ_SELECT: &str = "subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,\
+receivedDateTime,sentDateTime,isRead,hasAttachments,importance,categories,webLink,conversationId,body";
+const GRAPH_THREAD_SELECT: &str = "subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,\
+hasAttachments,webLink,uniqueBody,bodyPreview";
+const GRAPH_FOLDER_SELECT: &str =
+    "displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
+const GRAPH_ATTACHMENT_SELECT: &str = "name,size,contentType,isInline";
+
+/// Where this client reads mail: Outlook REST (browser sign-in) or Graph (direct sign-in), with
+/// each route's spelling of paths, `$select` lists, filters and `Prefer` headers.
+#[derive(Clone, Copy)]
+struct Api {
+    res: Resource,
+    graph: bool,
+}
+
+impl Api {
+    fn of(c: &GraphClient) -> Self {
+        match c.route(Family::Mail) {
+            Route::Graph => Self {
+                res: Resource::Graph,
+                graph: true,
+            },
+            Route::OutlookRest => Self {
+                res: Resource::Outlook,
+                graph: false,
+            },
+        }
+    }
+
+    /// `outlook` on Outlook REST, `graph` on Graph.
+    fn pick(self, outlook: &'static str, graph: &'static str) -> &'static str {
+        if self.graph { graph } else { outlook }
+    }
+
+    /// The `Prefer` headers a message read sends: plain-text bodies when `text`; the immutable
+    /// id preference only on Outlook REST (the client adds it on Graph).
+    fn prefer(self, text: bool) -> &'static [(&'static str, &'static str)] {
+        match (self.graph, text) {
+            (false, true) => &[PREFER_TEXT, PREFER_IMMUTABLE],
+            (false, false) => &[PREFER_IMMUTABLE],
+            (true, true) => &[PREFER_TEXT],
+            (true, false) => &[],
+        }
+    }
+
+    /// A Graph answer in the Outlook shape; an Outlook answer as it is.
+    fn one(self, v: Value) -> Value {
+        if self.graph { outlook_shape(v) } else { v }
+    }
+
+    /// [`Self::one`] for a page of items.
+    fn all(self, items: Vec<Value>) -> Vec<Value> {
+        if self.graph {
+            items.into_iter().map(outlook_shape).collect()
+        } else {
+            items
+        }
+    }
+}
 
 /// This family's tools.
 #[must_use]
@@ -137,7 +206,10 @@ where
     Fut: Future<Output = Result<Value, GraphError>>,
 {
     match super::client() {
-        Ok(c) => finish(f(c).await),
+        Ok(c) => {
+            let kind = c.kind();
+            super::finish_on(kind, f(c).await)
+        }
         Err(e) => finish(Err(e)),
     }
 }
@@ -294,10 +366,13 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
     let query = non_empty(args.query.as_deref());
     let from = non_empty(args.from.as_deref());
     let from_address = from.filter(|f| is_address(f));
+    let api = Api::of(c);
+    let select = api.pick(LIST_SELECT, GRAPH_LIST_SELECT);
 
     let root = match non_empty(args.folder.as_deref()) {
         Some(f) => format!(
-            "/me/MailFolders/{}/messages",
+            "/me/{}/{}/messages",
+            api.pick("MailFolders", "mailFolders"),
             enc(&resolve_folder(c, f).await?)
         ),
         None => "/me/messages".to_owned(),
@@ -316,16 +391,16 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
             top
         };
         let path = format!(
-            "{root}?$search={}&$top={}&$select={LIST_SELECT}",
+            "{root}?$search={}&$top={}&$select={select}",
             enc(&format!("\"{kql}\"")),
             scan.min(MAX_TOP)
         );
-        tracing::debug!(target: "m365", mode = "search", scan, post, "mail search");
+        tracing::debug!(target: "m365", mode = "search", scan, post, graph = api.graph, "mail search");
         let page = c
-            .paged_with(Resource::Outlook, &path, scan, &[PREFER_IMMUTABLE])
+            .paged_with(api.res, &path, scan, api.prefer(false))
             .await?;
-        let matched: Vec<Value> = page
-            .items
+        let matched: Vec<Value> = api
+            .all(page.items)
             .into_iter()
             .filter(|m| {
                 let at = received(m);
@@ -338,32 +413,32 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
     } else {
         // `$orderby` needs its property first in `$filter` (else InefficientFilter), hence the
         // open lower bound when no `since` is given.
+        let received_at = api.pick("ReceivedDateTime", "receivedDateTime");
         let mut filter = format!(
-            "ReceivedDateTime ge {}",
+            "{received_at} ge {}",
             query_time(since.unwrap_or(DateTime::<Utc>::UNIX_EPOCH))
         );
         if let Some(u) = until {
-            filter.push_str(&format!(" and ReceivedDateTime lt {}", query_time(u)));
+            filter.push_str(&format!(" and {received_at} lt {}", query_time(u)));
         }
         if unread {
-            filter.push_str(" and IsRead eq false");
+            filter.push_str(api.pick(" and IsRead eq false", " and isRead eq false"));
         }
         if let Some(a) = from_address {
             filter.push_str(&format!(
-                " and From/EmailAddress/Address eq {}",
+                " and {} eq {}",
+                api.pick("From/EmailAddress/Address", "from/emailAddress/address"),
                 odata_str(a)
             ));
         }
         let path = format!(
-            "{root}?$filter={}&$orderby={}&$top={top}&$select={LIST_SELECT}",
+            "{root}?$filter={}&$orderby={}&$top={top}&$select={select}",
             enc(&filter),
-            enc("ReceivedDateTime desc")
+            enc(&format!("{received_at} desc"))
         );
-        tracing::debug!(target: "m365", mode = "filter", top, "mail search");
-        let page = c
-            .paged_with(Resource::Outlook, &path, top, &[PREFER_IMMUTABLE])
-            .await?;
-        (page.items, page.truncated)
+        tracing::debug!(target: "m365", mode = "filter", top, graph = api.graph, "mail search");
+        let page = c.paged_with(api.res, &path, top, api.prefer(false)).await?;
+        (api.all(page.items), page.truncated)
     };
     // Search pages can repeat an item across page boundaries.
     dedupe(&mut items);
@@ -491,13 +566,18 @@ pub async fn mail_read(c: &GraphClient, args: MailReadArgs) -> Result<Value, Gra
         return Err(bad_arg("`id` is empty"));
     }
     let base = format!("/me/messages/{}", enc(id));
+    let api = Api::of(c);
     let m = c
         .get_json_with(
-            Resource::Outlook,
-            &format!("{base}?$select={READ_SELECT}"),
-            &[PREFER_TEXT, PREFER_IMMUTABLE],
+            api.res,
+            &format!(
+                "{base}?$select={}",
+                api.pick(READ_SELECT, GRAPH_READ_SELECT)
+            ),
+            api.prefer(true),
         )
         .await?;
+    let m = api.one(m);
     let mut out = message_summary(&m);
     out.as_object_mut().map(|o| o.remove("preview"));
     for (key, field) in [
@@ -536,12 +616,15 @@ pub async fn mail_read(c: &GraphClient, args: MailReadArgs) -> Result<Value, Gra
     if m.get("HasAttachments").and_then(Value::as_bool) == Some(true) {
         let page = c
             .paged(
-                Resource::Outlook,
-                &format!("{base}/attachments?$select={ATTACHMENT_SELECT}"),
+                api.res,
+                &format!(
+                    "{base}/attachments?$select={}",
+                    api.pick(ATTACHMENT_SELECT, GRAPH_ATTACHMENT_SELECT)
+                ),
                 100,
             )
             .await?;
-        let list: Vec<Value> = page.items.iter().map(attachment_summary).collect();
+        let list: Vec<Value> = api.all(page.items).iter().map(attachment_summary).collect();
         out["attachments"] = list.into();
         out["attachments_hint"] =
             "save one with m365_mail_attachment {message_id: id, attachment_id}".into();
@@ -591,19 +674,20 @@ pub async fn mail_thread(c: &GraphClient, args: MailThreadArgs) -> Result<Value,
         return Err(bad_arg("`conversation_id` is empty"));
     }
     // No $orderby: Outlook refuses ConversationId filters ordered by date as too complex.
+    let api = Api::of(c);
     let path = format!(
-        "/me/messages?$filter={}&$top=50&$select={THREAD_SELECT}",
-        enc(&format!("ConversationId eq {}", odata_str(id)))
+        "/me/messages?$filter={}&$top=50&$select={}",
+        enc(&format!(
+            "{} eq {}",
+            api.pick("ConversationId", "conversationId"),
+            odata_str(id)
+        )),
+        api.pick(THREAD_SELECT, GRAPH_THREAD_SELECT)
     );
     let page = c
-        .paged_with(
-            Resource::Outlook,
-            &path,
-            MAX_THREAD,
-            &[PREFER_TEXT, PREFER_IMMUTABLE],
-        )
+        .paged_with(api.res, &path, MAX_THREAD, api.prefer(true))
         .await?;
-    let mut items = page.items;
+    let mut items = api.all(page.items);
     dedupe(&mut items);
     items.sort_by_key(received);
     let messages: Vec<Value> = items
@@ -666,13 +750,17 @@ struct FolderTree {
 
 /// Every folder, breadth first: the top level, then each folder with children.
 async fn folder_tree(c: &GraphClient) -> Result<FolderTree, GraphError> {
+    let api = Api::of(c);
+    let folders_path = api.pick("/me/MailFolders", "/me/mailFolders");
+    let select = api.pick(FOLDER_SELECT, GRAPH_FOLDER_SELECT);
     let top = c
         .paged(
-            Resource::Outlook,
-            &format!("/me/MailFolders?$top=100&$select={FOLDER_SELECT}"),
+            api.res,
+            &format!("{folders_path}?$top=100&$select={select}"),
             MAX_FOLDERS,
         )
         .await?;
+    let top_items = api.all(top.items);
     let mut truncated = top.truncated;
     let mut folders = Vec::new();
     let mut queue = VecDeque::new();
@@ -707,7 +795,7 @@ async fn folder_tree(c: &GraphClient) -> Result<FolderTree, GraphError> {
             total: f.get("TotalItemCount").and_then(Value::as_u64),
         });
     }
-    for f in &top.items {
+    for f in &top_items {
         add(f, None, &mut folders, &mut queue);
     }
     let mut requests = 0;
@@ -720,16 +808,17 @@ async fn folder_tree(c: &GraphClient) -> Result<FolderTree, GraphError> {
         let room = MAX_FOLDERS - folders.len();
         let page = c
             .paged(
-                Resource::Outlook,
+                api.res,
                 &format!(
-                    "/me/MailFolders/{}/childfolders?$top=100&$select={FOLDER_SELECT}",
-                    enc(&id)
+                    "{folders_path}/{}/{}?$top=100&$select={select}",
+                    enc(&id),
+                    api.pick("childfolders", "childFolders")
                 ),
                 room,
             )
             .await?;
         truncated |= page.truncated;
-        for f in &page.items {
+        for f in &api.all(page.items) {
             add(f, Some(&path), &mut folders, &mut queue);
         }
     }
@@ -814,13 +903,18 @@ pub async fn mail_attachment(
         ));
     }
     let base = format!("/me/messages/{}/attachments/{}", enc(mid), enc(aid));
+    let api = Api::of(c);
     // Metadata first, so an oversized attachment is refused before its bytes are downloaded.
     let meta = c
         .get_json(
-            Resource::Outlook,
-            &format!("{base}?$select={ATTACHMENT_SELECT}"),
+            api.res,
+            &format!(
+                "{base}?$select={}",
+                api.pick(ATTACHMENT_SELECT, GRAPH_ATTACHMENT_SELECT)
+            ),
         )
         .await?;
+    let meta = api.one(meta);
     let kind = attachment_kind(&meta);
     let name = non_empty(str_at(&meta, &["Name"]))
         .unwrap_or("attachment")
@@ -832,7 +926,8 @@ pub async fn mail_attachment(
     }
 
     if kind == AttachmentKind::Reference {
-        let full = c.get_json(Resource::Outlook, &base).await?;
+        // Graph v1.0 reference attachments carry no `sourceUrl`: that route ends in the error below.
+        let full = api.one(c.get_json(api.res, &base).await?);
         out["kind"] = "link".into();
         match safe_link(str_at(&full, &["SourceUrl"])) {
             Some(u) => out["url"] = u.into(),
@@ -853,11 +948,7 @@ pub async fn mail_attachment(
     let (bytes, content_type, file_name) = match kind {
         AttachmentKind::Item => {
             let (ct, bytes) = c
-                .get_bytes(
-                    Resource::Outlook,
-                    &format!("{base}/$value"),
-                    "message/rfc822, */*",
-                )
+                .get_bytes(api.res, &format!("{base}/$value"), "message/rfc822, */*")
                 .await?;
             let ct = if ct.starts_with("application/octet-stream") {
                 "message/rfc822".to_owned()
@@ -872,7 +963,7 @@ pub async fn mail_attachment(
             (bytes, ct, file)
         }
         AttachmentKind::File | AttachmentKind::Reference => {
-            let full = c.get_json(Resource::Outlook, &base).await?;
+            let full = api.one(c.get_json(api.res, &base).await?);
             let b64 = str_at(&full, &["ContentBytes"]).ok_or_else(|| {
                 bad_arg("Outlook returned the attachment without its content (ContentBytes)")
             })?;

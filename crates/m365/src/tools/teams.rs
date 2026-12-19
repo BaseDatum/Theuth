@@ -25,6 +25,8 @@ use serde_json::{Map, Value, json};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
 use super::{ToolSpec, enc, finish, local_time, odata_str};
+use crate::BackendKind;
+use crate::backend::{Family, Route};
 use crate::client::{GraphClient, GraphError};
 use crate::token::Resource;
 
@@ -218,7 +220,7 @@ macro_rules! read_only_tool {
 
             async fn call(&self, args: $args, _: ToolCx) -> anyhow::Result<ToolOutput> {
                 Ok(match super::client() {
-                    Ok(c) => finish($f(&c, args).await),
+                    Ok(c) => $crate::tools::finish_on(c.kind(), $f(&c, args).await),
                     Err(e) => finish(Err(e)),
                 })
             }
@@ -451,7 +453,16 @@ pub async fn explain(c: &GraphClient, e: GraphError, need: &Need) -> GraphError 
                 code = code.as_deref().unwrap_or("-"),
                 "Microsoft refused a Teams request (403)"
             );
-            forbidden_message(need, has, &message)
+            if matches!(c.kind(), BackendKind::Direct) {
+                // The direct sign-in has no Teams-on-the-web route to suggest instead.
+                let mut direct = *need;
+                if direct.instead.contains("on the web") {
+                    direct.instead = DIRECT_INSTEAD;
+                }
+                forbidden_message(&direct, DIRECT_HOLDER, has, &message)
+            } else {
+                forbidden_message(need, need.holder(), has, &message)
+            }
         }
         404 => format!("{} (Microsoft said: {message})", need.not_found),
         _ => message,
@@ -464,9 +475,15 @@ pub async fn explain(c: &GraphClient, e: GraphError, need: &Need) -> GraphError 
     }
 }
 
-fn forbidden_message(need: &Need, has: Option<bool>, ms: &str) -> String {
+/// Whose token a 403 names on the direct sign-in ([`Need::holder`] on the browser sign-in).
+const DIRECT_HOLDER: &str = "theuth's direct Microsoft 365 sign-in";
+
+/// What the user can do instead on the direct sign-in when a Teams call is refused.
+const DIRECT_INSTEAD: &str = "Open it in Teams (the meeting's Recap tab), or read the meeting chat with \
+     m365_chat_messages.";
+
+fn forbidden_message(need: &Need, holder: &str, has: Option<bool>, ms: &str) -> String {
     let scope = need.scopes[0];
-    let holder = need.holder();
     if ms.to_ascii_lowercase().contains("disabled for this tenant") {
         return format!(
             "a tenant administrator has turned off Microsoft Graph access for {} (Microsoft said: \
@@ -653,19 +670,36 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The Teams join URL of an Outlook event, and a compact `{id, subject, start, end}` of it.
+/// The Teams join URL of a calendar event (Outlook REST, or Graph on the direct sign-in), and a
+/// compact `{id, subject, start, end}` of it.
 async fn event_join_url(c: &GraphClient, id: &str) -> Result<(String, Value), GraphError> {
-    let path = format!(
-        "/me/events/{}?$select=Subject,Start,End,IsOnlineMeeting,OnlineMeeting,OnlineMeetingUrl,Body",
-        enc(id)
-    );
+    let graph = matches!(c.route(Family::Calendar), Route::Graph);
+    let (res, select) = if graph {
+        (
+            Resource::Graph,
+            "subject,start,end,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,body",
+        )
+    } else {
+        (
+            Resource::Outlook,
+            "Subject,Start,End,IsOnlineMeeting,OnlineMeeting,OnlineMeetingUrl,Body",
+        )
+    };
+    let path = format!("/me/events/{}?$select={select}", enc(id));
     let e = c
         .get_json_with(
-            Resource::Outlook,
+            res,
             &path,
             &[("Prefer", "outlook.body-content-type=\"text\"")],
         )
         .await
+        .map(|e| {
+            if graph {
+                super::calendar::outlook_shape(e)
+            } else {
+                e
+            }
+        })
         .map_err(|e| match e {
             GraphError::Http {
                 status: 404,
@@ -1087,6 +1121,63 @@ fn meeting_refs<'a>(
     Ok((chat, meeting))
 }
 
+/// Whether the Teams-on-the-web route (Substrate) can run: the direct sign-in has Graph tokens
+/// only, so its transcript and recording tools go through Graph by meeting id.
+fn teams_route(c: &GraphClient) -> bool {
+    !matches!(c.kind(), BackendKind::Direct)
+}
+
+/// The online meeting id of meeting chat `chat_id`, through Graph: the chat's
+/// `onlineMeetingInfo.joinWebUrl`, then the `onlineMeeting` with that join URL. Used on the
+/// direct sign-in when only a `chat_id` is given.
+async fn meeting_id_for_chat(c: &GraphClient, chat_id: &str) -> Result<String, GraphError> {
+    let chat = graph_get(
+        c,
+        &format!("/chats/{}?$select=onlineMeetingInfo", enc(chat_id)),
+        &NEED_CHATS,
+    )
+    .await?;
+    let join = str_at(&chat, "/onlineMeetingInfo/joinWebUrl").ok_or_else(|| {
+        bad_arg(format!(
+            "the chat `{chat_id}` is not a Teams meeting chat, so it has no transcripts or \
+             recordings (meeting chat ids come from m365_meeting_lookup)"
+        ))
+    })?;
+    let path = format!(
+        "/me/onlineMeetings?$filter={}",
+        enc(&format!("JoinWebUrl eq {}", odata_str(join)))
+    );
+    let page = graph_get(c, &path, &NEED_MEETING).await?;
+    page.get("value")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|m| str_at(m, "/id"))
+        .map(str::to_owned)
+        .ok_or_else(|| GraphError::Http {
+            status: 404,
+            code: Some("NotFound".into()),
+            message: format!(
+                "{} (the meeting chat's join URL matched no online meeting)",
+                NEED_MEETING.not_found
+            ),
+            request_id: None,
+        })
+}
+
+/// The meeting id of the Graph route: `meeting`, else looked up from `chat` (one of the two is
+/// always present after [`meeting_refs`]).
+async fn graph_meeting_id(
+    c: &GraphClient,
+    chat: Option<&str>,
+    meeting: Option<&str>,
+) -> Result<String, GraphError> {
+    match (meeting, chat) {
+        (Some(m), _) => Ok(m.to_owned()),
+        (None, Some(chat)) => meeting_id_for_chat(c, chat).await,
+        (None, None) => Err(bad_arg("pass the meeting's `chat_id` or `meeting_id`")),
+    }
+}
+
 /// The Graph route failed: when the Teams route failed first, say what each one answered.
 fn after_teams(teams: Option<GraphError>, graph: GraphError) -> GraphError {
     match teams {
@@ -1106,7 +1197,7 @@ pub async fn meeting_transcripts(
 ) -> Result<Value, GraphError> {
     let (chat, meeting) = meeting_refs(args.chat_id.as_deref(), args.meeting_id.as_deref())?;
     let mut teams_failed = None;
-    if let Some(chat) = chat {
+    if let Some(chat) = chat.filter(|_| teams_route(c)) {
         match working_set(c, chat).await {
             Ok(items) => {
                 let list: Vec<Value> = items
@@ -1133,7 +1224,8 @@ pub async fn meeting_transcripts(
             Err(e) => return Err(e),
         }
     }
-    let id = meeting.unwrap_or_default();
+    let id = graph_meeting_id(c, chat, meeting).await?;
+    let id = id.as_str();
     let (items, truncated) = match artifacts(c, id, "transcripts", &NEED_TRANSCRIPTS).await {
         Ok(r) => r,
         Err(e) => return Err(after_teams(teams_failed, e)),
@@ -1153,7 +1245,7 @@ pub async fn meeting_recordings(
 ) -> Result<Value, GraphError> {
     let (chat, meeting) = meeting_refs(args.chat_id.as_deref(), args.meeting_id.as_deref())?;
     let mut teams_failed = None;
-    if let Some(chat) = chat {
+    if let Some(chat) = chat.filter(|_| teams_route(c)) {
         match working_set(c, chat).await {
             Ok(items) => {
                 let list: Vec<Value> = items.iter().map(|i| recording_summary(i, false)).collect();
@@ -1179,9 +1271,9 @@ pub async fn meeting_recordings(
             Err(e) => return Err(e),
         }
     }
-    let id = meeting.unwrap_or_default();
-    match artifacts(c, id, "recordings", &NEED_RECORDINGS).await {
-        Ok((items, truncated)) => Ok(artifact_list(id, "recordings", &items, truncated)),
+    let id = graph_meeting_id(c, chat, meeting).await?;
+    match artifacts(c, &id, "recordings", &NEED_RECORDINGS).await {
+        Ok((items, truncated)) => Ok(artifact_list(&id, "recordings", &items, truncated)),
         Err(e) => Err(after_teams(teams_failed, e)),
     }
 }
@@ -1205,7 +1297,7 @@ pub async fn meeting_transcript(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let mut teams_failed = None;
-    if let Some(chat) = chat {
+    if let Some(chat) = chat.filter(|_| teams_route(c)) {
         match teams_transcript(c, chat, wanted, window_args).await {
             Ok(v) => return Ok(v),
             Err(e) if meeting.is_some() => {
@@ -1215,8 +1307,8 @@ pub async fn meeting_transcript(
             Err(e) => return Err(e),
         }
     }
-    let id = meeting.unwrap_or_default();
-    graph_transcript(c, id, wanted, window_args)
+    let id = graph_meeting_id(c, chat, meeting).await?;
+    graph_transcript(c, &id, wanted, window_args)
         .await
         .map_err(|e| after_teams(teams_failed, e))
 }
@@ -2102,13 +2194,31 @@ mod tests {
 
     #[test]
     fn forbidden_messages_name_the_permission() {
-        let m = forbidden_message(&NEED_TRANSCRIPTS, Some(false), "Insufficient privileges");
+        let m = forbidden_message(
+            &NEED_TRANSCRIPTS,
+            NEED_TRANSCRIPTS.holder(),
+            Some(false),
+            "Insufficient privileges",
+        );
         assert!(m.contains("OnlineMeetingTranscript.Read.All"), "{m}");
         assert!(m.contains("does not carry it"), "{m}");
-        let m = forbidden_message(&NEED_ATTENDANCE, Some(true), "Forbidden");
+        assert!(m.contains("Outlook on the web"), "{m}");
+        let m = forbidden_message(&NEED_TRANSCRIPTS, DIRECT_HOLDER, Some(false), "Forbidden");
+        assert!(
+            m.contains("the token theuth's direct Microsoft 365 sign-in holds"),
+            "{m}"
+        );
+        assert!(!m.contains("Outlook on the web"), "{m}");
+        let m = forbidden_message(
+            &NEED_ATTENDANCE,
+            NEED_ATTENDANCE.holder(),
+            Some(true),
+            "Forbidden",
+        );
         assert!(m.contains("not the meeting organizer"), "{m}");
         let m = forbidden_message(
             &NEED_TRANSCRIPTS,
+            NEED_TRANSCRIPTS.holder(),
             None,
             "Graph API access to transcripts is disabled for this tenant.",
         );

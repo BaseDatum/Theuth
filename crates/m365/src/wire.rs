@@ -82,6 +82,40 @@ impl wire::WireEvent for M365SigninShow {
     const EXPOSURE: wire::Exposure = wire::Exposure::Internal;
 }
 
+/// Event `m365.token-cancel` (engine → desktop, additive; fix plan F8): the tool call that made
+/// request `id` was cancelled before an answer. Drop that request's waiter; when nothing of the
+/// site waits any more and the sign-in window is not visible, stop the load (a visible window is
+/// left alone: the user may be mid-sign-in). Later answers for `id` are refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct M365TokenCancel {
+    /// The cancelled request.
+    pub id: M365TokenRequestId,
+    /// Its resource (logs; the id alone identifies it).
+    pub resource: Resource,
+}
+
+impl wire::WireEvent for M365TokenCancel {
+    const TOPIC: &'static str = "m365.token-cancel";
+    /// An engine-to-shell request, not an event of the world.
+    const EXPOSURE: wire::Exposure = wire::Exposure::Internal;
+}
+
+/// Event `m365.signed-in` (engine → listeners, additive; fix plan F5): the user signed in
+/// explicitly (RPC `m365_signin_reset`), so the sign-in latch was lifted. Carries no token;
+/// listeners re-read `m365_status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct M365SignedIn {}
+
+impl wire::WireEvent for M365SignedIn {
+    const TOPIC: &'static str = "m365.signed-in";
+    /// Engine state for the owner's shells, not an event of the world.
+    const EXPOSURE: wire::Exposure = wire::Exposure::Internal;
+}
+
 /// Why the desktop could not produce a token ([`M365TokenAnswer::Failed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

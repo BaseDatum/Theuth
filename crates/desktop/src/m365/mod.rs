@@ -22,12 +22,18 @@
 //! not name another resource and it is not the token Microsoft last rejected ([`broker`]). The log says
 //! where each token came from, its resource, expiry and tenant, never the token.
 //!
-//! Navigation: the top frame may load Outlook, Teams, Microsoft sign-in, `about:`, and, while a sign-in is
-//! in progress (the current page is a Microsoft sign-in page or a hop reached from one), the https pages of
-//! a federated identity provider. Anything else is refused and, when the window is on screen, opened in the
-//! system browser. On Windows `on_navigation` sees top-level navigations only; on macOS and Linux it also
-//! sees subframes (with no frame flag), so there it refuses only non-web schemes and the top-level rule runs
-//! when a page load starts ([`on_page_load`]), sending a refused page back.
+//! Navigation ([`top_level_decision`]): the top frame may load Outlook, Teams, Microsoft sign-in, `about:`,
+//! and the https pages of a federated identity provider while a sign-in is in progress: the current page is a
+//! Microsoft sign-in page or a hop reached from one, or the page moves away from the site's own page while a
+//! token is awaited (on macOS a server redirect Microsoft sign-in → IdP commits once, at the IdP), or the
+//! origin is one a sign-in passed through on its way to a token earlier this session. Anything else is
+//! refused and never handed to the system browser (a refused load is the page navigating itself); a second
+//! refusal of one origin in a load, or three in 30 s, stops the sign-in with a reason until the user signs in
+//! explicitly ([`note_refusal`]). An OAuth error redirect stops it too ([`oauth_error`]). Only a pop-up the
+//! user sees opens in the system browser, rate-limited ([`OpenLimiter`]). On Windows `on_navigation` sees
+//! top-level navigations only; on macOS and Linux it also sees subframes (with no frame flag), so there it
+//! refuses only non-web schemes and the top-level rule runs when a page load starts ([`on_page_load`]),
+//! sending a refused page back.
 //!
 //! The engine asks for tokens over the shell's own owner WebSocket ([`engine`]).
 
@@ -38,8 +44,9 @@ mod origins;
 #[cfg(windows)]
 mod windows;
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PageLoadPayload};
@@ -147,23 +154,36 @@ const WAIT_FOR: Duration = Duration::from_secs(45);
 const SIGN_IN_SETTLE: Duration = Duration::from_secs(3);
 /// Unload a page (about:blank) after this long without a request.
 const IDLE_UNLOAD: Duration = Duration::from_secs(120);
+/// F2: this many refused top-level loads of any origin within [`REFUSAL_WINDOW`] are a loop.
+const REFUSALS_IN_WINDOW: usize = 3;
+const REFUSAL_WINDOW: Duration = Duration::from_secs(30);
+/// F3: the system browser opens at most once per origin per [`OPEN_WINDOW`], and this often in all.
+const OPENS_PER_WINDOW: usize = 3;
+const OPEN_WINDOW: Duration = Duration::from_secs(60);
 
 const CAPTURE_JS: &str = include_str!("capture.js");
 
 /// What the user reads when a wait ends without a token.
-const NEEDS_SIGN_IN: &str = "Open theuth desktop and sign in to Microsoft 365 in its sign-in window (or Settings › Tools › Browser › Microsoft 365 › Sign in), then try again.";
-const CANCELLED: &str = "Microsoft 365 sign-in was cancelled (the sign-in window was closed). Sign in from theuth Settings › Tools › Browser › Microsoft 365, then try again.";
-const SIGNED_OUT: &str = "Signed out of Microsoft 365. Sign in from theuth Settings › Tools › Browser › Microsoft 365, then try again.";
+const NEEDS_SIGN_IN: &str = "Open theuth desktop and sign in to Microsoft 365 in its sign-in window (or Settings › Integrations › Microsoft 365 › Sign in), then try again.";
+const CANCELLED: &str = "Microsoft 365 sign-in was cancelled (the sign-in window was closed). Sign in from theuth Settings › Integrations › Microsoft 365, then try again.";
+const SIGNED_OUT: &str = "Signed out of Microsoft 365. Sign in from theuth Settings › Integrations › Microsoft 365, then try again.";
 
 /// Managed state: the token broker and the windows' state, behind one lock never held across `.await`.
 pub(crate) struct M365 {
     inner: Mutex<Inner>,
+    /// The live engine connection (`engine.rs`), for owner RPCs outside a token request (`m365_signin_reset`).
+    engine: Mutex<Option<engine::Rpc>>,
 }
 
 struct Inner {
     broker: Broker,
     cloud: &'static Cloud,
     sites: [SiteState; 2],
+    /// Origins of identity providers a sign-in passed through on its way to a captured token, for the
+    /// process lifetime: their pages may load at the top level without a Microsoft hop first (F1).
+    idps: HashSet<String>,
+    /// System-browser opens (F3).
+    opens: OpenLimiter,
 }
 
 /// One window's state.
@@ -176,6 +196,13 @@ struct SiteState {
     loaded: bool,
     /// The current top-level page is a sign-in page or a federated hop reached from one.
     signing_in: bool,
+    /// The last top-level page allowed to load (F1: leaving the site's own page while a token is awaited
+    /// is a sign-in).
+    prev_page: Option<Url>,
+    /// Identity-provider origins this sign-in passed through; learned into [`Inner::idps`] with a token.
+    hops: Vec<String>,
+    /// Refused top-level loads of the current load (F2).
+    refusals: Refusals,
     /// Counts top-level page loads, so a delayed check knows whether the page moved on.
     page_loads: u64,
     /// Bumped by every request and capture; the idle timer only unloads when it is unchanged.
@@ -193,6 +220,9 @@ impl SiteState {
             visible: false,
             loaded: false,
             signing_in: false,
+            prev_page: None,
+            hops: Vec::new(),
+            refusals: Refusals::default(),
             page_loads: 0,
             idle_gen: 0,
             script_reports: 0,
@@ -225,8 +255,62 @@ impl Default for M365 {
                     SiteState::new(owa),
                     SiteState::new(Url::parse(TEAMS_URL).expect("Teams URL")),
                 ],
+                idps: HashSet::new(),
+                opens: OpenLimiter::default(),
             }),
+            engine: Mutex::new(None),
         }
+    }
+}
+
+/// Refused top-level loads of one load (F2).
+#[derive(Default)]
+struct Refusals {
+    by_origin: HashMap<String, u32>,
+    recent: VecDeque<Instant>,
+}
+
+/// What [`note_refusal`] decided.
+#[derive(Debug, PartialEq, Eq)]
+enum RefusalVerdict {
+    /// Send the page back to the site's page (macOS, Linux) or just cancel it (Windows).
+    Back,
+    /// A redirect loop: stop the sign-in ([`stop_sign_in`]).
+    Stop,
+}
+
+/// Count a refused top-level load of `origin`: the second of one origin in a load, or the
+/// [`REFUSALS_IN_WINDOW`]th of any within [`REFUSAL_WINDOW`], is a loop.
+fn note_refusal(st: &mut SiteState, origin: &str, now: Instant) -> RefusalVerdict {
+    let r = &mut st.refusals;
+    let same = r.by_origin.entry(origin.to_owned()).or_default();
+    *same += 1;
+    let same = *same;
+    r.recent
+        .retain(|t| now.saturating_duration_since(*t) < REFUSAL_WINDOW);
+    r.recent.push_back(now);
+    if same >= 2 || r.recent.len() >= REFUSALS_IN_WINDOW {
+        RefusalVerdict::Stop
+    } else {
+        RefusalVerdict::Back
+    }
+}
+
+/// System-browser opens: at most one per origin and [`OPENS_PER_WINDOW`] in all per [`OPEN_WINDOW`] (F3).
+#[derive(Default)]
+struct OpenLimiter {
+    opened: VecDeque<(String, Instant)>,
+}
+
+impl OpenLimiter {
+    fn allow(&mut self, origin: &str, now: Instant) -> bool {
+        self.opened
+            .retain(|(_, t)| now.saturating_duration_since(*t) < OPEN_WINDOW);
+        if self.opened.len() >= OPENS_PER_WINDOW || self.opened.iter().any(|(o, _)| o == origin) {
+            return false;
+        }
+        self.opened.push_back((origin.to_owned(), now));
+        true
     }
 }
 
@@ -306,6 +390,15 @@ fn expiry_text(exp: i64, now: i64) -> String {
 fn origin_of(url: &Url) -> String {
     match url.scheme() {
         "http" | "https" => url.origin().ascii_serialization(),
+        other => format!("{other}:"),
+    }
+}
+
+/// Origin and path of `url` for the log (no query, fragment or userinfo): an IdP hop's path says which step
+/// of its flow it was (`/login/agentlessDsso/auth`).
+fn origin_path(url: &Url) -> String {
+    match url.scheme() {
+        "http" | "https" => format!("{}{}", url.origin().ascii_serialization(), url.path()),
         other => format!("{other}:"),
     }
 }
@@ -498,6 +591,12 @@ pub(crate) fn on_token<R: Runtime>(
             let hide = state.visible;
             state.set_visible(false);
             state.signing_in = false;
+            // The sign-in that led here worked: its identity providers may load directly next time (F1).
+            for idp in std::mem::take(&mut state.hops) {
+                if inner.idps.insert(idp.clone()) {
+                    tracing::info!(?site, %idp, "m365: learned an identity provider of this sign-in");
+                }
+            }
             let pending = inner.broker.pending_on(site);
             drop(inner);
             if hide {
@@ -678,6 +777,8 @@ pub(crate) fn load<R: Runtime>(app: &AppHandle<R>, site: Site) -> Result<(), Str
             return Ok(());
         }
         state.loaded = true;
+        state.refusals = Refusals::default();
+        state.hops.clear();
         let url = state.url.clone();
         (inner.broker.begin_load(site), url)
     };
@@ -741,10 +842,10 @@ pub(crate) fn load<R: Runtime>(app: &AppHandle<R>, site: Site) -> Result<(), Str
 }
 
 /// Show `site`'s window centred for the user to sign in, loading its page when it is not loaded.
+/// Shows only: an automatic prompt never lifts a block ([`explicit_sign_in`] does, F4).
 pub(crate) fn show_for_sign_in<R: Runtime>(app: &AppHandle<R>, site: Site, why: &str) {
     let needs_load = {
         let mut inner = lock(app);
-        inner.broker.allow_retry();
         let state = inner.site(site);
         state.idle_gen += 1;
         let needs_load = !state.loaded;
@@ -770,8 +871,18 @@ pub(crate) fn show_for_sign_in<R: Runtime>(app: &AppHandle<R>, site: Site, why: 
     emit_status(app);
 }
 
-/// The engine's Inbox action: show the window of each site a request waits on (Outlook when none).
+/// The user asked to sign in (Settings › Sign in or Switch account, the Inbox action): lift the block of a
+/// failed sign-in here (F4) and the engine's sign-in latch (`m365_signin_reset`, F5). The automatic prompts
+/// do neither.
+fn explicit_sign_in<R: Runtime>(app: &AppHandle<R>) {
+    lock(app).broker.allow_retry();
+    engine::signin_reset(app);
+}
+
+/// The engine's Inbox action: show the window of each site a request waits on (Outlook when none). An
+/// explicit sign-in.
 pub(crate) fn show_waiting<R: Runtime>(app: &AppHandle<R>, why: &str) {
+    explicit_sign_in(app);
     let waiting: Vec<Site> = {
         let mut inner = lock(app);
         Site::ALL
@@ -852,16 +963,173 @@ fn open_outside<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &str) {
         );
         return;
     }
-    tracing::info!(to = %origin_of(url), "m365: {what} opens in the system browser");
+    let origin = origin_of(url);
+    if !lock(app).opens.allow(&origin, Instant::now()) {
+        tracing::info!(to = %origin, "m365: dropped {what} to the system browser (at most once per site and three times a minute)");
+        return;
+    }
+    tracing::info!(to = %origin, "m365: {what} opens in the system browser");
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
         tracing::warn!(error = %e, "m365: could not open the system browser");
     }
 }
 
-/// The top-level rule: Outlook, Teams, Microsoft sign-in and `about:` always; any https page while a
-/// sign-in is in progress (a federated identity provider reached from Microsoft sign-in).
-fn top_level_allowed(cloud: &Cloud, signing_in: bool, url: &Url) -> bool {
-    cloud.may_navigate(url) || (signing_in && url.scheme() == "https")
+/// What a window's state says about a top-level navigation ([`top_level_decision`]).
+struct NavState<'a> {
+    signing_in: bool,
+    /// A token request of the site is pending.
+    pending: bool,
+    visible: bool,
+    /// The last top-level page allowed to load.
+    prev: Option<&'a Url>,
+    /// Identity providers learned this session ([`Inner::idps`]).
+    idps: &'a HashSet<String>,
+}
+
+/// [`top_level_decision`]'s verdict; `signing_in` is the window's sign-in state once the page loads.
+#[derive(Debug, PartialEq, Eq)]
+enum TopLevel {
+    Allow { signing_in: bool },
+    Refuse,
+}
+
+/// The top-level rule, in order: Outlook, Teams, Microsoft sign-in and `about:` always; any https page while
+/// a sign-in is in progress; an https page reached from the site's own page while a token is awaited (a
+/// server redirect Microsoft sign-in → IdP commits once, at the IdP, on macOS: F1); an https page of an
+/// identity provider learned this session. Token capture stays pinned to the site's own pages
+/// ([`Cloud::classify`]), so an IdP page never supplies a token.
+fn top_level_decision(cloud: &Cloud, site: Site, st: &NavState<'_>, url: &Url) -> TopLevel {
+    let https = url.scheme() == "https";
+    if cloud.may_navigate(url) {
+        return TopLevel::Allow {
+            signing_in: cloud.is_sign_in(url)
+                || (st.signing_in && https && !cloud.is_page(site, url)),
+        };
+    }
+    if !https {
+        return TopLevel::Refuse;
+    }
+    let from_page = st.prev.is_some_and(|p| cloud.is_page(site, p));
+    if st.signing_in
+        || (from_page && (st.pending || st.visible))
+        || st.idps.contains(&origin_of(url))
+    {
+        TopLevel::Allow { signing_in: true }
+    } else {
+        TopLevel::Refuse
+    }
+}
+
+/// The OAuth / OpenID Connect error a top-level URL carries in its query or fragment (`error` and
+/// `error_description`), as a short reason with the AADSTS code: `None` when there is none, or when it only
+/// says the user must interact (the window's own prompt handles that).
+///
+/// TODO(fix plan F7, security review first): recognise an identity provider's own 403 page (Okta and the like) by its
+/// content. That needs a page script on IdP origins, which widens `capabilities/m365.json`; until it is reviewed, the
+/// refusal loop breaker (F2) is what stops such a loop.
+fn oauth_error(url: &Url) -> Option<String> {
+    let pairs = |u: &Url| {
+        let (mut error, mut description) = (None, None);
+        for (k, v) in u.query_pairs() {
+            match &*k {
+                "error" => error = Some(v.into_owned()),
+                "error_description" => description = Some(v.into_owned()),
+                _ => {}
+            }
+        }
+        Some((error?, description?))
+    };
+    let (error, description) = pairs(url).or_else(|| {
+        let mut f = url.clone();
+        f.set_query(url.fragment());
+        pairs(&f)
+    })?;
+    // Page-supplied text: keep an OAuth error code's characters only.
+    let error: String = error
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(64)
+        .collect();
+    if error.is_empty()
+        || matches!(
+            error.as_str(),
+            "interaction_required" | "login_required" | "consent_required"
+        )
+    {
+        return None;
+    }
+    let code = description.find("AADSTS").map(|i| {
+        description[i..]
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .take(16)
+            .collect::<String>()
+    });
+    Some(match code {
+        Some(code) => format!("Microsoft sign-in returned {error}: {code}"),
+        None => format!("Microsoft sign-in returned {error}"),
+    })
+}
+
+/// The sign-in cannot go on in the window (a redirect loop, an error redirect): end every wait with `why`
+/// and refuse new ones until an explicit sign-in (F2, F7), stop the page and hide the window.
+fn stop_sign_in<R: Runtime>(app: &AppHandle<R>, site: Site, why: &str) {
+    let (first, hide) = {
+        let mut inner = lock(app);
+        let first = inner.broker.block(Failure::Other(why.to_owned()));
+        let state = inner.site(site);
+        let hide = state.visible;
+        state.set_visible(false);
+        state.loaded = false;
+        state.signing_in = false;
+        (first, hide)
+    };
+    if first {
+        tracing::warn!(?site, "m365: sign-in stopped: {why}");
+    }
+    if let Some(w) = app.get_webview_window(site.label()) {
+        if hide {
+            log_err(w.hide(), "hide");
+        }
+        log_err(w.navigate(blank()), "navigate about:blank");
+    }
+    emit_status(app);
+}
+
+/// A top-level page of `site` was refused. Never handed to the system browser: the page navigated itself
+/// (a redirect or a script), the user did not click. `go_back` (macOS, Linux, where the page already
+/// committed): send the window back to the site's page, unless this is a loop ([`note_refusal`]).
+fn on_refused<R: Runtime>(app: &AppHandle<R>, site: Site, url: &Url, go_back: bool) {
+    let (verdict, back) = {
+        let mut inner = lock(app);
+        let state = inner.site(site);
+        let verdict = note_refusal(state, &origin_of(url), Instant::now());
+        let back = if state.loaded {
+            state.url.clone()
+        } else {
+            blank()
+        };
+        (verdict, back)
+    };
+    tracing::info!(?site, to = %origin_path(url), ?verdict, "m365: refused a top-level page");
+    match verdict {
+        RefusalVerdict::Stop => {
+            let host = url.host_str().map_or_else(|| origin_of(url), str::to_owned);
+            stop_sign_in(
+                app,
+                site,
+                &format!(
+                    "Microsoft 365 sign-in was redirected to {host}, which theuth's sign-in window could not follow. Open theuth Settings › Integrations › Microsoft 365 and press Sign in."
+                ),
+            );
+        }
+        RefusalVerdict::Back if go_back => {
+            if let Some(w) = app.get_webview_window(site.label()) {
+                log_err(w.navigate(back), "navigate back");
+            }
+        }
+        RefusalVerdict::Back => {}
+    }
 }
 
 /// A top-level page of a cloud, proxy or account kind m365 tools cannot use: end every wait with the
@@ -873,6 +1141,7 @@ fn refuse_unsupported<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     let first = lock(app).broker.block(Failure::Other(why.to_owned()));
     if first {
         tracing::warn!(page = %origin_of(url), "m365: unsupported Microsoft 365 setup: {why}");
+        emit_status(app);
     }
     true
 }
@@ -883,22 +1152,38 @@ fn on_navigation<R: Runtime>(app: &AppHandle<R>, site: Site, url: &Url) -> bool 
         if refuse_unsupported(app, url) {
             return false;
         }
-        let (allowed, visible) = {
-            let mut inner = lock(app);
+        let decision = {
+            let mut guard = lock(app);
+            let inner = &mut *guard;
             let cloud = inner.cloud;
-            let state = inner.site(site);
-            (
-                top_level_allowed(cloud, state.signing_in, url),
-                state.visible,
-            )
-        };
-        if !allowed {
-            tracing::info!(?site, to = %origin_of(url), "m365: refused a top-level navigation");
-            if visible {
-                open_outside(app, url, "a link");
+            let pending = inner.broker.pending_on(site) > 0;
+            let state = &mut inner.sites[site.idx()];
+            let decision = top_level_decision(
+                cloud,
+                site,
+                &NavState {
+                    signing_in: state.signing_in,
+                    pending,
+                    visible: state.visible,
+                    prev: state.prev_page.as_ref(),
+                    idps: &inner.idps,
+                },
+                url,
+            );
+            // The page load that follows keeps the hop inside the sign-in (lowered there on the site's page).
+            if decision == (TopLevel::Allow { signing_in: true }) {
+                state.signing_in = true;
             }
+            decision
+        };
+        if decision == TopLevel::Refuse {
+            // wry's `on_navigation` does not say whether WebView2 saw a redirect or a user gesture: never the
+            // system browser here (F3). Out of the navigation handler before touching the window.
+            let (app, url) = (app.clone(), url.clone());
+            tauri::async_runtime::spawn(async move { on_refused(&app, site, &url, false) });
+            return false;
         }
-        allowed
+        true
     } else {
         // Subframes (the pages embed other Microsoft hosts, sign-in uses hidden iframes) cannot be told
         // apart here; refuse only what is never a web page. `on_page_load` pins the top level.
@@ -917,37 +1202,52 @@ fn on_page_load<R: Runtime>(w: &WebviewWindow<R>, site: Site, payload: &PageLoad
         }
         return;
     }
-    let mut inner = lock(app);
+    if started && let Some(why) = oauth_error(&url) {
+        tracing::info!(?site, page = %origin_path(&url), "m365: the sign-in came back with an error");
+        stop_sign_in(app, site, &why);
+        return;
+    }
+    let mut guard = lock(app);
+    let inner = &mut *guard;
     let cloud = inner.cloud;
     let epoch = inner.broker.epoch(site);
     let pending = inner.broker.pending_on(site);
-    let state = inner.site(site);
+    let state = &mut inner.sites[site.idx()];
     if started {
-        if !top_level_allowed(cloud, state.signing_in, &url) {
+        let decision = top_level_decision(
+            cloud,
+            site,
+            &NavState {
+                signing_in: state.signing_in,
+                pending: pending > 0,
+                visible: state.visible,
+                prev: state.prev_page.as_ref(),
+                idps: &inner.idps,
+            },
+            &url,
+        );
+        let TopLevel::Allow { signing_in } = decision else {
             // Not reachable on Windows (refused in `on_navigation`); on macOS/Linux the page is leaving our
-            // origins: go back to the site's page (or blank) and send the link to the system browser.
-            let (visible, back) = (
-                state.visible,
-                if state.loaded {
-                    state.url.clone()
-                } else {
-                    blank()
-                },
-            );
-            drop(inner);
-            tracing::info!(?site, to = %origin_of(&url), "m365: refused a top-level page load");
-            if visible {
-                open_outside(app, &url, "a link");
-            }
-            log_err(w.navigate(back), "navigate back");
+            // origins: go back to the site's page (or blank), or stop a loop.
+            drop(guard);
+            on_refused(app, site, &url, true);
             return;
-        }
+        };
         state.page_loads += 1;
         let was_signing_in = state.signing_in;
-        state.signing_in = cloud.is_sign_in(&url)
-            || (state.signing_in && !cloud.is_page(site, &url) && url.scheme() == "https");
-        if state.signing_in && !cloud.is_sign_in(&url) && was_signing_in {
-            tracing::info!(?site, idp = %origin_of(&url), "m365: sign-in continues at an identity provider");
+        state.signing_in = signing_in;
+        state.prev_page = Some(url.clone());
+        if signing_in && !cloud.may_navigate(&url) {
+            let idp = origin_of(&url);
+            if !state.hops.contains(&idp) {
+                state.hops.push(idp);
+            }
+            tracing::info!(
+                ?site,
+                idp = %origin_path(&url),
+                via = if was_signing_in { "sign-in" } else { "redirect from the site's page" },
+                "m365: sign-in continues at an identity provider"
+            );
         }
         tracing::debug!(?site, page = %origin_of(&url), load = epoch, "m365: page load started");
         return;
@@ -959,7 +1259,7 @@ fn on_page_load<R: Runtime>(w: &WebviewWindow<R>, site: Site, payload: &PageLoad
     // A sign-in page (password, MFA, account picker) still up after a moment needs the user; a silent SSO
     // hop moves on at once.
     let page_load = state.page_loads;
-    drop(inner);
+    drop(guard);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SIGN_IN_SETTLE).await;
@@ -996,11 +1296,20 @@ pub(crate) struct Status {
     pub signing_in: bool,
     /// The Outlook origin in use.
     pub outlook: String,
+    /// Why the last sign-in failed (a redirect loop, an error redirect, an unsupported cloud), while that
+    /// failure blocks every request until the user presses Sign in.
+    pub error: Option<String>,
+    /// Token requests fail at once until an explicit sign-in (Settings › Sign in, Switch account, the Inbox
+    /// action).
+    pub blocked_until_sign_in: bool,
 }
 
 fn status<R: Runtime>(app: &AppHandle<R>) -> Status {
     let inner = lock(app);
+    let blocked = inner.broker.blocked();
     Status {
+        error: blocked.map(Failure::message),
+        blocked_until_sign_in: blocked.is_some(),
         user: inner.broker.user().map(str::to_owned),
         tenant: inner.broker.tenant().map(str::to_owned),
         resources: inner
@@ -1030,13 +1339,19 @@ pub(crate) fn m365_status<R: Runtime>(app: AppHandle<R>) -> Status {
 #[tauri::command]
 pub(crate) fn m365_sign_in<R: Runtime>(app: AppHandle<R>) {
     tracing::info!("m365: sign in (Settings)");
+    explicit_sign_in(&app);
     show_for_sign_in(&app, Site::Outlook, "Settings › Sign in");
 }
 
 /// Clear the windows' shared data store (cookies, storage) and forget every token, the tenant and the
 /// account; hide and unload both windows.
 fn clear<R: Runtime>(app: &AppHandle<R>, why: &str) -> Result<(), String> {
-    lock(app).broker.forget(why);
+    {
+        let mut inner = lock(app);
+        inner.broker.forget(why);
+        // Another account may sign in through another identity provider.
+        inner.idps.clear();
+    }
     let w = window(app, Site::Outlook)?;
     w.clear_all_browsing_data()
         .map_err(|e| format!("could not clear the Microsoft 365 sign-in data: {e}"))?;
@@ -1054,6 +1369,7 @@ fn clear<R: Runtime>(app: &AppHandle<R>, why: &str) -> Result<(), String> {
 pub(crate) fn m365_switch_account<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     tracing::info!("m365: switch account (Settings)");
     clear(&app, SIGNED_OUT)?;
+    explicit_sign_in(&app);
     show_for_sign_in(&app, Site::Outlook, "Settings › Switch account");
     Ok(())
 }
@@ -1109,22 +1425,267 @@ mod tests {
         assert_eq!(Resource::Graph.site(), Site::Outlook);
     }
 
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn nav<'a>(
+        signing_in: bool,
+        pending: bool,
+        prev: Option<&'a Url>,
+        idps: &'a HashSet<String>,
+    ) -> NavState<'a> {
+        NavState {
+            signing_in,
+            pending,
+            visible: false,
+            prev,
+            idps,
+        }
+    }
+
+    const ALLOW_SIGN_IN: TopLevel = TopLevel::Allow { signing_in: true };
+
     #[test]
     fn federated_identity_providers_load_only_during_a_sign_in() {
         let c = &origins::COMMERCIAL;
-        let idp = Url::parse("https://sso.contoso.test/adfs/ls").unwrap();
-        assert!(!top_level_allowed(c, false, &idp));
-        assert!(top_level_allowed(c, true, &idp));
-        assert!(!top_level_allowed(
-            c,
-            true,
-            &Url::parse("http://sso.contoso.test/").unwrap()
-        ));
-        assert!(top_level_allowed(
-            c,
-            false,
-            &Url::parse("https://outlook.office.com/mail/").unwrap()
-        ));
+        let none = HashSet::new();
+        let idp = url("https://sso.contoso.test/adfs/ls");
+        let o = Site::Outlook;
+        assert_eq!(
+            top_level_decision(c, o, &nav(false, false, None, &none), &idp),
+            TopLevel::Refuse
+        );
+        assert_eq!(
+            top_level_decision(c, o, &nav(true, false, None, &none), &idp),
+            ALLOW_SIGN_IN
+        );
+        assert_eq!(
+            top_level_decision(
+                c,
+                o,
+                &nav(false, true, None, &none),
+                &url("https://login.microsoftonline.com/common/oauth2")
+            ),
+            ALLOW_SIGN_IN
+        );
+        // Back on Outlook the sign-in is over.
+        assert_eq!(
+            top_level_decision(
+                c,
+                o,
+                &nav(true, true, None, &none),
+                &url("https://outlook.office.com/mail/")
+            ),
+            TopLevel::Allow { signing_in: false }
+        );
+    }
+
+    #[test]
+    fn an_idp_reached_by_server_redirect_from_outlook_counts_as_a_sign_in() {
+        let c = &origins::COMMERCIAL;
+        let none = HashSet::new();
+        let prev = url("https://outlook.cloud.microsoft/mail/");
+        let idp = url("https://sso.contoso.test/login/agentlessDsso/auth");
+        assert_eq!(
+            top_level_decision(
+                c,
+                Site::Outlook,
+                &nav(false, true, Some(&prev), &none),
+                &idp
+            ),
+            ALLOW_SIGN_IN
+        );
+        let mut shown = nav(false, false, Some(&prev), &none);
+        shown.visible = true;
+        assert_eq!(
+            top_level_decision(c, Site::Outlook, &shown, &idp),
+            ALLOW_SIGN_IN
+        );
+        // From a page of the other site it is not this site's sign-in.
+        assert_eq!(
+            top_level_decision(c, Site::Teams, &nav(false, true, Some(&prev), &none), &idp),
+            TopLevel::Refuse
+        );
+    }
+
+    #[test]
+    fn an_idp_after_outlook_is_refused_when_nothing_waits() {
+        let c = &origins::COMMERCIAL;
+        let none = HashSet::new();
+        let prev = url("https://outlook.cloud.microsoft/mail/");
+        let idp = url("https://sso.contoso.test/login/agentlessDsso/auth");
+        assert_eq!(
+            top_level_decision(
+                c,
+                Site::Outlook,
+                &nav(false, false, Some(&prev), &none),
+                &idp
+            ),
+            TopLevel::Refuse
+        );
+    }
+
+    #[test]
+    fn a_learned_idp_origin_is_allowed_without_a_microsoft_hop() {
+        let c = &origins::COMMERCIAL;
+        let idps: HashSet<String> = ["https://sso.contoso.test".to_owned()].into();
+        let blank = blank();
+        assert_eq!(
+            top_level_decision(
+                c,
+                Site::Outlook,
+                &nav(false, false, Some(&blank), &idps),
+                &url("https://sso.contoso.test/app/sso")
+            ),
+            ALLOW_SIGN_IN
+        );
+        assert_eq!(
+            top_level_decision(
+                c,
+                Site::Outlook,
+                &nav(false, false, Some(&blank), &idps),
+                &url("https://evil.contoso.test/")
+            ),
+            TopLevel::Refuse
+        );
+    }
+
+    #[test]
+    fn http_idp_pages_are_still_refused() {
+        let c = &origins::COMMERCIAL;
+        let idps: HashSet<String> = ["http://sso.contoso.test".to_owned()].into();
+        let prev = url("https://outlook.office.com/mail/");
+        let http = url("http://sso.contoso.test/login");
+        for st in [
+            nav(true, true, Some(&prev), &idps),
+            nav(false, true, Some(&prev), &idps),
+        ] {
+            assert_eq!(
+                top_level_decision(c, Site::Outlook, &st, &http),
+                TopLevel::Refuse
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_refusal_of_the_same_origin_in_one_load_stops_the_loop() {
+        let mut st = SiteState::new(url("https://outlook.office.com/mail/"));
+        let t = Instant::now();
+        assert_eq!(
+            note_refusal(&mut st, "https://sso.contoso.test", t),
+            RefusalVerdict::Back
+        );
+        assert_eq!(
+            note_refusal(
+                &mut st,
+                "https://sso.contoso.test",
+                t + Duration::from_secs(5)
+            ),
+            RefusalVerdict::Stop
+        );
+    }
+
+    #[test]
+    fn three_refusals_in_thirty_seconds_stop_the_loop() {
+        let mut st = SiteState::new(url("https://outlook.office.com/mail/"));
+        let t = Instant::now();
+        assert_eq!(
+            note_refusal(&mut st, "https://a.test", t),
+            RefusalVerdict::Back
+        );
+        assert_eq!(
+            note_refusal(&mut st, "https://b.test", t + Duration::from_secs(1)),
+            RefusalVerdict::Back
+        );
+        assert_eq!(
+            note_refusal(&mut st, "https://c.test", t + Duration::from_secs(29)),
+            RefusalVerdict::Stop
+        );
+        // Spread over more than 30 s, three origins are not a loop.
+        let mut st = SiteState::new(url("https://outlook.office.com/mail/"));
+        note_refusal(&mut st, "https://a.test", t);
+        note_refusal(&mut st, "https://b.test", t + Duration::from_secs(1));
+        assert_eq!(
+            note_refusal(&mut st, "https://c.test", t + Duration::from_secs(31)),
+            RefusalVerdict::Back
+        );
+    }
+
+    #[test]
+    fn a_new_load_resets_the_refusal_count() {
+        let mut st = SiteState::new(url("https://outlook.office.com/mail/"));
+        let t = Instant::now();
+        assert_eq!(
+            note_refusal(&mut st, "https://sso.contoso.test", t),
+            RefusalVerdict::Back
+        );
+        // What `load` does.
+        st.refusals = Refusals::default();
+        assert_eq!(
+            note_refusal(&mut st, "https://sso.contoso.test", t),
+            RefusalVerdict::Back
+        );
+    }
+
+    #[test]
+    fn the_system_browser_opens_once_per_origin_per_minute() {
+        let mut l = OpenLimiter::default();
+        let t = Instant::now();
+        assert!(l.allow("https://a.test", t));
+        assert!(!l.allow("https://a.test", t + Duration::from_secs(59)));
+        assert!(l.allow("https://a.test", t + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn at_most_three_system_browser_opens_per_minute() {
+        let mut l = OpenLimiter::default();
+        let t = Instant::now();
+        assert!(l.allow("https://a.test", t));
+        assert!(l.allow("https://b.test", t));
+        assert!(l.allow("https://c.test", t));
+        assert!(!l.allow("https://d.test", t + Duration::from_secs(30)));
+        assert!(l.allow("https://d.test", t + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn an_oauth_error_redirect_names_the_aadsts_code() {
+        assert_eq!(
+            oauth_error(&url(
+                "https://outlook.office.com/mail/?error=access_denied&error_description=AADSTS50105%3A+The+signed+in+user+is+not+assigned"
+            ))
+            .as_deref(),
+            Some("Microsoft sign-in returned access_denied: AADSTS50105")
+        );
+        assert_eq!(
+            oauth_error(&url(
+                "https://outlook.office.com/mail/#error=server_error&error_description=down"
+            ))
+            .as_deref(),
+            Some("Microsoft sign-in returned server_error")
+        );
+        // Needs the user, not a failure; and an `error` alone is no OAuth error redirect.
+        assert_eq!(
+            oauth_error(&url(
+                "https://outlook.office.com/?error=login_required&error_description=AADSTS50058"
+            )),
+            None
+        );
+        assert_eq!(
+            oauth_error(&url("https://outlook.office.com/?error=x")),
+            None
+        );
+        assert_eq!(oauth_error(&url("https://outlook.office.com/mail/")), None);
+    }
+
+    #[test]
+    fn the_log_path_keeps_origin_and_path_only() {
+        assert_eq!(
+            origin_path(&url(
+                "https://sso.contoso.test/login/agentlessDsso/auth?fromURI=x#y"
+            )),
+            "https://sso.contoso.test/login/agentlessDsso/auth"
+        );
     }
 
     #[test]
