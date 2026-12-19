@@ -38,6 +38,9 @@ thread_local! {
     static THINKING_USE_SEQ: Cell<u64> = const { Cell::new(0) };
     /// Timestamp (ms) of the most recent 30 fps `tick_thinking_live` update (`0` = rest pose).
     static THINKING_LAST_TICK_MS: Cell<u64> = const { Cell::new(0) };
+    /// Last applied eclipse `dx` so flat hold plateaus (`0.46..0.70`, `0.94..1.00`) avoid
+    /// redundant SVG re-tessellation and redraw triggers.
+    static THINKING_LAST_DX: Cell<f32> = const { Cell::new(f32::NAN) };
 }
 
 #[inline]
@@ -112,10 +115,18 @@ pub(crate) fn tick_thinking_live(now_ms: u64) {
     THINKING_LAST_TICK_MS.with(|c| c.set(now_ms));
 
     let dx = theta_eclipse_dx(now_ms);
-    let (moon_svg, rule) = theta_eclipse_moon_path(dx);
+    let prev_dx = THINKING_LAST_DX.with(Cell::get);
+    if !prev_dx.is_nan() && (dx - prev_dx).abs() < 0.02 {
+        return;
+    }
 
     THINKING_SHAPES.with(|cache| {
         let map = cache.borrow();
+        if map.is_empty() {
+            return;
+        }
+        THINKING_LAST_DX.with(|c| c.set(dx));
+        let (moon_svg, rule) = theta_eclipse_moon_path(dx);
         for entry in map.values() {
             let color = entry.color;
             entry

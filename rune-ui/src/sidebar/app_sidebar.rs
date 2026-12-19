@@ -701,6 +701,8 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
     s.meta.default_model.hash(&mut h);
 
     // Sidebar session store (O(active), never scans all sessions).
+    // NOTE: Do NOT hash `st.now_ms` (updated on every poll() tick); relative-time updates bump
+    // `st.last_tick_ms` and `st.rows_version` once per minute instead.
     let st = &s.sidebar.store;
     st.rows_version.hash(&mut h);
     st.sessions.len().hash(&mut h);
@@ -708,7 +710,7 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
     st.error.hash(&mut h);
     st.running_elsewhere.hash(&mut h);
     st.attention.len().hash(&mut h);
-    st.now_ms.hash(&mut h);
+    s.panes.focused.hash(&mut h);
     st.activities.len().hash(&mut h);
     for (id, act) in &st.activities {
         id.hash(&mut h);
@@ -737,6 +739,21 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
     s.sidebar.tree.expanded_roots.len().hash(&mut h);
     for id in &s.sidebar.tree.expanded_roots {
         id.hash(&mut h);
+        if let Some(agents) = s.sidebar.tree.agents_by_root.get(id) {
+            agents.len().hash(&mut h);
+            for a in agents {
+                a.id.hash(&mut h);
+                std::mem::discriminant(&a.state).hash(&mut h);
+                a.last.hash(&mut h);
+            }
+        }
+        if let Some(cost) = s.sidebar.tree.costs_by_root.get(id) {
+            cost.children.len().hash(&mut h);
+            cost.direct.calls.hash(&mut h);
+            cost.descendants.calls.hash(&mut h);
+            cost.direct.returned.len().hash(&mut h);
+            cost.descendants.returned.len().hash(&mut h);
+        }
     }
     s.sidebar.tree.show_all_roots.len().hash(&mut h);
     s.sidebar.tree.loading_roots.len().hash(&mut h);
@@ -806,7 +823,8 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
     }
     s.pickers.peer_sync.len().hash(&mut h);
 
-    h.finish()
+    // Keep cached hashes strictly disjoint from low `SIDEBAR_MEMO_NONCE` bypass values.
+    h.finish() | (1u64 << 63)
 }
 
 /// Expanded desktop sidebar (`SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX`, default `256.0`).

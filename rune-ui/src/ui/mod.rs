@@ -124,9 +124,22 @@ pub struct UiState {
     highlighted_index: BTreeMap<String, usize>,
     submenus: BTreeMap<String, String>,
     tooltips: BTreeSet<String>,
+    version: u64,
 }
 
 impl UiState {
+    /// Monotonic counter incremented whenever any overlay, disclosure, highlight, submenu, or
+    /// tooltip state in `UiState` actually changes. Suitable for `rune::memo` version hashing.
+    #[inline]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[inline]
+    fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
     /// Returns `true` if the overlay/menu/dialog/popover keyed `key` is open.
     #[inline]
     pub fn is_open(&self, key: &str) -> bool {
@@ -135,22 +148,29 @@ impl UiState {
 
     /// Marks the overlay keyed `key` open.
     pub fn open(&mut self, key: impl Into<String>) {
-        self.open.insert(key.into());
+        if self.open.insert(key.into()) {
+            self.bump();
+        }
     }
 
     /// Closes the overlay keyed `key` and clears its highlighted item and open submenu.
     pub fn close(&mut self, key: &str) {
-        self.open.remove(key);
-        self.highlighted.remove(key);
-        self.highlighted_index.remove(key);
-        self.submenus.remove(key);
+        let a = self.open.remove(key);
+        let b = self.highlighted.remove(key).is_some();
+        let c = self.highlighted_index.remove(key).is_some();
+        let d = self.submenus.remove(key).is_some();
+        if a || b || c || d {
+            self.bump();
+        }
     }
 
     /// Sets the open state of `key`, cleaning up highlight/submenu state when closing.
     pub fn set_open(&mut self, key: impl Into<String>, open: bool) {
         let key = key.into();
         if open {
-            self.open.insert(key);
+            if self.open.insert(key) {
+                self.bump();
+            }
         } else {
             self.close(&key);
         }
@@ -164,6 +184,7 @@ impl UiState {
             false
         } else {
             self.open.insert(key);
+            self.bump();
             true
         }
     }
@@ -178,11 +199,19 @@ impl UiState {
 
     /// Closes all open overlays, menus, submenus, and rich tooltips.
     pub fn close_all(&mut self) {
+        let any = !self.open.is_empty()
+            || !self.highlighted.is_empty()
+            || !self.highlighted_index.is_empty()
+            || !self.submenus.is_empty()
+            || !self.tooltips.is_empty();
         self.open.clear();
         self.highlighted.clear();
         self.highlighted_index.clear();
         self.submenus.clear();
         self.tooltips.clear();
+        if any {
+            self.bump();
+        }
     }
 
     /// Returns the currently highlighted item key/value inside container `key`, if any.
@@ -193,13 +222,21 @@ impl UiState {
 
     /// Sets the highlighted item key/value for container `key`.
     pub fn set_highlighted(&mut self, key: impl Into<String>, item: impl Into<String>) {
-        self.highlighted.insert(key.into(), item.into());
+        let key = key.into();
+        let item = item.into();
+        if self.highlighted.get(&key) != Some(&item) {
+            self.highlighted.insert(key, item);
+            self.bump();
+        }
     }
 
     /// Clears the highlighted item for container `key`.
     pub fn clear_highlighted(&mut self, key: &str) {
-        self.highlighted.remove(key);
-        self.highlighted_index.remove(key);
+        let a = self.highlighted.remove(key).is_some();
+        let b = self.highlighted_index.remove(key).is_some();
+        if a || b {
+            self.bump();
+        }
     }
 
     /// Returns the currently highlighted item index for container `key` (defaults to `0`).
@@ -210,7 +247,11 @@ impl UiState {
 
     /// Sets the highlighted item index for container `key`.
     pub fn set_highlighted_index(&mut self, key: impl Into<String>, index: usize) {
-        self.highlighted_index.insert(key.into(), index);
+        let key = key.into();
+        if self.highlighted_index.get(&key).copied() != Some(index) {
+            self.highlighted_index.insert(key, index);
+            self.bump();
+        }
     }
 
     /// Returns the currently open submenu key within parent menu `menu_key`.
@@ -224,10 +265,15 @@ impl UiState {
         let menu_key = menu_key.into();
         match sub_key {
             Some(sub) => {
-                self.submenus.insert(menu_key, sub);
+                if self.submenus.get(&menu_key) != Some(&sub) {
+                    self.submenus.insert(menu_key, sub);
+                    self.bump();
+                }
             }
             None => {
-                self.submenus.remove(&menu_key);
+                if self.submenus.remove(&menu_key).is_some() {
+                    self.bump();
+                }
             }
         }
     }
@@ -240,7 +286,9 @@ impl UiState {
 
     /// Closes any open submenu of `menu_key`.
     pub fn clear_submenu(&mut self, menu_key: &str) {
-        self.submenus.remove(menu_key);
+        if self.submenus.remove(menu_key).is_some() {
+            self.bump();
+        }
     }
 
     /// Returns `true` if the rich tooltip keyed `key` is currently open.
@@ -252,10 +300,13 @@ impl UiState {
     /// Sets the open state of the rich tooltip keyed `key`.
     pub fn set_tooltip_open(&mut self, key: impl Into<String>, open: bool) {
         let key = key.into();
-        if open {
-            self.tooltips.insert(key);
+        let changed = if open {
+            self.tooltips.insert(key)
         } else {
-            self.tooltips.remove(&key);
+            self.tooltips.remove(&key)
+        };
+        if changed {
+            self.bump();
         }
     }
 }

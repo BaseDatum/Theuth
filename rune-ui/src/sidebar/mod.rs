@@ -139,12 +139,13 @@ fn has_visible_thinking(s: &State) -> bool {
     }
     s.sidebar.store.active_roots.iter().any(|root_id| {
         is_session_thinking(s, root_id)
-            || s.sidebar
-                .store
-                .index
-                .subtree(root_id)
-                .iter()
-                .any(|child_id| is_session_thinking(s, child_id))
+            || (s.sidebar.tree.expanded_roots.contains(root_id)
+                && s.sidebar
+                    .store
+                    .index
+                    .subtree(root_id)
+                    .iter()
+                    .any(|child_id| is_session_thinking(s, child_id)))
     })
 }
 

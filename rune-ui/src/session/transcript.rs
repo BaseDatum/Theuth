@@ -119,6 +119,23 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         k.hash(&mut kh);
         expanded_hash ^= kh.finish();
     }
+    let ui_ver = s.ui.version();
+    let cells_sig = (
+        s.session.cells.runs.len(),
+        s.session.cells.kernels.len(),
+        s.session.cells.run_outputs.len(),
+        s.session.cells.output_files.len(),
+        s.session.cells.confirm_line.is_some(),
+    );
+    let interactive_bypass = s.session.editors.user_edit.contains_key(session_id)
+        || !s.session.editors.access_notes.is_empty()
+        || !s.session.approvals.is_empty()
+        || !s.session.asks.is_empty()
+        || !s.session.secrets.is_empty()
+        || !s.session.forms.is_empty()
+        || s.session.media_lightboxes.contains_key(session_id)
+        || s.session.cells.confirm_line.is_some();
+
     let v_version = (
         (
             slice.rows_version,
@@ -147,35 +164,45 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
             slice.activity,
             slice.status_text.as_deref(),
             slice.next_steps.len(),
+            ui_ver,
+            s.session.copy_resets.len(),
+            s.panes.web_views.len(),
+            cells_sig,
         ),
     );
 
     let show_ruler = !ctx.compact && ctx.pane_width >= 540.0;
-    let mut sh = DefaultHasher::new();
-    0x72A0_5C1Du64.hash(&mut sh);
-    v_version.hash(&mut sh);
-    ctx.pane_leaf.hash(&mut sh);
-    row_count.hash(&mut sh);
-    slice.entries.len().hash(&mut sh);
-    slice.loaded.hash(&mut sh);
-    slice.has_more.hash(&mut sh);
-    slice.loading_older.hash(&mut sh);
-    slice.fork_seq.hash(&mut sh);
-    slice.scroll.pinned_bottom.hash(&mut sh);
-    slice.scroll.active_row.hash(&mut sh);
-    slice.scroll.entering_keys.len().hash(&mut sh);
-    show_ruler.hash(&mut sh);
-    cx.system_reduced_motion().hash(&mut sh);
-    rune::is_headless().hash(&mut sh);
-    if let Some(tray) = s.status.trays.get(session_id) {
-        for held in &tray.held {
-            held.preview.hash(&mut sh);
+    let stage_version = if interactive_bypass {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TRANSCRIPT_BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+        TRANSCRIPT_BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        let mut sh = DefaultHasher::new();
+        0x72A0_5C1Du64.hash(&mut sh);
+        v_version.hash(&mut sh);
+        ctx.pane_leaf.hash(&mut sh);
+        row_count.hash(&mut sh);
+        slice.entries.len().hash(&mut sh);
+        slice.loaded.hash(&mut sh);
+        slice.has_more.hash(&mut sh);
+        slice.loading_older.hash(&mut sh);
+        slice.fork_seq.hash(&mut sh);
+        slice.scroll.pinned_bottom.hash(&mut sh);
+        slice.scroll.active_row.hash(&mut sh);
+        slice.scroll.entering_keys.len().hash(&mut sh);
+        show_ruler.hash(&mut sh);
+        cx.system_reduced_motion().hash(&mut sh);
+        rune::is_headless().hash(&mut sh);
+        if let Some(tray) = s.status.trays.get(session_id) {
+            for held in &tray.held {
+                held.preview.hash(&mut sh);
+            }
         }
-    }
-    for step in &slice.next_steps {
-        step.hash(&mut sh);
-    }
-    let stage_version = sh.finish();
+        for step in &slice.next_steps {
+            step.hash(&mut sh);
+        }
+        sh.finish() | (1u64 << 63)
+    };
 
     let stage_key = format!("session/{session_id}/transcript-stage");
     rune::memo(stage_key, stage_version, || {
