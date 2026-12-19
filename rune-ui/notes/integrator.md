@@ -124,3 +124,99 @@ Integration pass over the 10 parallel writer lanes (`commit 6873a8592` on branch
 - [ ] **Visible difference — Sidebar absent in Surface 1**: The window always opens in the sidebar-closed layout (matching Tauri with sidebar collapsed/closed).
 - [ ] **Visible difference — Popover backdrop/elevation**: Dropdown and model popovers use Rune's Gaussian `Shadow` + solid `t.popover` fill without WKWebView's optional CSS `backdrop-filter` blur.
 - [ ] **Visible difference — Mobile responsive bottom sheet**: Desktop anchored popovers are used at all widths (`< 640 px` touch bottom sheets are desktop-excluded per contract).
+
+
+---
+
+# Integrator Report (rune-ui, Surface 2: Left Sidebar)
+
+- **Branch / commits**: `rune` — `fcc956490` (compile fixes), `6f90a8e4d` (parity, icons, prefs, animations, rail/list fixes), `9df1c6905` (Surface 2 `--live-check`), `20c31c79d` (Surface 2 scenes, overflow fixes, visual polish), `797778685` (live `EngineSwitcher` header fix + `notes/sidebar-live.png`).
+- **Build**: `CARGO_BUILD_JOBS=6 CARGO_TARGET_DIR=/Users/sky/Develop/skymoore/theuth-rune/rune-ui/target-own cargo build` exits `0` with **0 errors and 0 warnings in `src/sidebar/`**.
+- **Live check (`--live-check`)**: Connected read-only to the live local `theuth` engine and exited `0`:
+  `models=348, projects=6, sessions=4817, spaces=1 (["Theuth"]), agents=9 (9 with desks), decks=3 (1 pinned), docs=20, live_counts=2, attention=56 (0 stopped), session_tree: total_rows=75, session_rows=68, project_headers=0, active_roots=3, subagent_sessions=4201, running_elsewhere=0, subscribe_events initial=1 typed=1`.
+- **Headless snapshots & overflow audit**: All **13 scenes** rendered at `1200×800` (`new-chat`, `new-chat-dark`, `new-chat-typing`, `new-chat-offline`, `model-menu-open`, `sidebar-open`, `sidebar-open-dark`, `sidebar-select-bar`, `sidebar-session-menu`, `sidebar-rail`, `sidebar-rail-popover`, `sidebar-library`, `sidebar-spaces`) and passed `python3 tools/overflow.py` with **0 overflow violations** across every scene. Every PNG was visually inspected.
+- **Live window verification**: Launched `target-own/debug/theuth-rune` against the real running `theuth` engine (strictly read-only), captured `rune-ui/notes/sidebar-live.png` via `screencapture -x -l <wid>`, verified real hydrated sessions (including animated `.theta-glyph-eclipse` crescents, subagent counts, peer chips, `FrontPage` pinned deck, 9 roster agent desks, and right-hand New Chat composer with real models), zero panics/errors, and terminated only the launched `theuth-rune` PID.
+- **Audits**:
+  - Colour audit: `rg -n "hex\(|oklch\(|Color::" src/sidebar/` → **0** colour literals outside `src/theme.rs` (only `Color::TRANSPARENT`).
+  - Drag audit: `rg -n "window_drag" src/sidebar/` → **only** the two empty header drag spacers (`app_sidebar.rs:565` and `app_sidebar.rs:925`).
+
+---
+
+## Changes Made per Lane
+
+### Shared (`tools/gen_icons.py`, `src/icons.rs`, `src/app.rs`, `src/scenes.rs`, `src/ui/`, `src/new_chat/pickers/mod.rs`)
+- `tools/gen_icons.py` + `src/icons.rs`: Extended icon list with all 187 `DECK_PIN_ICONS`, `ArchiveRestore`, `FolderInput`, `Inbox`, and `Slash`; regenerated `src/icons.rs` directly from `lucide-react` (296 icons total) and removed all fallback icon substitutions.
+- `src/sidebar/prefs.rs` (new): Device-local JSON persistence (`~/Library/Application Support/io.theuth.mac/ui-state.json`) for `sidebar_open`, `sidebar_width`, `active_lens_id`, `last_project_by_lens`, and `linger_hours` (no-op in headless mode; restored on launch).
+- `src/app.rs`: Mounted `sidebar::app_sidebar` beside `NewChatPane` / `SessionPlaceholder`, hoisted `project_create_dialog` to app root so Move-to-project → New project works on session routes, wired `sidebar::on_ready` / `on_event` / `poll` (with shared animation frame clock `anim_ms` ticked only while visible animating elements are active).
+- `src/ui/popover.rs`: Added `.role("popover")` on the portaled non-modal dismiss scrim (keeping `.a11y_hidden()`) so overlay layout auditing recognizes window-coordinate scrims.
+- `src/ui/dropdown_menu.rs`: Removed duplicate `.child(spacer())` next to `.grow(1.0)` label in `dropdown_menu_sub` so submenu labels (`"Move to project"`, `"Spaces"`) use full available width before the chevron.
+- `src/new_chat/pickers/mod.rs`: Removed duplicate `WorkspacesList(Some(false))` refresh so `sidebar::workspaces` is the single owner of `WorkspacesList(Some(true))` (preventing archived spaces from vanishing in races).
+
+### `sidebar-store` (`store.rs`, `linger.rs`, `session_tree.rs`)
+- Replaced UTC midnight day-header bucketing with local midnight via libc `localtime_r` (matching React `new Date(y, m, d)`), used by both `session_tree.rs` and `session_meta_chips.rs`.
+- Replaced fixed 8 s linger with configurable `linger_hours` persisted in `prefs.rs` (defaulting to React's linger preference).
+- Preserved deterministic fixture `store.now_ms` during `store::poll` when `rune::is_headless() && now_ms > 0`.
+
+### `sidebar-shell` (`app_sidebar.rs`, `engine_switcher.rs`, `attention_badge.rs`, `chrome.rs`)
+- Fixed `engine_switcher.rs` compile mismatches (`PeerPath`, icon imports) and made the expanded `EngineSwitcher` trigger shrink/truncate cleanly inside a `flex-1 min-w-0` left header slot paired with a zero-gap `shrink-0` action cluster (`Search`, `Broadcast`, `Collapse`), preventing `EngineSwitcher` from pushing the collapse button past the 256 pt sidebar border on multi-peer live engines.
+- Wired collapse/expand width transition (`clip_x()`), persisted width/open state via `prefs.rs`, and wired `Escape` to call `select_bar::clear_selection` when selection mode is active.
+- Ported rich collapsed-rail hover cards (`RailTip` with Open in split / Open in new window mini-buttons).
+- Mounted `project_header::project_menu_portal` inside `collapsed_rail` so rail-popover project options menus render.
+- Pinned `sidebar/resize-handle` flush inside the sidebar (`right(0.0)`, `w(6.0)`) and sized `sidebar/rail/inbox/icon` (`36×36`, badge at `top(1.0), right(1.0)`) to eliminate parent overflow.
+- Unified `top_nav` (Inbox..Vault, PinnedDecks, Desks) + `running_elsewhere` + `virtual_rows` inside a single `SidebarContent` scroller matching `AppSidebar.tsx:530-642`.
+
+### `sidebar-list` (`session_list.rs`, `select_bar.rs`, `project_header.rs`)
+- Replaced `"N running elsewhere"` Main-space switch with a real dropdown popover built from `rail_popover::build_running_elsewhere_popover` + `open_session_across_lenses`.
+- Added `session_list_with_header` for unified scrolling and `reveal_section` (`"Show all N →"` equivalent of `useSidebarReveal`).
+- Updated `select_bar` bulk archive/delete to mimic `Promise.allSettled` (retaining only the failed subset selected on partial failure) and tightened bar typography/padding so `"3 selected"` never truncates.
+
+### `sidebar-item` (`session_item.rs`, `indicators.rs`, `session_meta_chips.rs`, `chrome.rs`)
+- Fixed cross-lane imports (`session_tree::root_of` / `is_session_running` / `row_machine_name` / `open_target`, `session_menu`, `agent_tree`, `chrome::sidebar_popout_button`).
+- Animated all indicators without `&mut Cx` inside `virtual_rows`: exact 3 s `.theta-glyph-eclipse` boolean-difference crescent driven by `s.sidebar.store.anim_ms`, `harvest_indicator` `LoopSpec::rotation`, `pty_icon` `Sequence` cursor blink + prompt nudge, `pulse_dot`/`animate_pulse` `LoopSpec::opacity`, pulsed `LiveActivity::Reasoning`/`Streaming`/`Tool` glyphs, and rotating `icons::cog` when `pending.jobs > 0`.
+
+### `sidebar-menu` (`session_menu.rs`, `open_in_cli.rs`)
+- Replaced temporary icon fallbacks with regenerated `icons::folder_input` and `icons::archive_restore`.
+- Widened `SessionMenu` to `min_w(260.0)` / `max_w(288.0)` so `"Archive finished subagents (N)"` and `"Move to project"` render untruncated.
+
+### `sidebar-tree` (`agent_tree.rs`, `subagent_row.rs`)
+- Resolved `session_tree::root_of` / `open_target` paths and fixed `agent_tree::poll` to preserve deterministic fixture `now_ms` under `rune::is_headless()`.
+
+### `sidebar-desks` (`desks.rs`, `pinned_decks.rs`, `decks.rs`, `whiteboards.rs`)
+- Mapped all 187 `DECK_PIN_ICONS` to their real regenerated Lucide icons (zero fallback substitutions).
+- Added `animate_pulse` motion to live status dots and opening monogram tiles.
+
+### `sidebar-rail` (`rail.rs`, `rail_popover.rs`)
+- Replaced fallback icon with regenerated `icons::inbox`.
+- Ported `PopChat` inline rename inside rail popovers reusing `session_item::session_edit`.
+- Wired Library hover-dwell (`120 ms` open / `150 ms` close grace) into `rail::poll` matching all other rail popovers.
+
+### `sidebar-spaces` (`workspaces.rs`, `workspace_switcher.rs`, `workspace_editor.rs`)
+- Persisted active space (`active_lens_id`) and `last_project_by_lens` in `prefs.rs` and restored on launch.
+
+### `sidebar-library` (`library_popover.rs`, `library.rs`)
+- Set popover width to `320.0` (React `w-80`), wired collapsed-rail hover-dwell into `rail::poll`, and used `s.sidebar.store.now_ms` for deterministic relative timestamps.
+
+### `sidebar-scenes` (`src/sidebar/scenes.rs`, `src/scenes.rs`)
+- Added all 5 remaining Surface 2 scenes (`sidebar-select-bar`, `sidebar-session-menu`, `sidebar-rail-popover`, `sidebar-library`, `sidebar-spaces`) alongside `sidebar-open`, `sidebar-open-dark`, and `sidebar-rail`; registered all 13 scenes in `src/scenes.rs`.
+
+---
+
+## Stubs & `// TODO(surface)` Items Left (Future Surfaces)
+
+1. **Unported navigation destinations (`app_sidebar.rs`, `chrome.rs`)**: Inbox (`/attention`), Task (`/tasks`), Agents (`/agents`), Projects (`/projects`), Vault (`/secrets`), Settings (`/settings`), Broadcast dialog, and Search dialog (`⌘K`) render their full affordances and badges and set `s.new_chat.status_notice` on press.
+2. **Unported document & deck views (`pinned_decks.rs`, `decks.rs`, `whiteboards.rs`, `library_popover.rs`, `open_in_cli.rs`)**: Opening a Deck, Whiteboard, Note, Terminal, or `/library` routes to `status_notice`.
+3. **Split panes & pop-out windows (`app_sidebar.rs`, `chrome.rs`, `session_menu.rs`, `pinned_decks.rs`, `rail.rs`)**: All hover/menu/RailTip "Open in split" and "Open in new window" actions remain visible and record a `status_notice`; Trellis pane counts in the Space switcher show project counts until split panes exist.
+4. **Remote engine switching & pairing (`engine_switcher.rs`)**: Choosing a remote peer, `"Pair…"`, or `"Manage engines…"` records a `status_notice`; `can_open_in_cli` checks `ConnState::Open` (needs `active_engine == local` guard once multi-engine switching lands); remote `routed()` forwarding is deferred.
+5. **Deferred secondary affordances**: Drag-to-split-pane (subagents, decks, rail items, library items), swipe gestures & coarse-pointer touch variants, broadcast-picker tick mode (belongs to `BroadcastDialog`), task label chip on subagent rows (awaits tasks store), space editor's Environments section, and SessionMenu `"Open meeting"` / `"Attach to chat"`.
+
+---
+
+## Parity Checklist (Surface 2 vs. Tauri App)
+
+- [x] **Expanded sidebar & 56 pt collapsed icon rail**: Exact dimensions (`256 pt` default, `192–448 pt` drag resize, `56 pt` rail), light/dark theme tokens, unified `SidebarContent` scrolling, collapse/expand transition, and device-local persistence (`ui-state.json`).
+- [x] **Icons**: All 187 `DECK_PIN_ICONS`, `ArchiveRestore`, `FolderInput`, `Inbox`, and `Slash` generated directly from `lucide-react` via `tools/gen_icons.py` (no hand-written paths or fallback icons).
+- [x] **Animations**: Live `.theta-glyph-eclipse` crescent, rotating harvest/job cogs, `.pty-live` blink + prompt nudge, and `animate-pulse` dots/glyphs all animate in the live window while idling at 0 CPU frames when nothing animating is visible.
+- [x] **Virtual list, multi-select, menus, rail popovers, library & spaces**: Local-midnight day headers, configurable linger, `"N running elsewhere"` dropdown, `"Show all N →"` reveal, `allSettled` bulk selection retention, Escape clearing selection, `PopChat` inline rename, 320 pt Library popover with `120 ms`/`150 ms` rail hover-dwell, and Space switcher + editor.
+- [ ] **Known minor parity difference — `EngineSwitcher` padding at 256 pt**: Expanded `EngineSwitcher` uses tighter `px(4) gap(4)` inside the `flex-1 min-w-0` header slot so short hostnames remain readable alongside Search/Broadcast/Collapse without overflowing 256 pt; React uses `px-2.5 gap-2`.
+- [ ] **Known minor parity difference — Collapse animation mechanics**: Rune animates the sidebar container width with `clip_x()` rather than React's off-thread Web Animation `translateX` on an inset column.
+- [ ] **Known minor parity difference — Window vibrancy / Liquid Glass & backdrop blur**: Same as Surface 1 (native `SystemMaterial::Sidebar` without CSS rim gradients or popover `backdrop-filter`).
