@@ -17468,6 +17468,7 @@ dependencies = [
  "figment",
  "jsonrpsee",
  "kameo",
+ "oauth",
  "parking_lot 0.13.0",
  "platform",
  "reqwest 0.13.5",
