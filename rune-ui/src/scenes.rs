@@ -1,0 +1,199 @@
+//! Headless inspection scenes with deterministic fixture state (no live engine).
+//!
+//! Registered on `AppSpec::scenes` in `crate::app::spec` so Rune's headless tooling can render
+//! every surface state deterministically via `--scene <name> --snap <out.png> --tree <out.json>`.
+//!
+//! Scenes:
+//! - `new-chat` — default light new-chat screen with connected state and model catalog
+//! - `new-chat-dark` — dark-mode new-chat screen (auto-selects `--theme dark` unless overridden)
+//! - `new-chat-typing` — composer focused with multi-line draft text
+//! - `new-chat-offline` — disconnected (`ConnState::Closed`) state
+//! - `model-menu-open` — new-chat screen with the composer model picker popover open
+
+use crate::app::{Route, State};
+use crate::rpc::ConnState;
+use crate::wire::types::{ApprovalsState, MemoryDefaults, MemoryMode, ModelInfo};
+
+/// Scene table passed to `AppSpec::scenes`.
+pub const SCENES: &[(&str, fn(&mut State))] = &[
+    ("new-chat", scene_new_chat),
+    ("new-chat-dark", scene_new_chat_dark),
+    ("new-chat-typing", scene_new_chat_typing),
+    ("new-chat-offline", scene_new_chat_offline),
+    ("model-menu-open", scene_model_menu_open),
+];
+
+/// Default colour polarity for each scene when `--theme` is not passed on the command line.
+///
+/// Headless Rune defaults to dark when `--theme` is omitted; returning `Some("light")` for light
+/// scenes and `Some("dark")` for `new-chat-dark` lets `app::scene_theme_argv` match each scene's
+/// intended theme while still respecting any explicit `--theme light|dark` flag.
+pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
+    match name {
+        "new-chat-dark" => Some("dark"),
+        "new-chat" | "new-chat-typing" | "new-chat-offline" | "model-menu-open" => Some("light"),
+        _ => None,
+    }
+}
+
+/// Fixture model catalog used across headless scenes (no live RPC daemon).
+fn fixture_models() -> Vec<ModelInfo> {
+    vec![
+        ModelInfo {
+            id: "anthropic/claude-sonnet-4-6".to_owned(),
+            name: "Claude Sonnet 4.6".to_owned(),
+            provider: "anthropic".to_owned(),
+            context: 200_000,
+            reasoning: true,
+            image: true,
+            efforts: vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "max".to_owned(),
+            ],
+            local: false,
+            budget_min: None,
+            budget_max: None,
+        },
+        ModelInfo {
+            id: "anthropic/claude-opus-4-6".to_owned(),
+            name: "Claude Opus 4.6".to_owned(),
+            provider: "anthropic".to_owned(),
+            context: 200_000,
+            reasoning: true,
+            image: true,
+            efforts: vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "max".to_owned(),
+            ],
+            local: false,
+            budget_min: None,
+            budget_max: None,
+        },
+        ModelInfo {
+            id: "openai/gpt-5.4".to_owned(),
+            name: "GPT-5.4".to_owned(),
+            provider: "openai".to_owned(),
+            context: 400_000,
+            reasoning: true,
+            image: true,
+            efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            local: false,
+            budget_min: None,
+            budget_max: None,
+        },
+        ModelInfo {
+            id: "openai/o4-mini".to_owned(),
+            name: "o4-mini".to_owned(),
+            provider: "openai".to_owned(),
+            context: 200_000,
+            reasoning: true,
+            image: true,
+            efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            local: false,
+            budget_min: None,
+            budget_max: None,
+        },
+        ModelInfo {
+            id: "google/gemini-2.5-pro".to_owned(),
+            name: "Gemini 2.5 Pro".to_owned(),
+            provider: "google".to_owned(),
+            context: 1_000_000,
+            reasoning: true,
+            image: true,
+            efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            local: false,
+            budget_min: None,
+            budget_max: None,
+        },
+        ModelInfo {
+            id: "ollama/qwen3:32b".to_owned(),
+            name: "Qwen 3 32B".to_owned(),
+            provider: "ollama".to_owned(),
+            context: 131_072,
+            reasoning: true,
+            image: false,
+            efforts: Vec::new(),
+            local: true,
+            budget_min: None,
+            budget_max: None,
+        },
+    ]
+}
+
+/// Populate deterministic connected new-chat fixture state with zero network I/O.
+fn seed_connected_new_chat(s: &mut State) {
+    s.conn = ConnState::Open;
+    s.route = Route::NewChat;
+
+    // Sidebar is out of scope in surface 1; render full-window matching Tauri with sidebar closed.
+    s.new_chat.sidebar_open = false;
+    s.new_chat.sidebar_rail = false;
+    s.new_chat.endless_settings_loaded = true;
+    s.new_chat.memory_defaults = Some(MemoryDefaults {
+        chat: MemoryMode::Epochs,
+        desk: MemoryMode::Epochs,
+        meeting: MemoryMode::Epochs,
+        subagent: None,
+    });
+    let approvals = ApprovalsState {
+        global: true,
+        pin: None,
+        session: true,
+    };
+    s.new_chat.approvals = Some(approvals.clone());
+
+    s.meta.default_model = Some("anthropic/claude-sonnet-4-6".to_owned());
+    s.meta.default_effort = Some("medium".to_owned());
+    s.meta.favorite_models = vec![
+        "anthropic/claude-sonnet-4-6".to_owned(),
+        "openai/gpt-5.4".to_owned(),
+    ];
+    s.meta.models = fixture_models();
+    s.meta.models_loading = false;
+    s.meta.models_error = None;
+    s.meta.own_approvals = Some(approvals.clone());
+    s.meta.draft_approvals = Some(approvals);
+
+    s.slash.skills = Some(vec![
+        "commit".to_owned(),
+        "review".to_owned(),
+        "explain".to_owned(),
+    ]);
+}
+
+/// Default new-chat scene (light mode, connected, idle composer).
+fn scene_new_chat(s: &mut State) {
+    seed_connected_new_chat(s);
+}
+
+/// Dark-mode new-chat scene (connected, idle composer).
+fn scene_new_chat_dark(s: &mut State) {
+    seed_connected_new_chat(s);
+}
+
+/// New-chat scene with multi-line draft text in the composer and the editor focused.
+fn scene_new_chat_typing(s: &mut State) {
+    seed_connected_new_chat(s);
+    let draft = "Compare the Tauri composer layout against the Rune port:\n\
+                 - Check header traffic-light clearance and top drag strip\n\
+                 - Verify multi-line textarea growth, pill spacing, and footer controls";
+    s.composer.input.replace_text(draft);
+    s.composer.input.set_caret(draft.len());
+    rune::scene_focus("composer/input", false);
+}
+
+/// Offline / disconnected new-chat scene (`conn = ConnState::Closed`).
+fn scene_new_chat_offline(s: &mut State) {
+    seed_connected_new_chat(s);
+    s.conn = ConnState::Closed;
+}
+
+/// New-chat scene with the composer model picker popover open.
+fn scene_model_menu_open(s: &mut State) {
+    seed_connected_new_chat(s);
+    s.meta.open_model_menu(false);
+}

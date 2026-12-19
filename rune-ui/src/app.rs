@@ -1,0 +1,402 @@
+//! Application state, routing, event fan-out, window chrome, and `AppSpec` wiring.
+//!
+//! Ported from `crates/desktop/ui/src/App.tsx`, `main.tsx`, `routes/__root.tsx`,
+//! `routes/-MainShell.tsx`, `routes/new.tsx`, and `crates/desktop/tauri*.conf.json`.
+//!
+//! Scope note (surface 1): the desktop sidebar (expanded and collapsed icon rail) is out of scope;
+//! `Route::NewChat` renders full-window inside the same `SidebarInset` chrome the Tauri app draws
+//! with the sidebar closed (window background, 52 pt overlay titlebar band, traffic-light inset,
+//! and background drag region). `Route::Session(id)` renders a themed placeholder.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rune::{
+    App, AppSpec, ColorScheme, Cx, El, SystemMaterial, Titlebar, Tx, Waker, WindowBackdrop,
+    WindowOptions, col, el, row, spacer, text,
+};
+
+use crate::theme::{self, text_lg, text_sm, text_sm_mono, text_xs, tok, weight};
+use crate::ui::{ButtonSize, ButtonVariant, button, configure_cx, overlay_hosts};
+
+/// Main window identifier matching `crates/desktop/tauri.conf.json`.
+pub const APP_ID: &str = "io.theuth.mac";
+/// Main window title matching `crates/desktop/tauri.conf.json`.
+pub const WINDOW_TITLE: &str = "theuth";
+/// Initial window size (logical points) matching `crates/desktop/tauri.conf.json`.
+pub const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
+/// Minimum window size (logical points) matching `crates/desktop/tauri.conf.json`.
+pub const WINDOW_MIN_SIZE: (f32, f32) = (720.0, 480.0);
+/// Top bar height (`h-[52px]` in `Header.tsx`), matching Tauri macOS `titleBarStyle: "Overlay"`.
+pub const TITLEBAR_HEIGHT: f32 = 52.0;
+/// macOS traffic-light clearance (`pl-20` = `5rem` = `80px` in `lib/sidebar-corner.ts`) when no
+/// sidebar covers the top-left corner.
+pub const MAC_TRAFFIC_LIGHT_INSET: f32 = 80.0;
+
+/// Single owned application state (`CONTRACT.md` seam).
+pub struct State {
+    pub rpc: crate::rpc::Rpc,
+    pub conn: crate::rpc::ConnState,
+    pub route: Route,
+    pub new_chat: crate::new_chat::NewChatState,
+    pub pickers: crate::new_chat::pickers::PickersState,
+    pub composer: crate::composer::ComposerState,
+    pub attach: crate::composer::attach::AttachState,
+    pub slash: crate::composer::slash::SlashState,
+    pub meta: crate::composer_meta::MetaState,
+    pub ui: crate::ui::UiState,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        // Surface 1 omits the desktop sidebar, matching Tauri with the sidebar closed so the
+        // new-chat header clears the 80 pt macOS traffic-light inset (`corner_pad_left`).
+        let mut new_chat = crate::new_chat::NewChatState::default();
+        new_chat.sidebar_open = false;
+
+        Self {
+            rpc: crate::rpc::Rpc::default(),
+            conn: crate::rpc::ConnState::Connecting,
+            route: Route::NewChat,
+            new_chat,
+            pickers: crate::new_chat::pickers::PickersState::default(),
+            composer: crate::composer::ComposerState::default(),
+            attach: crate::composer::attach::AttachState::default(),
+            slash: crate::composer::slash::SlashState::default(),
+            meta: crate::composer_meta::MetaState::default(),
+            ui: crate::ui::UiState::default(),
+        }
+    }
+}
+
+/// Top-level routes (`CONTRACT.md` seam).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Route {
+    #[default]
+    NewChat,
+    Session(String),
+}
+
+/// Navigate between routes, dismissing transient overlays, updating the window title, and telling
+/// the engine which session is focused (`set_event_focus` + `subscribe_events`).
+pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
+    if s.route == to {
+        return;
+    }
+    s.ui.close_all();
+    s.meta.close_model_menu();
+    s.meta.close_context_menu();
+    match &to {
+        Route::NewChat => {
+            s.rpc.focus_session(None);
+            tx.set_title(WINDOW_TITLE);
+        }
+        Route::Session(id) => {
+            s.rpc.focus_session(Some(id.clone()));
+            crate::composer_meta::fetch_for_session(s, id.clone());
+            tx.set_title(format!("{WINDOW_TITLE} — {id}"));
+        }
+    }
+    s.route = to;
+}
+
+/// Fan every incoming `subscribe_events` notification out to all lanes' `on_event` hooks.
+pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
+    crate::new_chat::on_event(s, ev, tx);
+    crate::new_chat::pickers::on_event(s, ev, tx);
+    crate::composer::on_event(s, ev, tx);
+    crate::composer::attach::on_event(s, ev, tx);
+    crate::composer::slash::on_event(s, ev, tx);
+    crate::composer_meta::on_event(s, ev, tx);
+    crate::ui::on_event(s, ev, tx);
+}
+
+/// Kick off every lane's initial RPC fetches once after frame 1 (`App::on_ready`).
+pub fn start_lanes(s: &mut State) {
+    crate::new_chat::start(s);
+    crate::new_chat::pickers::start(s);
+    crate::composer::start(s);
+    crate::composer::attach::start(s);
+    crate::composer::slash::start(s);
+    crate::composer_meta::start(s);
+    crate::ui::start(s);
+}
+
+/// `AppSpec::setup` callback (runs once at startup with the event-loop waker).
+fn setup(_s: &mut State, _waker: Waker) {}
+
+/// `AppSpec::poll` callback. Returns `true` only when visible state changed so idle windows draw
+/// nothing; RPC responses and stream events wake the UI through `AppHandle::update`.
+fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+    crate::composer_meta::poll(s, crate::composer_meta::money::now_ms())
+}
+
+/// Root view: window background + native vibrancy underlay, top drag strip with traffic-light
+/// clearance, full-window routed content (`SidebarInset`), and portaled overlay hosts.
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    configure_cx(cx);
+    let t = tok(cx);
+    let insets = cx.chrome_insets();
+
+    // Match `liquid-glass.css` `--lg-alpha-content: 90%` when native macOS vibrancy is live, and
+    // solid `bg-background` (`--bg-page`: `#e8dcc8` bone / `#12100e` soot) in headless snapshots,
+    // reduced-transparency mode, and opaque/fallback windows.
+    let shell_bg = if !rune::is_headless() && !cx.system_reduced_transparency() {
+        #[cfg(target_os = "macos")]
+        {
+            t.background.alpha(0.90)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match cx.window_backdrop() {
+                WindowBackdrop::Blur => t.background.alpha(0.90),
+                _ => t.background,
+            }
+        }
+    } else {
+        t.background
+    };
+
+    // Traffic-light leading inset: clear macOS buttons (`pl-20` = 80 pt when sidebar is closed).
+    let mac_inset = if cfg!(target_os = "macos") {
+        MAC_TRAFFIC_LIGHT_INSET
+    } else {
+        0.0
+    };
+    let drag_left = insets.leading.max(mac_inset);
+    let drag_right = insets.trailing;
+
+    // Background drag strip pinned behind the route's 52 pt header band so empty header space
+    // drags/zooms the window without swallowing presses on interactive controls painted above it.
+    let top_drag_region = el()
+        .key("app/titlebar-drag")
+        .pin(Some(drag_left), Some(0.0), Some(drag_right), None)
+        .h(TITLEBAR_HEIGHT)
+        .window_drag();
+
+    let route_content = match &s.route {
+        Route::NewChat => crate::new_chat::new_chat_pane(s, cx),
+        Route::Session(id) => session_placeholder(s, cx, id),
+    };
+
+    let shell = col()
+        .key("app/shell")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(shell_bg)
+        .child(top_drag_region)
+        .child(
+            col()
+                .key("app/route")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(route_content),
+        );
+
+    let root = el()
+        .key("app/window")
+        .role("window")
+        .label(WINDOW_TITLE)
+        .w_full()
+        .h_full()
+        .system_material(SystemMaterial::Sidebar)
+        .fill(t.background)
+        .child(shell);
+
+    overlay_hosts(root)
+}
+
+/// Placeholder surface for `Route::Session(id)` (sessions transcript is surface 2).
+fn session_placeholder(s: &State, cx: &mut Cx<State>, id: &str) -> El {
+    let t = tok(cx);
+    let insets = cx.chrome_insets();
+    let leading = if cfg!(target_os = "macos") {
+        insets.leading.max(MAC_TRAFFIC_LIGHT_INSET)
+    } else {
+        insets.leading.max(12.0)
+    };
+    let trailing = insets.trailing.max(12.0);
+
+    let header = row()
+        .key("session-placeholder/header")
+        .w_full()
+        .h(TITLEBAR_HEIGHT)
+        .pl(leading)
+        .pr(trailing)
+        .gap(8.0)
+        .items_center()
+        .child(
+            button(cx, "New chat", ButtonVariant::Ghost, ButtonSize::Sm)
+                .key("session-placeholder/back")
+                .on_press(|s: &mut State, tx: &mut Tx| navigate(s, Route::NewChat, tx)),
+        )
+        .child(
+            el().key("session-placeholder/header-drag")
+                .grow(1.0)
+                .h_full()
+                .window_drag(),
+        );
+
+    let status_label = match s.conn {
+        crate::rpc::ConnState::Connecting => "Connecting…",
+        crate::rpc::ConnState::Open => "Connected",
+        crate::rpc::ConnState::Reconnecting => "Reconnecting…",
+        crate::rpc::ConnState::Closed => "Disconnected",
+    };
+
+    let card = col()
+        .key("session-placeholder/card")
+        .w(420.0)
+        .max_w_full()
+        .padding(24.0)
+        .gap(12.0)
+        .radius(t.radius)
+        .fill(t.card)
+        .border(1.0, t.border)
+        .child(
+            text("Session opened")
+                .role("heading")
+                .level(1)
+                .font(text_lg(weight::SEMIBOLD))
+                .color(t.foreground)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            text(format!("Session ID: {id}"))
+                .font(text_sm_mono(weight::NORMAL))
+                .color(t.fg_secondary)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            text("The live session transcript view is part of the next port surface.")
+                .font(text_sm(weight::NORMAL))
+                .color(t.fg_secondary)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .mt(4.0)
+                .child(
+                    text(status_label)
+                        .font(text_xs(weight::NORMAL))
+                        .color(t.fg_tertiary)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(spacer())
+                .child(
+                    button(cx, "Back to new chat", ButtonVariant::Default, ButtonSize::Sm)
+                        .key("session-placeholder/new-chat")
+                        .default_button()
+                        .on_press(|s: &mut State, tx: &mut Tx| navigate(s, Route::NewChat, tx)),
+                ),
+        );
+
+    col()
+        .key("session-placeholder")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(header)
+        .child(
+            col()
+                .key("session-placeholder/body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(24.0)
+                .pb(64.0)
+                .center()
+                .child(card),
+        )
+}
+
+/// Build the `AppSpec` shared by live launch, headless CLI runs, and tests.
+pub fn spec() -> AppSpec<State> {
+    AppSpec {
+        min_size: Some(WINDOW_MIN_SIZE),
+        scenes: crate::scenes::SCENES,
+        fonts: theme::font::FONTS,
+        families: theme::font::FAMILIES,
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::new(WINDOW_TITLE, WINDOW_SIZE, State::default, view)
+    }
+}
+
+/// If `--scene <name>` was supplied on the command line without an explicit `--theme`, inject
+/// `--theme dark` for `new-chat-dark` and `--theme light` for light-by-default scenes so every
+/// component reading `crate::theme::tok(cx)` renders in the scene's intended polarity.
+fn scene_theme_argv() -> Option<Vec<String>> {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let has_theme = raw
+        .iter()
+        .any(|a| a == "--theme" || a.starts_with("--theme="));
+    if has_theme {
+        return None;
+    }
+
+    let mut scene_name: Option<&str> = None;
+    let mut i = 0;
+    while i < raw.len() {
+        if let Some(val) = raw[i].strip_prefix("--scene=") {
+            scene_name = Some(val);
+        } else if raw[i] == "--scene"
+            && let Some(val) = raw.get(i + 1)
+        {
+            scene_name = Some(val.as_str());
+            i += 1;
+        }
+        i += 1;
+    }
+
+    let default_theme = crate::scenes::default_theme_for_scene(scene_name?)?;
+    let mut out = raw;
+    out.push("--theme".into());
+    out.push(default_theme.into());
+    Some(out)
+}
+
+/// Construct the configured `rune::App<State>` (window chrome, transparency, `on_ready` RPC boot).
+pub fn build_app() -> App<State> {
+    rune::set_app_id(APP_ID);
+
+    let mut app = App::new(spec())
+        .strict_keys(true)
+        .color_scheme(ColorScheme::System)
+        .titlebar(Titlebar::new(TITLEBAR_HEIGHT))
+        .window_options(WindowOptions::default().transparent(true))
+        .window_backdrop(WindowBackdrop::Blur);
+
+    if let Some(argv) = scene_theme_argv() {
+        app = app.args(argv);
+    }
+
+    let handle = app.handle();
+    let started = Arc::new(AtomicBool::new(false));
+    app.on_ready(move |_| {
+        if started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let rpc_handle = handle.clone();
+        handle.update(move |s, tx| {
+            tx.instant();
+            s.rpc.start(rpc_handle);
+            start_lanes(s);
+        });
+    })
+}
+
+/// Launch the application event loop (or Rune's headless `--scene/--snap/--tree` tooling).
+pub fn run() {
+    build_app().run();
+}
