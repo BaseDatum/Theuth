@@ -10,7 +10,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rune::{Cx, El, ScrollSpec, col, el, row, text};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use rune::{Align, Cx, El, ImageLimits, Pixels, ScrollSpec, SurfaceFit, col, el, row, text};
 use rune_kit::Markdown;
 
 use crate::app::State;
@@ -18,7 +20,7 @@ use crate::icons;
 use crate::rpc::ConnState;
 use crate::theme::{Tok, text_px, text_xs, tok, weight};
 use crate::theme_kit;
-use crate::web::{WebHeight, WebSandbox, WebSource, WebSpec, web_view};
+use crate::web::{WebHeight, WebSandbox, WebSource, WebSpec, web_snapshot, web_view};
 use crate::whiteboard::lod::LodLevel;
 use crate::whiteboard::model::{Card, CardKind, CardState, FrameColour};
 use crate::wire::methods;
@@ -88,7 +90,7 @@ pub fn page_point(x: f32, y: f32, scale: f32) -> (f32, f32) {
 }
 
 // ---------------------------------------------------------------------------
-// Lazy document preview cache (`DocOpen` + `DocMarkdown`)
+// Lazy document (`DocOpen` + `DocMarkdown`) & HTML Page artifact cache
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,12 +101,14 @@ enum PageFetchStatus {
     Error(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct PageCacheEntry {
     status: PageFetchStatus,
     title: Option<String>,
     is_board: bool,
     markdown: String,
+    snapshot: Option<Pixels>,
+    snap_started: bool,
 }
 
 thread_local! {
@@ -128,6 +132,226 @@ pub fn invalidate_doc(doc_id: &str) {
     });
 }
 
+fn decode_attachment_utf8(b64: &str) -> Option<String> {
+    let trimmed = b64.trim();
+    let payload = if let Some(after) = trimmed.strip_prefix("data:") {
+        after.split_once(',').map(|(_, p)| p.trim()).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let clean: String = if payload.contains(['\n', '\r', ' ']) {
+        payload.chars().filter(|c| !c.is_whitespace()).collect()
+    } else {
+        payload.to_owned()
+    };
+    let bytes = B64.decode(clean.as_bytes()).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn maybe_trigger_html_snapshot(cache_key: &str, html: &str, card_w: f64, card_h: f64) {
+    if rune::is_headless() || html.trim().is_empty() {
+        return;
+    }
+    let should_start = PAGE_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        let entry = map.entry(cache_key.to_owned()).or_insert(PageCacheEntry {
+            status: PageFetchStatus::Ready,
+            title: None,
+            is_board: false,
+            markdown: html.to_owned(),
+            snapshot: None,
+            snap_started: false,
+        });
+        if entry.snap_started || entry.snapshot.is_some() {
+            false
+        } else {
+            entry.snap_started = true;
+            true
+        }
+    });
+    if !should_start {
+        return;
+    }
+
+    let body_w = (card_w as f32).max(200.0);
+    let body_h = (card_h as f32 - CARD_HEADER).max(200.0);
+    let aspect = (body_w / body_h).clamp(0.25, 4.0);
+    let view_w = body_w.clamp(390.0, 960.0);
+    let view_h = (view_w / aspect).clamp(320.0, 1400.0);
+
+    let spec = WebSpec {
+        key: format!("wb-page-snap-{cache_key}"),
+        source: WebSource::Html {
+            html: html.to_owned(),
+            base_url: None,
+        },
+        height: WebHeight::Fixed(view_h),
+        themed: true,
+        sandbox: WebSandbox::Artifact,
+        transparent: false,
+    };
+    let key_owned = cache_key.to_owned();
+    web_snapshot(&spec, view_w, 1.0, move |res| {
+        if let Ok(png_bytes) = res
+            && let Ok((w, h, rgba)) =
+                rune::raster_rgba_contain(&png_bytes, 1600, 1600, ImageLimits::new())
+            && let Some(handle) = crate::bg::handle()
+        {
+            handle.update(move |_st, tx| {
+                PAGE_CACHE.with(|c| {
+                    if let Some(entry) = c.borrow_mut().get_mut(&key_owned) {
+                        entry.snapshot = Some(Pixels::from_rgba(w, h, rgba));
+                    }
+                });
+                tx.instant();
+            });
+        }
+    });
+}
+
+fn ensure_html_artifact_loaded(s: &State, cache_key: &str, card_w: f64, card_h: f64) {
+    if cache_key.is_empty() || rune::is_headless() || s.conn != ConnState::Open {
+        return;
+    }
+    let already_started = PAGE_CACHE.with(|c| c.borrow().contains_key(cache_key));
+    if already_started {
+        return;
+    }
+
+    set_cache_entry(
+        cache_key.to_owned(),
+        PageCacheEntry {
+            status: PageFetchStatus::Loading,
+            title: None,
+            is_board: false,
+            markdown: String::new(),
+            snapshot: None,
+            snap_started: false,
+        },
+    );
+
+    let (session_opt, call_id) = match cache_key.split_once(':') {
+        Some((sess, cid)) if !sess.is_empty() && !cid.is_empty() => {
+            (Some(sess.to_owned()), cid.to_owned())
+        }
+        _ => (None, cache_key.to_owned()),
+    };
+
+    let key_cb = cache_key.to_owned();
+    let sess_fallback = session_opt.clone();
+    let cid_fallback = call_id.clone();
+
+    let fetch_att = move |st: &mut State,
+                          path: String,
+                          sess: String,
+                          title: Option<String>,
+                          key_att: String| {
+        st.rpc.call::<methods::GetAttachment>(
+            (path, Some(sess)),
+            move |_st2, res2, tx2| {
+                let mut html_for_snap: Option<String> = None;
+                PAGE_CACHE.with(|c| {
+                    let mut map = c.borrow_mut();
+                    let entry = map.entry(key_att.clone()).or_insert(PageCacheEntry {
+                        status: PageFetchStatus::Loading,
+                        title: None,
+                        is_board: false,
+                        markdown: String::new(),
+                        snapshot: None,
+                        snap_started: false,
+                    });
+                    if title.is_some() {
+                        entry.title = title;
+                    }
+                    match res2 {
+                        Ok(b64) => {
+                            if let Some(html) = decode_attachment_utf8(&b64) {
+                                entry.markdown = html.clone();
+                                entry.status = PageFetchStatus::Ready;
+                                html_for_snap = Some(html);
+                            } else {
+                                entry.status =
+                                    PageFetchStatus::Error("Could not decode page HTML".to_owned());
+                            }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            entry.status = if msg.to_ascii_lowercase().contains("not found") {
+                                PageFetchStatus::NotFound
+                            } else {
+                                PageFetchStatus::Error(msg)
+                            };
+                        }
+                    }
+                });
+                if let Some(html) = html_for_snap {
+                    maybe_trigger_html_snapshot(&key_att, &html, card_w, card_h);
+                }
+                tx2.instant();
+            },
+        );
+    };
+
+    let fetch_att_fb = fetch_att.clone();
+    s.rpc.call::<methods::GetArtifact>(
+        (call_id, session_opt),
+        move |st, res, tx| match res {
+            Ok(art) => {
+                let title = (!art.title.trim().is_empty()).then_some(art.title);
+                fetch_att(st, art.path, art.session, title, key_cb);
+            }
+            Err(_) if sess_fallback.is_some() => {
+                let key_list = key_cb.clone();
+                let cid_target = cid_fallback.clone();
+                st.rpc.call::<methods::ListArtifacts>(
+                    (sess_fallback.clone(), None, None, None, None),
+                    move |st2, res_list, tx2| {
+                        match res_list {
+                            Ok(arts) => {
+                                if let Some(art) = arts.into_iter().find(|a| a.call_id == cid_target)
+                                {
+                                    let title = (!art.title.trim().is_empty()).then_some(art.title);
+                                    fetch_att_fb(st2, art.path, art.session, title, key_list);
+                                } else {
+                                    PAGE_CACHE.with(|c| {
+                                        if let Some(e) = c.borrow_mut().get_mut(&key_list) {
+                                            e.status = PageFetchStatus::NotFound;
+                                        }
+                                    });
+                                    tx2.instant();
+                                }
+                            }
+                            Err(err) => {
+                                PAGE_CACHE.with(|c| {
+                                    if let Some(e) = c.borrow_mut().get_mut(&key_list) {
+                                        e.status = PageFetchStatus::Error(err.to_string());
+                                    }
+                                });
+                                tx2.instant();
+                            }
+                        }
+                    },
+                );
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let missing = msg.to_ascii_lowercase().contains("not found")
+                    || msg.to_ascii_lowercase().contains("missing");
+                PAGE_CACHE.with(|c| {
+                    if let Some(e) = c.borrow_mut().get_mut(&key_cb) {
+                        e.status = if missing {
+                            PageFetchStatus::NotFound
+                        } else {
+                            PageFetchStatus::Error(msg)
+                        };
+                    }
+                });
+                tx.instant();
+            }
+        },
+    );
+}
+
 fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
     if linked_doc_id.is_empty() || rune::is_headless() || s.conn != ConnState::Open {
         return;
@@ -144,6 +368,8 @@ fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
             title: None,
             is_board: false,
             markdown: String::new(),
+            snapshot: None,
+            snap_started: false,
         },
     );
 
@@ -165,6 +391,8 @@ fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
                         title: None,
                         is_board: false,
                         markdown: String::new(),
+                        snapshot: None,
+                        snap_started: false,
                     });
                     if title.is_some() {
                         entry.title = title;
@@ -184,6 +412,8 @@ fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
                         title: None,
                         is_board: false,
                         markdown: String::new(),
+                        snapshot: None,
+                        snap_started: false,
                     });
                     if entry.markdown.is_empty() {
                         entry.status = if missing {
@@ -207,6 +437,8 @@ fn ensure_page_loaded(s: &State, linked_doc_id: &str) {
                 title: None,
                 is_board: false,
                 markdown: String::new(),
+                snapshot: None,
+                snap_started: false,
             });
             match res {
                 Ok(md) => {
@@ -238,6 +470,10 @@ fn linked_doc_id(card: &Card) -> &str {
         CardKind::Page { doc_id } | CardKind::Note { doc_id } => doc_id.as_str(),
         _ => "",
     }
+}
+
+fn is_html_page_card(card: &Card) -> bool {
+    matches!(&card.kind, CardKind::Page { .. })
 }
 
 fn looks_like_html(src: &str) -> bool {
@@ -308,29 +544,50 @@ fn accent_for(colour: Option<FrameColour>, t: &Tok) -> rune::Color {
 
 struct ResolvedPage {
     doc_id: String,
+    cache_key: String,
     title: String,
     is_board: bool,
+    is_html_page: bool,
     body: String,
+    snapshot: Option<Pixels>,
     status: PageFetchStatus,
 }
 
 fn resolve_page(s: &State, card: &Card) -> ResolvedPage {
     let doc_id = linked_doc_id(card).to_string();
-    let cached = (!doc_id.is_empty()).then(|| cache_snapshot(&doc_id)).flatten();
+    let is_html_page = is_html_page_card(card);
+    let cache_key = if !doc_id.is_empty() {
+        doc_id.clone()
+    } else if looks_like_html(&card.body) {
+        format!("inline-{}", card.id)
+    } else {
+        String::new()
+    };
+    let cached = (!cache_key.is_empty())
+        .then(|| cache_snapshot(&cache_key))
+        .flatten();
 
-    let channel_meta = s
-        .doc_sync
-        .channels
-        .get(&doc_id)
-        .and_then(|ch| ch.meta.as_ref());
+    let channel_meta = (!is_html_page)
+        .then(|| {
+            s.doc_sync
+                .channels
+                .get(&doc_id)
+                .and_then(|ch| ch.meta.as_ref())
+        })
+        .flatten();
 
-    let library_doc = s.sidebar.library.docs.iter().find(|d| d.id == doc_id);
+    let library_doc = (!is_html_page)
+        .then(|| s.sidebar.library.docs.iter().find(|d| d.id == doc_id))
+        .flatten();
 
-    let is_board = library_doc.is_some_and(|d| matches!(d.kind, DocKind::Board))
-        || channel_meta.is_some_and(|m| m.kind.eq_ignore_ascii_case("board"))
-        || cached.as_ref().is_some_and(|c| c.is_board);
+    let is_board = !is_html_page
+        && (library_doc.is_some_and(|d| matches!(d.kind, DocKind::Board))
+            || channel_meta.is_some_and(|m| m.kind.eq_ignore_ascii_case("board"))
+            || cached.as_ref().is_some_and(|c| c.is_board));
 
-    let fallback_title = if is_board {
+    let fallback_title = if is_html_page {
+        "HTML Page"
+    } else if is_board {
         "Untitled board"
     } else {
         "Untitled note"
@@ -359,6 +616,8 @@ fn resolve_page(s: &State, card: &Card) -> ResolvedPage {
         fallback_title.to_string()
     };
 
+    let snapshot = cached.as_ref().and_then(|c| c.snapshot.clone());
+
     let (body, status) = if let Some(ref c) = cached {
         if !c.markdown.trim().is_empty() {
             (c.markdown.clone(), PageFetchStatus::Ready)
@@ -379,11 +638,165 @@ fn resolve_page(s: &State, card: &Card) -> ResolvedPage {
 
     ResolvedPage {
         doc_id,
+        cache_key,
         title,
         is_board,
+        is_html_page,
         body,
+        snapshot,
         status,
     }
+}
+
+fn render_html_page_body(
+    cx: &mut Cx<State>,
+    t: &Tok,
+    card: &Card,
+    resolved: &ResolvedPage,
+    lod: LodLevel,
+) -> El {
+    // 1. Live interactive WKWebView when actively editing the HTML page card at Full LOD.
+    if card.state == CardState::Editing && lod == LodLevel::Full && looks_like_html(&resolved.body)
+    {
+        let body_h = (card.h as f32 - CARD_HEADER).max(120.0);
+        let spec = WebSpec {
+            key: format!("wb-page-{}-{}", resolved.cache_key, card.id),
+            source: WebSource::Html {
+                html: resolved.body.clone(),
+                base_url: None,
+            },
+            sandbox: WebSandbox::Artifact,
+            height: WebHeight::Fixed(body_h),
+            themed: true,
+            transparent: false,
+        };
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(web_view(&spec, cx, |_: &mut State, ev, tx| {
+                if let crate::web::WebEvent::LinkClicked(url) = ev {
+                    let _ = tx.open_url(&url);
+                }
+            }));
+    }
+
+    // 2. Crisp offscreen HTML snapshot available -> full-bleed top-aligned viewport preview.
+    if let Some(ref px) = resolved.snapshot {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(
+                el().key(format!("wb-page-snap:{}", card.id))
+                    .w_full()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .clip_soft(0.0)
+                    .pixels_fit(px, SurfaceFit::Fill)
+                    .surface_anchor(Align::Center, Align::Start),
+            );
+    }
+
+    // 3. Missing artifact or fetch error.
+    if matches!(resolved.status, PageFetchStatus::NotFound) && resolved.body.trim().is_empty() {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .items_center()
+            .justify_center()
+            .padding(12.0)
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(8.0)
+                    .fill(t.status_danger_bg)
+                    .border(1.0, t.status_danger_border)
+                    .child(icons::alert_circle(13.0, t.status_danger_fg))
+                    .child(
+                        text("source gone")
+                            .font(text_xs(weight::MEDIUM))
+                            .color(t.status_danger_fg),
+                    ),
+            );
+    }
+    if let PageFetchStatus::Error(ref msg) = resolved.status
+        && resolved.body.trim().is_empty()
+    {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(t.bg_layer_1)
+            .items_center()
+            .justify_center()
+            .padding(12.0)
+            .clip_soft(0.0)
+            .child(
+                row()
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(8.0)
+                    .fill(t.status_warning_bg)
+                    .border(1.0, t.status_warning_border)
+                    .child(icons::alert_circle(13.0, t.status_warning_fg))
+                    .child(
+                        text(msg)
+                            .font(text_xs(weight::MEDIUM))
+                            .color(t.status_warning_fg)
+                            .max_lines(2)
+                            .wrap(),
+                    ),
+            );
+    }
+
+    // 4. HTML loading or offscreen web_snapshot in flight -> clean page skeleton (never "Empty note").
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.bg_layer_1)
+        .padding(14.0)
+        .gap(10.0)
+        .clip_soft(0.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(icons::globe(13.0, t.fg_tertiary))
+                .child(
+                    text(&resolved.title)
+                        .font(text_xs(weight::SEMIBOLD))
+                        .color(t.fg_secondary)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    el().px(5.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .fill(t.bg_layer_2)
+                        .child(
+                            text("Page")
+                                .font(text_px(10.0, 14.0, weight::MEDIUM))
+                                .color(t.fg_tertiary),
+                        ),
+                ),
+        )
+        .child(el().w_frac(0.68).h(12.0).radius(4.0).fill(t.bg_layer_3))
+        .child(el().w_full().h(56.0).radius(6.0).fill(t.bg_layer_2))
+        .child(el().w_frac(0.84).h(10.0).radius(4.0).fill(t.bg_layer_2))
+        .child(el().w_frac(0.56).h(10.0).radius(4.0).fill(t.bg_layer_2))
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +810,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
 
     // 1. Schematic LOD: ultra-cheap colour block + icon + single truncated title (zero Markdown / WebView).
     if lod == LodLevel::Schematic {
-        let icon = if resolved.is_board {
+        let icon = if resolved.is_html_page {
+            icons::globe(15.0, accent)
+        } else if resolved.is_board {
             icons::book_open(15.0, accent)
         } else {
             icons::file_text(15.0, accent)
@@ -417,7 +832,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icon)
                     .child(
-                        text(&resolved.title).font(text_xs(weight::SEMIBOLD))
+                        text(&resolved.title)
+                            .font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -427,11 +843,24 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
     }
 
     // Trigger lazy RPC hydration in live sessions for Compact/Full LODs.
+    if resolved.is_html_page {
+        if !resolved.doc_id.is_empty() {
+            ensure_html_artifact_loaded(s, &resolved.doc_id, card.w, card.h);
+        } else if looks_like_html(&resolved.body) && !resolved.cache_key.is_empty() {
+            maybe_trigger_html_snapshot(&resolved.cache_key, &resolved.body, card.w, card.h);
+        }
+        return render_html_page_body(cx, t, card, &resolved, lod);
+    }
+
     if !resolved.doc_id.is_empty() {
         ensure_page_loaded(s, &resolved.doc_id);
     }
+    if looks_like_html(&resolved.body) && !resolved.cache_key.is_empty() {
+        maybe_trigger_html_snapshot(&resolved.cache_key, &resolved.body, card.w, card.h);
+        return render_html_page_body(cx, t, card, &resolved, lod);
+    }
 
-    // 2. Compact LOD: compact header + 4-line plain-text excerpt (zero Markdown / WebView).
+    // 2. Compact LOD for linked Note/Board: compact header + 4-line plain-text excerpt.
     if lod == LodLevel::Compact {
         let icon = if resolved.is_board {
             icons::book_open(13.0, accent)
@@ -439,11 +868,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
             icons::file_text(13.0, accent)
         };
         let badge_label = if resolved.is_board { "Board" } else { "Note" };
-        let snippet = if looks_like_html(&resolved.body) {
-            "HTML page preview".to_string()
-        } else {
-            strip_markdown_excerpt(&resolved.body, 220)
-        };
+        let snippet = strip_markdown_excerpt(&resolved.body, 220);
 
         let mut body = col()
             .w_full()
@@ -459,7 +884,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icon)
                     .child(
-                        text(&resolved.title).font(text_xs(weight::SEMIBOLD))
+                        text(&resolved.title)
+                            .font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -471,7 +897,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                             .radius(4.0)
                             .fill(accent.alpha(0.12))
                             .child(
-                                text(badge_label).font(text_px(10.0, 14.0, weight::MEDIUM))
+                                text(badge_label)
+                                    .font(text_px(10.0, 14.0, weight::MEDIUM))
                                     .color(accent),
                             ),
                     ),
@@ -479,19 +906,23 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
 
         body = match &resolved.status {
             PageFetchStatus::NotFound if snippet.is_empty() => body.child(
-                text("Source gone").font(text_px(11.0, 15.0, weight::NORMAL))
+                text("Source gone")
+                    .font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.status_danger_fg),
             ),
             PageFetchStatus::Loading if snippet.is_empty() => body.child(
-                text("Loading note…").font(text_px(11.0, 15.0, weight::NORMAL))
+                text("Loading note…")
+                    .font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             ),
             _ if snippet.is_empty() => body.child(
-                text("Empty note").font(text_px(11.0, 15.0, weight::NORMAL))
+                text("Empty note")
+                    .font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             ),
             _ => body.child(
-                text(&snippet).font(text_px(11.5, 16.0, weight::NORMAL))
+                text(&snippet)
+                    .font(text_px(11.5, 16.0, weight::NORMAL))
                     .color(t.fg_secondary)
                     .wrap()
                     .max_lines(4),
@@ -500,7 +931,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         return body;
     }
 
-    // 3. Full LOD: clean Markdown / HTML preview body matching PageCard.tsx (no invented Open buttons).
+    // 3. Full LOD for linked Note/Board: clean Markdown preview body.
     let content = match &resolved.status {
         PageFetchStatus::NotFound if resolved.body.trim().is_empty() => col()
             .w_full()
@@ -521,7 +952,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .border(1.0, t.status_danger_border)
                     .child(icons::alert_circle(14.0, t.status_danger_fg))
                     .child(
-                        text("source gone").font(text_xs(weight::MEDIUM)).color(t.status_danger_fg),
+                        text("source gone")
+                            .font(text_xs(weight::MEDIUM))
+                            .color(t.status_danger_fg),
                     ),
             ),
         PageFetchStatus::Error(msg) if resolved.body.trim().is_empty() => col()
@@ -543,7 +976,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .border(1.0, t.status_warning_border)
                     .child(icons::alert_circle(14.0, t.status_warning_fg))
                     .child(
-                        text(msg).font(text_xs(weight::MEDIUM))
+                        text(msg)
+                            .font(text_xs(weight::MEDIUM))
                             .color(t.status_warning_fg)
                             .max_lines(2)
                             .wrap(),
@@ -573,34 +1007,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .justify_center()
                 .padding(14.0)
                 .child(
-                    text(empty_label).font(text_xs(weight::NORMAL))
+                    text(empty_label)
+                        .font(text_xs(weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 )
-        }
-        _ if looks_like_html(&resolved.body) => {
-            let body_h = (card.h as f32 - CARD_HEADER).max(120.0);
-            let spec = WebSpec {
-                key: format!("wb-page-{}-{}", resolved.doc_id, card.id),
-                source: WebSource::Html {
-                    html: resolved.body.clone(),
-                    base_url: None,
-                },
-                sandbox: WebSandbox::Artifact,
-                height: WebHeight::Fixed(body_h),
-                themed: true,
-                transparent: false,
-            };
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .clip_soft(0.0)
-                .child(web_view(&spec, cx, |_: &mut State, ev, tx| {
-                    if let crate::web::WebEvent::LinkClicked(url) = ev {
-                        let _ = tx.open_url(&url);
-                    }
-                }))
         }
         _ => {
             let excerpt = truncate_markdown_for_card(&resolved.body, 2400);

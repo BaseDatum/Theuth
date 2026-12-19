@@ -196,26 +196,25 @@ fn build_title_pill(
     let doc_dbl = doc_id.to_string();
     let fid_dbl = frame.id.clone();
     let title_init = frame.title.clone();
+    let _ = (contained_count, pill_fg);
 
-    let mut pill = row()
+    let label_fg = if is_selected {
+        t.fg_accent
+    } else if frame.colour == FrameColour::Neutral {
+        t.fg_tertiary
+    } else {
+        accent
+    };
+
+    row()
         .key(format!("wb:{doc_id}:frame:{}:title", frame.id))
-        .absolute(14.0, -11.0)
-        .screen_box(true)
+        .absolute(14.0, -9.0)
         .items_center()
         .gap(5.0)
-        .px(9.0)
-        .py(2.5)
-        .radius(999.0)
+        .px(7.0)
+        .py(0.0)
+        .radius(4.0)
         .fill(t.bg_page)
-        .border(
-            1.0,
-            if is_selected {
-                t.fg_accent
-            } else {
-                accent.alpha(0.45)
-            },
-        )
-        .hover_border(t.fg_accent)
         .cursor(Cursor::Grab)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             handle_frame_drag(s, &doc_drag, &fid_drag, d, tx);
@@ -234,30 +233,14 @@ fn build_title_pill(
         })
         .child(
             text(if frame.title.is_empty() {
-                    "Frame"
-                } else {
-                    frame.title.as_str()
-                }).font(crate::theme::text_px(11.5, 15.0, weight::SEMIBOLD))
-            .color(pill_fg)
+                "Frame"
+            } else {
+                frame.title.as_str()
+            })
+            .font(crate::theme::text_px(11.0, 16.0, weight::SEMIBOLD))
+            .color(label_fg)
             .nowrap(),
-        );
-
-    if contained_count > 0 {
-        pill = pill.child(
-            el()
-                .px(5.0)
-                .py(0.5)
-                .radius(999.0)
-                .fill(accent.alpha(0.14))
-                .child(
-                    text(contained_count.to_string()).font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
-                    .color(pill_fg)
-                    .nowrap(),
-                ),
-        );
-    }
-
-    pill
+        )
 }
 
 fn handle_frame_drag(s: &mut State, doc_id: &str, frame_id: &str, d: &mut Drag, tx: &mut Tx) {

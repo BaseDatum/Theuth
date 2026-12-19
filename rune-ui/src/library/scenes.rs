@@ -3536,15 +3536,15 @@ fn seed_viewer_whiteboard(s: &mut State) {
                 title: "Rune Viewers".to_owned(),
                 x: 584.0,
                 y: 44.0,
-                w: 452.0,
-                h: 344.0,
+                w: 520.0,
+                h: 368.0,
                 z: 0,
                 colour: FrameColour::Green,
             },
         ),
     ]);
 
-    // 5 cards spanning Sticky, Page, Task, and Web kinds.
+    // 6 cards spanning Sticky (markdown), Note, Task, Web, Diagram (json-render), and Sticky.
     let cards = BTreeMap::from([
         (
             "card-1".to_owned(),
@@ -3557,7 +3557,7 @@ fn seed_viewer_whiteboard(s: &mut State) {
                 h: 118.0,
                 z: 1,
                 title: "DocSync Invariant".to_owned(),
-                body: "All yrs mutations emit V1 diffs over doc_update with offline queue retry.".to_owned(),
+                body: "**All yrs mutations** emit V1 diffs over `doc_update` with offline queue retry.".to_owned(),
                 colour: Some(FrameColour::Amber),
                 frame_id: Some("fr-arch".to_owned()),
                 state: CardState::Idle,
@@ -3567,7 +3567,7 @@ fn seed_viewer_whiteboard(s: &mut State) {
             "card-2".to_owned(),
             Card {
                 id: "card-2".to_owned(),
-                kind: CardKind::Page {
+                kind: CardKind::Note {
                     doc_id: "note-01".to_owned(),
                 },
                 x: 300.0,
@@ -3609,10 +3609,10 @@ fn seed_viewer_whiteboard(s: &mut State) {
                     url: "https://www.inkandswitch.com/local-first/".to_owned(),
                     live: false,
                 },
-                x: 612.0,
-                y: 96.0,
-                w: 224.0,
-                h: 128.0,
+                x: 608.0,
+                y: 92.0,
+                w: 216.0,
+                h: 122.0,
                 z: 4,
                 title: "Local-First Software".to_owned(),
                 body: "inkandswitch.com · preserved snapshot".to_owned(),
@@ -3626,14 +3626,33 @@ fn seed_viewer_whiteboard(s: &mut State) {
             Card {
                 id: "card-5".to_owned(),
                 kind: CardKind::Sticky,
-                x: 804.0,
-                y: 248.0,
-                w: 208.0,
-                h: 116.0,
+                x: 608.0,
+                y: 236.0,
+                w: 216.0,
+                h: 120.0,
                 z: 5,
                 title: "Send to Chat Budget".to_owned(),
                 body: "Pack selected cards and anchored ink strokes within context budget.".to_owned(),
                 colour: Some(FrameColour::Neutral),
+                frame_id: Some("fr-ui".to_owned()),
+                state: CardState::Idle,
+            },
+        ),
+        (
+            "card-6".to_owned(),
+            Card {
+                id: "card-6".to_owned(),
+                kind: CardKind::Diagram {
+                    lang: "json-render".to_owned(),
+                },
+                x: 844.0,
+                y: 92.0,
+                w: 244.0,
+                h: 264.0,
+                z: 6,
+                title: "Whiteboard Workflow".to_owned(),
+                body: r#"{"root":"stack","elements":{"stack":{"type":"Stack","props":{"gap":"sm"},"children":["h","m1","m2"]},"h":{"type":"Heading","props":{"text":"Sync Pipeline","level":"h4"}},"m1":{"type":"Metric","props":{"label":"Cards","value":"6 active","trend":"up"}},"m2":{"type":"Badge","props":{"text":"CRDT Live","variant":"success"}}}}"#.to_owned(),
+                colour: Some(FrameColour::Blue),
                 frame_id: Some("fr-ui".to_owned()),
                 state: CardState::Idle,
             },

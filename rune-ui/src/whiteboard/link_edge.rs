@@ -279,7 +279,6 @@ fn build_link_midpoint(
         el()
             .key(format!("wb:{doc_id}:link:lbl:{}", link.id))
             .absolute(mid[0], mid[1])
-            .screen_box(true)
             .offset(-approx_half_w, -11.0)
             .px(8.0)
             .py(2.0)

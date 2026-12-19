@@ -313,33 +313,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
             );
     }
 
-    // 2. Compact: warm sticky surface + 4-line clamped plain text (zero Markdown / TextEdit).
-    if lod == LodLevel::Compact {
-        let preview = if !card.body.trim().is_empty() {
-            card.body.trim().to_string()
-        } else if !card.title.trim().is_empty() {
-            card.title.trim().to_string()
-        } else {
-            "Empty sticky".to_string()
-        };
-        let is_empty = card.body.trim().is_empty() && card.title.trim().is_empty();
-        return col()
-            .w_full()
-            .h_full()
-            .padding(10.0)
-            .gap(4.0)
-            .fill(bg)
-            .border(1.0, border)
-            .clip_soft(0.0)
-            .child(
-                text(&preview).font(text_px(12.5, 17.5, weight::NORMAL))
-                    .color(if is_empty { fg.alpha(0.5) } else { fg })
-                    .wrap()
-                    .max_lines(4),
-            );
-    }
-
-    // 3. Full LOD: live `text_input` when `CardState::Editing`, else Markdown preview + double-click to edit.
+    // 2. Full / Compact LOD: live `text_input` when `CardState::Editing`, else Markdown preview + double-click to edit.
     if card.state == CardState::Editing {
         let edit_key = card_edit_key(doc_id, &card.id);
         let fallback = TextEdit::new(if !card.body.is_empty() {
@@ -525,18 +499,15 @@ fn view_diagram(
             );
     }
 
-    if lod == LodLevel::Compact {
-        let detail = format!("{} diagram", lang.to_uppercase());
-        return info_chip(t, icons::workflow(15.0, accent), &label, Some(&detail), false);
-    }
-
     let trimmed = card.body.trim();
     if trimmed.is_empty() {
         return info_chip(t, icons::workflow(15.0, t.fg_tertiary), "Empty diagram", None, false);
     }
 
-    if lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd") {
-        let key = format!("wb-diagram:{doc_id}:{}", card.id);
+    let lang_lc = lang.trim().to_ascii_lowercase();
+    let key = format!("wb-diagram:{doc_id}:{}", card.id);
+
+    if matches!(lang_lc.as_str(), "mermaid" | "mmd") {
         return col()
             .w_full()
             .h_full()
@@ -552,7 +523,42 @@ fn view_diagram(
             ));
     }
 
-    if lang.eq_ignore_ascii_case("svg") || trimmed.starts_with("<svg") {
+    if matches!(
+        lang_lc.as_str(),
+        "json-render" | "json_render" | "jsonrender" | "spec"
+    ) {
+        let mut wrap = col()
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(crate::session::surface::view_json_render_fence(
+                s, cx, &key, trimmed, false, "",
+            ));
+        if card.state == CardState::Editing {
+            wrap = wrap.scroll(ScrollSpec::default());
+        }
+        return wrap;
+    }
+
+    if matches!(lang_lc.as_str(), "openui" | "open-ui" | "open_ui") {
+        let mut wrap = col()
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0)
+            .child(crate::session::surface::openui::view_openui_fence(
+                s, cx, &key, trimmed, false, "",
+            ));
+        if card.state == CardState::Editing {
+            wrap = wrap.scroll(ScrollSpec::default());
+        }
+        return wrap;
+    }
+
+    if lang_lc == "svg" || trimmed.starts_with("<svg") {
         let cache_key = format!("wb-svg:{doc_id}:{}:{}", card.id, trimmed.len());
         let entry = IMAGE_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
         let px = match entry {
@@ -888,6 +894,102 @@ fn view_terminal(
 // Session card (`CardKind::Session`)
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug)]
+enum SessionSnippetEntry {
+    Loading,
+    Ready(Vec<(bool, String)>), // (is_user, text)
+    Empty,
+}
+
+thread_local! {
+    static SESSION_SNIPPET_CACHE: RefCell<BTreeMap<String, SessionSnippetEntry>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+fn extract_loaded_snippets(loaded: &crate::wire::types::Loaded) -> Vec<(bool, String)> {
+    use crate::wire::types::HistoryEntry;
+    let mut turns = Vec::new();
+    for entry in &loaded.history {
+        let (is_user, body) = match entry {
+            HistoryEntry::User { text, .. } => (true, text.as_str()),
+            HistoryEntry::Assistant { text, .. } => (false, text.as_str()),
+            _ => continue,
+        };
+        let cleaned = body.trim();
+        if !cleaned.is_empty() {
+            let trimmed: String = cleaned.chars().take(180).collect();
+            turns.push((is_user, trimmed));
+        }
+    }
+    if turns.len() > 6 {
+        turns.split_off(turns.len() - 6)
+    } else {
+        turns
+    }
+}
+
+fn ensure_session_snippets(s: &State, session_id: &str) -> Option<SessionSnippetEntry> {
+    if session_id.is_empty() {
+        return None;
+    }
+    if let Some(slice) = s.session.slices.get(session_id)
+        && !slice.entries.is_empty()
+    {
+        let mut turns = Vec::new();
+        for e in &slice.entries {
+            match &e.kind {
+                crate::session::EntryKind::User { text, .. } if !text.trim().is_empty() => {
+                    turns.push((true, text.trim().chars().take(180).collect()));
+                }
+                crate::session::EntryKind::Assistant { text, .. } if !text.trim().is_empty() => {
+                    turns.push((false, text.trim().chars().take(180).collect()));
+                }
+                _ => {}
+            }
+        }
+        if turns.len() > 6 {
+            turns = turns.split_off(turns.len() - 6);
+        }
+        return Some(if turns.is_empty() {
+            SessionSnippetEntry::Empty
+        } else {
+            SessionSnippetEntry::Ready(turns)
+        });
+    }
+    if let Some(existing) = SESSION_SNIPPET_CACHE.with(|c| c.borrow().get(session_id).cloned()) {
+        return Some(existing);
+    }
+    if rune::is_headless() || s.conn != ConnState::Open {
+        return None;
+    }
+    SESSION_SNIPPET_CACHE.with(|c| {
+        c.borrow_mut()
+            .insert(session_id.to_owned(), SessionSnippetEntry::Loading);
+    });
+    let sid = session_id.to_owned();
+    s.rpc.call::<methods::LoadSession>(
+        (sid.clone(), None, Some(24), None),
+        move |_st, res, tx| {
+            let entry = match res {
+                Ok(loaded) => {
+                    let turns = extract_loaded_snippets(&loaded);
+                    if turns.is_empty() {
+                        SessionSnippetEntry::Empty
+                    } else {
+                        SessionSnippetEntry::Ready(turns)
+                    }
+                }
+                Err(_) => SessionSnippetEntry::Empty,
+            };
+            SESSION_SNIPPET_CACHE.with(|c| {
+                c.borrow_mut().insert(sid, entry);
+            });
+            tx.instant();
+        },
+    );
+    Some(SessionSnippetEntry::Loading)
+}
+
 fn view_session_card(
     s: &State,
     cx: &mut Cx<State>,
@@ -938,6 +1040,46 @@ fn view_session_card(
                             .min_w(0.0),
                     ),
             );
+    }
+
+    if let Some(SessionSnippetEntry::Ready(turns)) = ensure_session_snippets(s, session_id) {
+        let mut feed = col()
+            .w_full()
+            .h_full()
+            .padding(10.0)
+            .gap(6.0)
+            .fill(t.bg_layer_1)
+            .clip_soft(0.0);
+        for (is_user, snippet) in turns {
+            let role_lbl = if is_user { "You" } else { "Assistant" };
+            let row_bg = if is_user {
+                t.bg_layer_2
+            } else {
+                t.bg_page.alpha(0.7)
+            };
+            feed = feed.child(
+                col()
+                    .w_full()
+                    .px(8.0)
+                    .py(6.0)
+                    .gap(2.0)
+                    .radius(6.0)
+                    .fill(row_bg)
+                    .child(
+                        text(role_lbl)
+                            .font(text_px(9.5, 12.0, weight::SEMIBOLD))
+                            .color(if is_user { accent } else { t.fg_tertiary }),
+                    )
+                    .child(
+                        text(&snippet)
+                            .font(text_px(11.0, 15.0, weight::NORMAL))
+                            .color(t.fg_primary)
+                            .wrap()
+                            .max_lines(3),
+                    ),
+            );
+        }
+        return feed;
     }
 
     let subtitle = session_meta
@@ -1137,7 +1279,7 @@ fn decode_data_url_bytes(url: &str) -> Option<Vec<u8>> {
 }
 
 fn decode_bytes_into_cache(cache_key: String, bytes: Vec<u8>) {
-    if bg::handle().is_some() {
+    if bg::handle().is_some() && !rune::is_headless() {
         bg::spawn_then(
             "wb-image-decode",
             move || rasterize_bytes(&bytes),
@@ -1161,6 +1303,21 @@ fn decode_bytes_into_cache(cache_key: String, bytes: Vec<u8>) {
             c.borrow_mut().insert(cache_key, entry);
         });
     }
+}
+
+fn decode_b64_payload(b64: &str) -> Option<Vec<u8>> {
+    let trimmed = b64.trim();
+    let payload = if let Some(after) = trimmed.strip_prefix("data:") {
+        after.split_once(',').map(|(_, p)| p.trim()).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let clean: String = if payload.contains(['\n', '\r', ' ']) {
+        payload.chars().filter(|c| !c.is_whitespace()).collect()
+    } else {
+        payload.to_owned()
+    };
+    B64.decode(clean.as_bytes()).ok().filter(|b| !b.is_empty())
 }
 
 fn resolve_image(
@@ -1222,14 +1379,14 @@ fn resolve_image(
         let bid_cb = bid.to_string();
         rpc.call::<methods::WbBlobGet>((doc_cb.clone(), bid_cb.clone()), move |st, res, tx| {
             match res {
-                Ok(Some(blob)) => match B64.decode(blob.data.as_bytes()) {
-                    Ok(bytes) if !bytes.is_empty() => {
+                Ok(Some(blob)) => match decode_b64_payload(&blob.data) {
+                    Some(bytes) => {
                         if let Some(open) = st.whiteboard.open.get_mut(&doc_cb) {
                             open.blob_cache.insert(bid_cb, bytes.clone());
                         }
                         decode_bytes_into_cache(key_cb, bytes);
                     }
-                    _ => {
+                    None => {
                         IMAGE_CACHE.with(|c| {
                             c.borrow_mut().insert(
                                 key_cb,
@@ -1258,6 +1415,105 @@ fn resolve_image(
             tx.instant();
         });
         return Some(ImageEntry::Loading);
+    }
+
+    // 4. Live artifact (`artifact://{session}/{call_id}` or `artifact://{call_id}`) or engine path fetch.
+    if let Some(u) = url.map(str::trim).filter(|u| !u.is_empty())
+        && !rune::is_headless()
+        && s.conn == ConnState::Open
+    {
+        if let Some(rest) = u.strip_prefix("artifact://") {
+            let (session_opt, call_id) = match rest.split_once('/') {
+                Some((sess, cid)) if !sess.is_empty() && !cid.is_empty() => {
+                    (Some(sess.to_owned()), cid.to_owned())
+                }
+                _ => (None, rest.to_owned()),
+            };
+            IMAGE_CACHE.with(|c| {
+                c.borrow_mut().insert(key.clone(), ImageEntry::Loading);
+            });
+            let key_cb = key.clone();
+            s.rpc.call::<methods::GetArtifact>(
+                (call_id, session_opt),
+                move |st, res, tx| match res {
+                    Ok(art) => {
+                        let key_att = key_cb.clone();
+                        st.rpc.call::<methods::GetAttachment>(
+                            (art.path, Some(art.session)),
+                            move |_st2, res2, tx2| {
+                                match res2 {
+                                    Ok(b64) => match decode_b64_payload(&b64) {
+                                        Some(bytes) => decode_bytes_into_cache(key_att, bytes),
+                                        None => {
+                                            IMAGE_CACHE.with(|c| {
+                                                c.borrow_mut().insert(
+                                                    key_att,
+                                                    ImageEntry::Unavailable(
+                                                        "Corrupt image attachment".to_string(),
+                                                    ),
+                                                );
+                                            });
+                                        }
+                                    },
+                                    Err(err) => {
+                                        IMAGE_CACHE.with(|c| {
+                                            c.borrow_mut().insert(
+                                                key_att,
+                                                ImageEntry::Unavailable(err.to_string()),
+                                            );
+                                        });
+                                    }
+                                }
+                                tx2.instant();
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        IMAGE_CACHE.with(|c| {
+                            c.borrow_mut().insert(
+                                key_cb,
+                                ImageEntry::Unavailable(err.to_string()),
+                            );
+                        });
+                        tx.instant();
+                    }
+                },
+            );
+            return Some(ImageEntry::Loading);
+        } else if !u.starts_with("http://") && !u.starts_with("https://") {
+            IMAGE_CACHE.with(|c| {
+                c.borrow_mut().insert(key.clone(), ImageEntry::Loading);
+            });
+            let key_cb = key.clone();
+            s.rpc.call::<methods::GetAttachment>(
+                (u.to_owned(), None),
+                move |_st, res, tx| {
+                    match res {
+                        Ok(b64) => match decode_b64_payload(&b64) {
+                            Some(bytes) => decode_bytes_into_cache(key_cb, bytes),
+                            None => {
+                                IMAGE_CACHE.with(|c| {
+                                    c.borrow_mut().insert(
+                                        key_cb,
+                                        ImageEntry::Unavailable("Corrupt image".to_string()),
+                                    );
+                                });
+                            }
+                        },
+                        Err(err) => {
+                            IMAGE_CACHE.with(|c| {
+                                c.borrow_mut().insert(
+                                    key_cb,
+                                    ImageEntry::Unavailable(err.to_string()),
+                                );
+                            });
+                        }
+                    }
+                    tx.instant();
+                },
+            );
+            return Some(ImageEntry::Loading);
+        }
     }
 
     None
