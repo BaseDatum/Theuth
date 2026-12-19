@@ -220,9 +220,10 @@ russh = "0.66"
 bollard = "0.22"
 # Artifacts (design doc 35): in-process Typst for markdown/Typst → PDF, page render for the model's
 # preview; `csv` parses table artifacts; `resvg` (already transitive via typst) rasterises SVG artifacts.
-# typst-as-lib's kit features = embedded fonts + system font scan through typst-kit; `typst-layout`
-# owns `PagedDocument` (not re-exported by `typst` 0.15).
-typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
+# typst-as-lib's kit feature = system font scan through typst-kit; its embedded fonts come from
+# `typeset::embedded_fonts` (one 9.6 MB copy in `t`; `typst-kit-embed-fonts` linked a second).
+# `typst-layout` owns `PagedDocument` (not re-exported by `typst` 0.15).
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts"] }
 typst = "0.15"
 typst-layout = "0.15"
 # 35 §3.2 Archive kind: `zip` reads the central directory only (no compression features: nothing
@@ -787,10 +788,14 @@ debug = true
 # kameo futures from many units: v2.50.3's linux-x86_64 `t` carried 219 MB of such same-crate copies
 # (18% of its code), and its Windows x86_64 `t.exe` (SizeOfImage 2,051,203,072) went over the PE
 # loader's image limit (SizeOfImage above 0x77000000 = 1,996,488,704 does not load: os error 193).
-# One unit = one copy. Dependencies keep the default 16 units. Profiles that inherit `release`
-# (release-lite) inherit both settings.
+# One unit = one copy. Dependencies keep the default 16 units.
+#
+# `strip = "symbols"`: no symbol table in the shipped `t` (424 MB of the 1,976 MB macOS `t` at
+# v2.50.3; Linux's `.symtab` likewise; Windows keeps none in the image). A panic backtrace shows
+# addresses, not names. Profiles that inherit `release` (release-lite) inherit all three settings.
 [profile.release]
 codegen-units = 1
+strip = "symbols"
 
 [profile.release.package."*"]
 codegen-units = 16
@@ -803,7 +808,7 @@ codegen-units = 16
 codegen-units = 1
 
 # The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
-# and thin LTO. The full release keeps its symbols for crash symbolication.
+# and thin LTO.
 [profile.release-lite]
 inherits = "release"
 strip = "symbols"
