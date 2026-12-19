@@ -33,7 +33,7 @@ use crate::app::State;
 use crate::wire::methods::{
     EndlessSettingsGet, EngineCall, ListAcp, ListProjectStyles, ListSessions, MemoryDefaultsGet,
     MeshStatus as MeshStatusMethod, PathComplete, ProfileMeasure, ProfilesList, ProjectCreate,
-    ProjectsList, SessionsSync, SetProjectStyle, TitleModel, WorkspaceFocus, WorkspacesList,
+    ProjectsList, SessionsSync, SetProjectStyle, TitleModel, WorkspaceFocus,
 };
 use crate::wire::types::{
     AgentEndlessConfig, EntryInfo, MemoryDefaults, MemoryMode, MeshStatus, ModelInfo,
@@ -539,7 +539,6 @@ pub fn start(s: &mut State) {
     refresh_memory_defaults(s);
     refresh_endless_settings(s);
     refresh_title_model(s);
-    refresh_workspaces(s);
 }
 
 /// React to server events from `subscribe_events` by refreshing affected selector caches.
@@ -553,7 +552,8 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, _tx: &mut Tx) {
         return;
     }
     if topic == "agent.workspaces" {
-        refresh_workspaces(s);
+        // Owned solely by `crate::sidebar::workspaces::on_event` (`WorkspacesList(Some(true))`)
+        // so archived spaces never race and vanish.
         return;
     }
     if topic == "mesh.events" || topic == "nodes.events" || topic == "sessionsync.follow-state" {
@@ -602,7 +602,7 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, _tx: &mut Tx) {
         | "WorkspaceDeleted"
         | "WorkspaceFocused"
         | "workspaces_changed" => {
-            refresh_workspaces(s);
+            // Owned solely by `crate::sidebar::workspaces`.
         }
         "SessionCreated"
         | "SessionDeleted"
@@ -669,6 +669,7 @@ pub fn remember_project(s: &mut State, project: Option<String>) {
     s.pickers
         .last_project_by_lens
         .insert(lens_id.clone(), project.clone());
+    crate::sidebar::prefs::save_state(s);
     let ws_param = if lens_id == MAIN_ID {
         None
     } else {
@@ -1057,14 +1058,6 @@ fn refresh_title_model(s: &mut State) {
     s.rpc.call::<TitleModel>((), |s, res, _tx| {
         if let Ok(model) = res {
             s.pickers.title_model = model;
-        }
-    });
-}
-
-fn refresh_workspaces(s: &mut State) {
-    s.rpc.call::<WorkspacesList>((Some(false),), |s, res, _tx| {
-        if let Ok(ws) = res {
-            s.pickers.lenses = to_ordered_lenses(&ws);
         }
     });
 }

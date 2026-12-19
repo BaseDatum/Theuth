@@ -51,26 +51,25 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         // Desktop starts with the left sidebar expanded (`open = true`, `rail_enabled = true`)
-        // matching `-MainShell.tsx` + `SidebarProvider defaultOpen`. Mirror into `new_chat` so
-        // `new_chat::header` hides its redundant toggle and uses standard 12 pt left padding.
+        // matching `-MainShell.tsx` + `SidebarProvider defaultOpen`, overridden by persisted
+        // device-local prefs in live runs (`prefs::hydrate_state` is a no-op when headless).
         let sidebar = crate::sidebar::SidebarState::default();
-        let mut new_chat = crate::new_chat::NewChatState::default();
-        new_chat.sidebar_open = sidebar.shell.open;
-        new_chat.sidebar_rail = !sidebar.shell.open && sidebar.shell.rail_enabled;
-
-        Self {
+        let mut state = Self {
             rpc: crate::rpc::Rpc::default(),
             conn: crate::rpc::ConnState::Connecting,
             route: Route::NewChat,
             sidebar,
-            new_chat,
+            new_chat: crate::new_chat::NewChatState::default(),
             pickers: crate::new_chat::pickers::PickersState::default(),
             composer: crate::composer::ComposerState::default(),
             attach: crate::composer::attach::AttachState::default(),
             slash: crate::composer::slash::SlashState::default(),
             meta: crate::composer_meta::MetaState::default(),
             ui: crate::ui::UiState::default(),
-        }
+        };
+        crate::sidebar::prefs::hydrate_state(&mut state);
+        crate::sidebar::sync_header_flags(&mut state);
+        state
     }
 }
 
@@ -203,7 +202,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     layout = layout.child(shell);
 
-    let root = el()
+    let mut root = el()
         .key("app/window")
         .role("window")
         .label(WINDOW_TITLE)
@@ -213,6 +212,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.background)
         .on_key_preview(crate::sidebar::on_key)
         .child(layout);
+
+    if s.pickers.create_project_open {
+        root = root.child(crate::new_chat::pickers::project_create_dialog(s, cx));
+    }
 
     overlay_hosts(root)
 }

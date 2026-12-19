@@ -201,7 +201,10 @@ pub fn format_relative_last_active(ts_ms: u64, now: u64) -> String {
         return format!("{}h", diff / HOUR_MS);
     }
 
-    let days = (ts_ms / DAY_MS) as i64;
+    let offset_ms = crate::sidebar::session_tree::local_utc_offset_ms();
+    let local_ts = (ts_ms as i64).saturating_add(offset_ms);
+    let local_now = (now as i64).saturating_add(offset_ms);
+    let days = local_ts.div_euclid(DAY_MS as i64);
     if diff < WEEK_MS {
         // 1970-01-01 was Thursday (index 4 in Sun=0..Sat=6).
         let weekday = (days + 4).rem_euclid(7) as usize;
@@ -209,7 +212,7 @@ pub fn format_relative_last_active(ts_ms: u64, now: u64) -> String {
     }
 
     let (year, month, day) = civil_from_days(days);
-    let (now_year, _, _) = civil_from_days((now / DAY_MS) as i64);
+    let (now_year, _, _) = civil_from_days(local_now.div_euclid(DAY_MS as i64));
     let month_str = MONTHS
         .get(month.saturating_sub(1) as usize)
         .copied()

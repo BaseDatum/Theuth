@@ -551,7 +551,7 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
             "Move to project",
             proj_entries,
             DropdownSubProps::default()
-                .icon(icons::folder(16.0, t.muted_foreground))
+                .icon(icons::folder_input(16.0, t.muted_foreground))
                 .min_width(192.0),
         ));
     }
@@ -689,7 +689,7 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
         let sid = sess.id.clone();
         let next_archived = !archived;
         let icon = if archived {
-            icons::rotate_ccw(16.0, t.muted_foreground)
+            icons::archive_restore(16.0, t.muted_foreground)
         } else {
             icons::archive(16.0, t.muted_foreground)
         };

@@ -498,6 +498,28 @@ fn desk_tile(
         t.sidebar_foreground
     };
 
+    let monogram_el = text(monogram.to_owned())
+        .font(text_px(13.0, 16.0, weight::SEMIBOLD))
+        .color(fg);
+    let monogram_el = if opening {
+        crate::sidebar::indicators::animate_pulse(monogram_el)
+    } else {
+        monogram_el
+    };
+
+    let dot_el = el()
+        .key(format!("sidebar/desks/dot/{}", desk.name))
+        .size(6.0, 6.0)
+        .radius(9999.0)
+        .fill(dot_color)
+        .pin(None, Some(6.0), Some(6.0), None)
+        .a11y_hidden();
+    let dot_el = if busy {
+        crate::sidebar::indicators::animate_pulse(dot_el)
+    } else {
+        dot_el
+    };
+
     let mut tile = el()
         .key(format!("sidebar/desks/tile/{}", desk.name))
         .role("button")
@@ -514,20 +536,9 @@ fn desk_tile(
         .press_on_return()
         .unselectable()
         // Monogram centered in tile
-        .child(
-            text(monogram.to_owned())
-                .font(text_px(13.0, 16.0, weight::SEMIBOLD))
-                .color(fg),
-        )
+        .child(monogram_el)
         // Top-right 6px status dot (`absolute top-1.5 right-1.5 size-1.5 rounded-full`)
-        .child(
-            el().key(format!("sidebar/desks/dot/{}", desk.name))
-                .size(6.0, 6.0)
-                .radius(9999.0)
-                .fill(dot_color)
-                .pin(None, Some(6.0), Some(6.0), None)
-                .a11y_hidden(),
-        );
+        .child(dot_el);
 
     // Bottom-right running subagents count (`absolute right-1.5 bottom-1 text-[10px] font-bold text-info`)
     if sub_running > 0 {

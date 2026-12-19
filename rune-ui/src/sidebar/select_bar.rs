@@ -5,14 +5,15 @@
 
 use rune::{Cx, El, Tx, col, row, text};
 
-use crate::app::State;
+use crate::app::{Route, State, navigate};
 use crate::icons;
-use crate::sidebar::session_menu::{delete_session_now, toggle_archive_session};
+use crate::sidebar::store::{rebuild_rows, refresh_sessions};
 use crate::theme::{text_sm, tok, weight};
 use crate::ui::{
     ButtonProps, ButtonSize, ButtonVariant, DialogFooterProps, DialogProps, button_with,
     dialog_description, dialog_footer, dialog_header, dialog_title, dialog_with,
 };
+use crate::wire::methods::{ArchiveSession, DeleteSession};
 
 const SELECT_BAR_KEY: &str = "sidebar/select-bar";
 const BULK_DELETE_DIALOG_KEY: &str = "sidebar/bulk-delete";
@@ -22,6 +23,101 @@ pub fn clear_selection(s: &mut State) {
     s.sidebar.list.selected_ids.clear();
     s.sidebar.list.anchor_id = None;
     s.sidebar.list.bulk_delete_open = false;
+}
+
+/// Complete one in-flight bulk RPC item and finalize selection when all have settled
+/// (retaining only the failed subset, matching React's `Promise.allSettled`).
+fn finish_bulk_item(s: &mut State, failed_id: Option<String>) {
+    if let Some(id) = failed_id {
+        s.sidebar.list.bulk_failed.insert(id);
+    }
+    s.sidebar.list.bulk_pending = s.sidebar.list.bulk_pending.saturating_sub(1);
+    if s.sidebar.list.bulk_pending == 0 {
+        s.sidebar.list.bulk_busy = false;
+        let failed = std::mem::take(&mut s.sidebar.list.bulk_failed);
+        let op = s.sidebar.list.bulk_op.take().unwrap_or("update");
+        if failed.is_empty() {
+            clear_selection(s);
+        } else {
+            let n = failed.len();
+            s.sidebar.list.selected_ids = failed;
+            s.sidebar.list.anchor_id = s.sidebar.list.selected_ids.iter().next().cloned();
+            s.new_chat.status_notice = Some(format!(
+                "Could not {op} {n} chat{}",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        rebuild_rows(s);
+        refresh_sessions(s);
+    }
+}
+
+/// Bulk archive or unarchive all currently selected sessions, keeping only failures selected.
+fn run_bulk_archive(s: &mut State, target_archived: bool) {
+    if s.sidebar.list.bulk_busy || s.sidebar.list.selected_ids.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = s.sidebar.list.selected_ids.iter().cloned().collect();
+    s.sidebar.list.bulk_busy = true;
+    s.sidebar.list.bulk_pending = ids.len();
+    s.sidebar.list.bulk_failed.clear();
+    s.sidebar.list.bulk_op = Some(if target_archived {
+        "archive"
+    } else {
+        "unarchive"
+    });
+
+    for id in ids {
+        let id_cb = id.clone();
+        s.rpc
+            .call::<ArchiveSession>((id, target_archived), move |s, res, _tx| match res {
+                Ok(()) => {
+                    if let Some(sess) = s
+                        .sidebar
+                        .store
+                        .sessions
+                        .iter_mut()
+                        .find(|x| x.id == id_cb)
+                    {
+                        sess.archived = target_archived;
+                    }
+                    finish_bulk_item(s, None);
+                }
+                Err(_) => {
+                    finish_bulk_item(s, Some(id_cb));
+                }
+            });
+    }
+}
+
+/// Bulk delete all currently selected sessions, keeping only failures selected.
+fn run_bulk_delete(s: &mut State) {
+    if s.sidebar.list.bulk_busy || s.sidebar.list.selected_ids.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = s.sidebar.list.selected_ids.iter().cloned().collect();
+    s.sidebar.list.bulk_delete_open = false;
+    s.sidebar.list.bulk_busy = true;
+    s.sidebar.list.bulk_pending = ids.len();
+    s.sidebar.list.bulk_failed.clear();
+    s.sidebar.list.bulk_op = Some("delete");
+
+    for id in ids {
+        let id_cb = id.clone();
+        s.rpc
+            .call::<DeleteSession>((id,), move |s, res, tx| match res {
+                Ok(()) => {
+                    s.sidebar.store.sessions.retain(|x| x.id != id_cb);
+                    if matches!(&s.route, Route::Session(cur) if cur == &id_cb) {
+                        navigate(s, Route::NewChat, tx);
+                    }
+                    finish_bulk_item(s, None);
+                }
+                Err(_) => {
+                    finish_bulk_item(s, Some(id_cb));
+                }
+            });
+    }
 }
 
 /// True when every currently selected session is archived (`SessionList.tsx` `allArchived`).
@@ -74,11 +170,7 @@ pub fn select_bar(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .disabled(busy),
     )
     .on_press(move |s: &mut State, _tx: &mut Tx| {
-        let ids: Vec<String> = s.sidebar.list.selected_ids.iter().cloned().collect();
-        clear_selection(s);
-        for id in ids {
-            toggle_archive_session(s, id, target_archived);
-        }
+        run_bulk_archive(s, target_archived);
     });
 
     let delete_btn = button_with(
@@ -153,12 +245,8 @@ pub fn bulk_delete_dialog(s: &State, cx: &mut Cx<State>) -> El {
             .default_button(true)
             .disabled(busy),
     )
-    .on_press(|s: &mut State, tx: &mut Tx| {
-        let ids: Vec<String> = s.sidebar.list.selected_ids.iter().cloned().collect();
-        clear_selection(s);
-        for id in ids {
-            delete_session_now(s, id, tx);
-        }
+    .on_press(|s: &mut State, _tx: &mut Tx| {
+        run_bulk_delete(s);
     });
 
     let content = col()

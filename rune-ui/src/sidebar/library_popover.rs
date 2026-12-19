@@ -154,6 +154,11 @@ pub struct LibraryState {
     open_row_menu: Option<String>,
     pending_new: Option<LibraryItemKind>,
     pending_terminal_node: Option<String>,
+    rail_pinned: bool,
+    rail_hover_since_ms: Option<u64>,
+    rail_close_since_ms: Option<u64>,
+    rail_pointer_in_trigger: bool,
+    rail_pointer_in_popover: bool,
 }
 
 impl LibraryState {
@@ -165,6 +170,11 @@ impl LibraryState {
         self.highlighted_index = 0;
         self.open_row_menu = None;
         self.error = None;
+        self.rail_pinned = false;
+        self.rail_hover_since_ms = None;
+        self.rail_close_since_ms = None;
+        self.rail_pointer_in_trigger = false;
+        self.rail_pointer_in_popover = false;
     }
 
     pub fn pending_new(&self) -> Option<LibraryItemKind> {
@@ -324,21 +334,82 @@ pub fn create_note_with_mode(
     );
 }
 
+/// Open `s.sidebar.library` resetting transient state and kicking off `DocList` if not yet loaded.
+fn open_library_popover(s: &mut State, pinned: bool) {
+    crate::sidebar::rail::close_popover(s);
+    s.sidebar.library.open = true;
+    s.sidebar.library.rail_pinned = pinned;
+    s.sidebar.library.rail_hover_since_ms = None;
+    s.sidebar.library.rail_close_since_ms = None;
+    s.sidebar.library.subview = LibrarySubView::Main;
+    s.sidebar.library.highlighted_index = 0;
+    s.sidebar.library.open_row_menu = None;
+    s.sidebar.library.error = None;
+    if !s.sidebar.library.docs_loaded && !s.sidebar.library.loading_docs {
+        refresh_docs(s);
+    }
+}
+
 /// Toggle `s.sidebar.library.open`, resetting subview to `Main` and kicking off `DocList` if not
 /// yet loaded.
 fn toggle_library_popover(s: &mut State) {
-    if s.sidebar.library.open {
+    if s.sidebar.library.open && (s.sidebar.shell.open || s.sidebar.library.rail_pinned) {
         s.sidebar.library.close_reset();
     } else {
-        s.sidebar.library.open = true;
-        s.sidebar.library.subview = LibrarySubView::Main;
-        s.sidebar.library.highlighted_index = 0;
-        s.sidebar.library.open_row_menu = None;
-        s.sidebar.library.error = None;
-        if !s.sidebar.library.docs_loaded && !s.sidebar.library.loading_docs {
-            refresh_docs(s);
+        open_library_popover(s, true);
+    }
+}
+
+/// Close a hover-opened collapsed-rail Library popover (e.g. when another rail section opens).
+pub(crate) fn close_if_rail_hover(s: &mut State) {
+    if s.sidebar.library.open && !s.sidebar.shell.open && !s.sidebar.library.rail_pinned {
+        s.sidebar.library.close_reset();
+    } else {
+        s.sidebar.library.rail_hover_since_ms = None;
+        s.sidebar.library.rail_close_since_ms = None;
+    }
+}
+
+/// Tick the collapsed-rail Library hover-dwell (120 ms open / 150 ms grace) matching `rail::poll`.
+pub(crate) fn poll_rail_hover(s: &mut State, now_ms: u64) -> bool {
+    if s.sidebar.shell.open {
+        s.sidebar.library.rail_hover_since_ms = None;
+        s.sidebar.library.rail_close_since_ms = None;
+        return false;
+    }
+
+    let mut changed = false;
+
+    if !s.sidebar.library.open
+        && s.sidebar.library.rail_pointer_in_trigger
+        && let Some(since) = s.sidebar.library.rail_hover_since_ms
+        && now_ms.saturating_sub(since) >= crate::sidebar::rail::HOVER_DWELL_MS
+    {
+        open_library_popover(s, false);
+        changed = true;
+    }
+
+    if s.sidebar.library.open && !s.sidebar.library.rail_pinned {
+        let busy_inside = s.sidebar.library.open_row_menu.is_some()
+            || !s.sidebar.library.query.text.is_empty()
+            || s.sidebar.library.subview != LibrarySubView::Main
+            || s.sidebar.library.creating;
+        if busy_inside {
+            s.sidebar.library.rail_pinned = true;
+            s.sidebar.library.rail_close_since_ms = None;
+        } else if s.sidebar.library.rail_pointer_in_trigger
+            || s.sidebar.library.rail_pointer_in_popover
+        {
+            s.sidebar.library.rail_close_since_ms = None;
+        } else if let Some(since) = s.sidebar.library.rail_close_since_ms
+            && now_ms.saturating_sub(since) >= crate::sidebar::rail::CLOSE_DELAY_MS
+        {
+            s.sidebar.library.close_reset();
+            changed = true;
         }
     }
+
+    changed
 }
 
 /// Return `true` when paired mesh peers exist beyond this machine.
@@ -1288,14 +1359,14 @@ fn library_popover_body(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 
-/// Shared `PopoverProps` for the Library popover (`w(296.0)`, `max_h(460.0)`, `Side::Right`).
+/// Shared `PopoverProps` for the Library popover (`w(320.0)` matching React `w-80`, `max_h(460.0)`, `Side::Right`).
 fn library_popover_props(side_offset: f32) -> PopoverProps {
     PopoverProps::default()
         .side(Side::Right)
         .align(Align::Start)
         .side_offset(side_offset)
         .collision_padding(8.0)
-        .width(Some(296.0))
+        .width(Some(320.0))
         .max_height(460.0)
         .padding(6.0)
         .a11y_label("Library")
@@ -1352,13 +1423,12 @@ pub fn library_row(s: &State, cx: &mut Cx<State>) -> El {
 pub fn library_rail(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let open = s.sidebar.library.open;
+    let any_open = open || s.sidebar.rail.open_popover.is_some();
 
-    let trigger = el()
+    let mut trigger = el()
         .key("sidebar/lib/rail-btn")
         .role("button")
         .label("Library")
-        .help("Library")
-        .help_side(Side::Right)
         .size(36.0, 36.0)
         .center()
         .radius(radius::MD)
@@ -1379,12 +1449,46 @@ pub fn library_rail(s: &State, cx: &mut Cx<State>) -> El {
                 t.fg_secondary
             },
         ))
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+            s.sidebar.library.rail_pointer_in_trigger = inside;
+            if inside {
+                s.sidebar.library.rail_close_since_ms = None;
+                if !s.sidebar.library.open {
+                    s.sidebar.library.rail_hover_since_ms = Some(now_ms());
+                }
+            } else {
+                s.sidebar.library.rail_hover_since_ms = None;
+                if s.sidebar.library.open
+                    && !s.sidebar.library.rail_pinned
+                    && !s.sidebar.library.rail_pointer_in_popover
+                {
+                    s.sidebar.library.rail_close_since_ms = Some(now_ms());
+                }
+            }
+        })
         .on_press(|s: &mut State, _tx: &mut Tx| {
             toggle_library_popover(s);
         });
+    if !any_open {
+        trigger = trigger.help("Library").help_side(Side::Right);
+    }
 
     let content = if open {
-        library_popover_body(s, cx)
+        col()
+            .key("sidebar/lib/rail-hover-surface")
+            .w_full()
+            .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+                s.sidebar.library.rail_pointer_in_popover = inside;
+                if inside {
+                    s.sidebar.library.rail_close_since_ms = None;
+                } else if s.sidebar.library.open
+                    && !s.sidebar.library.rail_pinned
+                    && !s.sidebar.library.rail_pointer_in_trigger
+                {
+                    s.sidebar.library.rail_close_since_ms = Some(now_ms());
+                }
+            })
+            .child(library_popover_body(s, cx))
     } else {
         el().key("sidebar/lib/rail-closed")
     };

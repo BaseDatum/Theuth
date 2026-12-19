@@ -384,6 +384,7 @@ pub fn switch_space(s: &mut State, id: &str, tx: &mut Tx) {
     s.pickers
         .last_project_by_lens
         .insert(target_id.clone(), effective_last.clone());
+    crate::sidebar::prefs::save_state(s);
 
     let rpc_workspace = if target_id == MAIN_ID {
         None
@@ -857,6 +858,7 @@ pub(crate) fn confirm_delete_space(s: &mut State) {
                 if s.pickers.active_lens_id == id_for_cb {
                     switch_space(s, MAIN_ID, tx);
                 } else {
+                    crate::sidebar::prefs::save_state(s);
                     crate::sidebar::store::rebuild_rows(s);
                 }
                 refresh_workspaces(s, true);

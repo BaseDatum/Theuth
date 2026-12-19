@@ -3,14 +3,13 @@
 //! Direct port of `NewChatProjectMenu` in `crates/desktop/ui/src/components/chat/NewChatPane.tsx`
 //! (lines 362–410).
 
-use rune::{Cx, El, TextStyle, Tx, el, text};
+use rune::{Cx, El, TextStyle, Tx, text};
 
 use crate::app::State;
 use crate::icons;
 use crate::new_chat::pickers::icon_picker_menu::{
     IconPickerMenuProps, icon_picker_menu, picker_item, picker_label, picker_separator,
 };
-use crate::new_chat::pickers::project_create_dialog::project_create_dialog;
 use crate::new_chat::pickers::project_style::project_icon;
 use crate::theme;
 
@@ -123,7 +122,7 @@ pub fn project_picker(s: &State, cx: &mut Cx<State>) -> El {
         ],
     ));
 
-    let menu = icon_picker_menu(
+    icon_picker_menu(
         s,
         cx,
         IconPickerMenuProps {
@@ -140,13 +139,5 @@ pub fn project_picker(s: &State, cx: &mut Cx<State>) -> El {
             footer: None,
             items,
         },
-    );
-
-    if s.pickers.create_project_open {
-        el().key("new-chat/project-picker-host")
-            .child(menu)
-            .child(project_create_dialog(s, cx))
-    } else {
-        menu
-    }
+    )
 }

@@ -24,28 +24,51 @@ pub mod raw {
     use rune::Icon;
 
     pub static ACTIVITY: Icon = Icon { name: "lucide-activity", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>"# };
+    pub static AIRPLAY: Icon = Icon { name: "lucide-airplay", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7Z"/></g>"# };
+    pub static ALARM_CLOCK: Icon = Icon { name: "lucide-alarm-clock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/></g>"# };
+    pub static ANCHOR: Icon = Icon { name: "lucide-anchor", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v16"/><path d="m19 13 2-1a9 9 0 0 1-18 0l2 1"/><path d="M9 11h6"/><circle cx="12" cy="4" r="2"/></g>"# };
+    pub static APERTURE: Icon = Icon { name: "lucide-aperture", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94"/><path d="M9.69 8h11.48"/><path d="m7.38 12 5.74-9.94"/><path d="M9.69 16 3.95 6.06"/><path d="M14.31 16H2.83"/><path d="m16.62 12-5.74 9.94"/></g>"# };
     pub static APP_WINDOW: Icon = Icon { name: "lucide-app-window", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></g>"# };
     pub static ARCHIVE: Icon = Icon { name: "lucide-archive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></g>"# };
+    pub static ARCHIVE_RESTORE: Icon = Icon { name: "lucide-archive-restore", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/></g>"# };
     pub static ARROW_DOWN: Icon = Icon { name: "lucide-arrow-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></g>"# };
     pub static ARROW_LEFT: Icon = Icon { name: "lucide-arrow-left", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></g>"# };
     pub static ARROW_LEFT_RIGHT: Icon = Icon { name: "lucide-arrow-left-right", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></g>"# };
     pub static ARROW_RIGHT: Icon = Icon { name: "lucide-arrow-right", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></g>"# };
     pub static ARROW_UP: Icon = Icon { name: "lucide-arrow-up", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></g>"# };
+    pub static ATOM: Icon = Icon { name: "lucide-atom", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z"/><path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z"/></g>"# };
     pub static AUDIO_LINES: Icon = Icon { name: "lucide-audio-lines", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></g>"# };
+    pub static AWARD: Icon = Icon { name: "lucide-award", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/></g>"# };
     pub static BAN: Icon = Icon { name: "lucide-ban", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M4.929 4.929 19.07 19.071"/></g>"# };
+    pub static BANKNOTE: Icon = Icon { name: "lucide-banknote", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="12" x="2" y="6" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></g>"# };
+    pub static BATTERY_CHARGING: Icon = Icon { name: "lucide-battery-charging", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 7-3 5h4l-3 5"/><path d="M14.856 6H16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.935"/><path d="M22 14v-4"/><path d="M5.14 18H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2.936"/></g>"# };
+    pub static BELL: Icon = Icon { name: "lucide-bell", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>"# };
     pub static BELL_RING: Icon = Icon { name: "lucide-bell-ring", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></g>"# };
+    pub static BINARY: Icon = Icon { name: "lucide-binary", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="14" width="4" height="6" rx="2"/><rect x="6" y="4" width="4" height="6" rx="2"/><path d="M6 20h4"/><path d="M14 10h4"/><path d="M6 14h2v6"/><path d="M14 4h2v6"/></g>"# };
     pub static BIRD: Icon = Icon { name: "lucide-bird", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/><path d="m20 7 2 .5-2 .5"/><path d="M10 18v3"/><path d="M14 17.75V21"/><path d="M7 18a6 6 0 0 0 3.84-10.61"/></g>"# };
+    pub static BITCOIN: Icon = Icon { name: "lucide-bitcoin", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.767 19.089c4.924.868 6.14-6.025 1.216-6.894m-1.216 6.894L5.86 18.047m5.908 1.042-.347 1.97m1.563-8.864c4.924.869 6.14-6.025 1.215-6.893m-1.215 6.893-3.94-.694m5.155-6.2L8.29 4.26m5.908 1.042.348-1.97M7.48 20.364l3.126-17.727"/></g>"# };
+    pub static BLOCKS: Icon = Icon { name: "lucide-blocks", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"/><rect x="14" y="2" width="8" height="8" rx="1"/></g>"# };
     pub static BOOK: Icon = Icon { name: "lucide-book", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></g>"# };
     pub static BOOK_OPEN: Icon = Icon { name: "lucide-book-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></g>"# };
     pub static BOOKMARK: Icon = Icon { name: "lucide-bookmark", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/></g>"# };
     pub static BOT: Icon = Icon { name: "lucide-bot", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g>"# };
     pub static BOX: Icon = Icon { name: "lucide-box", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></g>"# };
+    pub static BOXES: Icon = Icon { name: "lucide-boxes", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"/><path d="m7 16.5-4.74-2.85"/><path d="m7 16.5 5-3"/><path d="M7 16.5v5.17"/><path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"/><path d="m17 16.5-5-3"/><path d="m17 16.5 4.74-2.85"/><path d="M17 16.5v5.17"/><path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"/><path d="M12 8 7.26 5.15"/><path d="m12 8 4.74-2.85"/><path d="M12 13.5V8"/></g>"# };
     pub static BRACES: Icon = Icon { name: "lucide-braces", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></g>"# };
     pub static BRAIN: Icon = Icon { name: "lucide-brain", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></g>"# };
     pub static BRIEFCASE: Icon = Icon { name: "lucide-briefcase", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/></g>"# };
     pub static BUG: Icon = Icon { name: "lucide-bug", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v-9"/><path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"/><path d="M14.12 3.88 16 2"/><path d="M21 21a4 4 0 0 0-3.81-4"/><path d="M21 5a4 4 0 0 1-3.55 3.97"/><path d="M22 13h-4"/><path d="M3 21a4 4 0 0 1 3.81-4"/><path d="M3 5a4 4 0 0 0 3.55 3.97"/><path d="M6 13H2"/><path d="m8 2 1.88 1.88"/><path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"/></g>"# };
+    pub static BUILDING_COMPLEX: Icon = Icon { name: "lucide-building-complex", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12h4"/><path d="M10 8h4"/><path d="M14 21v-3a2 2 0 0 0-4 0v3"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/></g>"# };
+    pub static CALENDAR: Icon = Icon { name: "lucide-calendar", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></g>"# };
     pub static CALENDAR_CLOCK: Icon = Icon { name: "lucide-calendar-clock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 14v2.2l1.6 1"/><path d="M16 2v3"/><path d="M21 7.338V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h2.338"/><path d="M3 9h5.859"/><path d="M8 2v3"/><circle cx="16" cy="16" r="6"/></g>"# };
     pub static CAMERA: Icon = Icon { name: "lucide-camera", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></g>"# };
+    pub static CAR: Icon = Icon { name: "lucide-car", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></g>"# };
+    pub static CHART_AREA: Icon = Icon { name: "lucide-chart-area", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 11.207a.5.5 0 0 1 .146-.353l2-2a.5.5 0 0 1 .708 0l3.292 3.292a.5.5 0 0 0 .708 0l4.292-4.292a.5.5 0 0 1 .854.353V16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1z"/></g>"# };
+    pub static CHART_BAR: Icon = Icon { name: "lucide-chart-bar", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16h8"/><path d="M7 11h12"/><path d="M7 6h3"/></g>"# };
+    pub static CHART_CANDLESTICK: Icon = Icon { name: "lucide-chart-candlestick", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></g>"# };
+    pub static CHART_COLUMN: Icon = Icon { name: "lucide-chart-column", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></g>"# };
+    pub static CHART_LINE: Icon = Icon { name: "lucide-chart-line", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></g>"# };
+    pub static CHART_PIE: Icon = Icon { name: "lucide-chart-pie", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"/><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/></g>"# };
     pub static CHECK: Icon = Icon { name: "lucide-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></g>"# };
     pub static CHEVRON_DOWN: Icon = Icon { name: "lucide-chevron-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>"# };
     pub static CHEVRON_LEFT: Icon = Icon { name: "lucide-chevron-left", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></g>"# };
@@ -54,56 +77,90 @@ pub mod raw {
     pub static CIRCLE: Icon = Icon { name: "lucide-circle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></g>"# };
     pub static CIRCLE_ALERT: Icon = Icon { name: "lucide-circle-alert", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></g>"# };
     pub static CIRCLE_CHECK: Icon = Icon { name: "lucide-circle-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></g>"# };
+    pub static CIRCLE_DOLLAR_SIGN: Icon = Icon { name: "lucide-circle-dollar-sign", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></g>"# };
     pub static CIRCLE_QUESTION_MARK: Icon = Icon { name: "lucide-circle-question-mark", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>"# };
     pub static CIRCLE_X: Icon = Icon { name: "lucide-circle-x", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></g>"# };
+    pub static CLIPBOARD_LIST: Icon = Icon { name: "lucide-clipboard-list", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></g>"# };
     pub static CLOCK: Icon = Icon { name: "lucide-clock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></g>"# };
     pub static CLOUD: Icon = Icon { name: "lucide-cloud", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></g>"# };
+    pub static CLOUD_LIGHTNING: Icon = Icon { name: "lucide-cloud-lightning", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973"/><path d="m13 12-3 5h4l-3 5"/></g>"# };
+    pub static CLOUD_SUN: Icon = Icon { name: "lucide-cloud-sun", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></g>"# };
     pub static CODE: Icon = Icon { name: "lucide-code", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></g>"# };
+    pub static CODE_XML: Icon = Icon { name: "lucide-code-xml", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></g>"# };
+    pub static COFFEE: Icon = Icon { name: "lucide-coffee", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></g>"# };
     pub static COG: Icon = Icon { name: "lucide-cog", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 10.27 7 3.34"/><path d="m11 13.73-4 6.93"/><path d="M12 22v-2"/><path d="M12 2v2"/><path d="M14 12h8"/><path d="m17 20.66-1-1.73"/><path d="m17 3.34-1 1.73"/><path d="M2 12h2"/><path d="m20.66 17-1.73-1"/><path d="m20.66 7-1.73 1"/><path d="m3.34 17 1.73-1"/><path d="m3.34 7 1.73 1"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="8"/></g>"# };
     pub static COINS: Icon = Icon { name: "lucide-coins", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.744 17.736a6 6 0 1 1-7.48-7.48"/><path d="M15 6h1v4"/><path d="m6.134 14.768.866-.5 2 3.464"/><circle cx="16" cy="8" r="6"/></g>"# };
     pub static COLUMNS_2: Icon = Icon { name: "lucide-columns-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></g>"# };
+    pub static COMPASS: Icon = Icon { name: "lucide-compass", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/></g>"# };
     pub static CONTACT: Icon = Icon { name: "lucide-contact", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 2v2"/><path d="M7 21v-2a2 2 0 012-2h6a2 2 0 012 2v2"/><path d="M8 2v2"/><circle cx="12" cy="10" r="3"/><rect x="3" y="3" width="18" height="18" rx="2"/></g>"# };
+    pub static CONTAINER: Icon = Icon { name: "lucide-container", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 7.7c0-.6-.4-1.2-.8-1.5l-6.3-3.9a1.72 1.72 0 0 0-1.7 0l-10.3 6c-.5.2-.9.8-.9 1.4v6.6c0 .5.4 1.2.8 1.5l6.3 3.9a1.72 1.72 0 0 0 1.7 0l10.3-6c.5-.3.9-1 .9-1.5Z"/><path d="M10 21.9V14L2.1 9.1"/><path d="m10 14 11.9-6.9"/><path d="M14 19.8v-8.1"/><path d="M18 17.5V9.4"/></g>"# };
     pub static COPY: Icon = Icon { name: "lucide-copy", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></g>"# };
     pub static CORNER_DOWN_LEFT: Icon = Icon { name: "lucide-corner-down-left", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/></g>"# };
     pub static CORNER_LEFT_UP: Icon = Icon { name: "lucide-corner-left-up", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></g>"# };
     pub static CPU: Icon = Icon { name: "lucide-cpu", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/></g>"# };
+    pub static CREDIT_CARD: Icon = Icon { name: "lucide-credit-card", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/><path d="M6 14h2"/></g>"# };
+    pub static CROSSHAIR: Icon = Icon { name: "lucide-crosshair", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></g>"# };
+    pub static CROWN: Icon = Icon { name: "lucide-crown", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/></g>"# };
     pub static DATABASE: Icon = Icon { name: "lucide-database", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></g>"# };
+    pub static DOLLAR_SIGN: Icon = Icon { name: "lucide-dollar-sign", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" x2="12" y1="2" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></g>"# };
     pub static DOWNLOAD: Icon = Icon { name: "lucide-download", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></g>"# };
+    pub static DROPLETS: Icon = Icon { name: "lucide-droplets", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z"/><path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97"/></g>"# };
+    pub static DUMBBELL: Icon = Icon { name: "lucide-dumbbell", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.596 12.768a2 2 0 1 0 2.829-2.829l-1.768-1.767a2 2 0 0 0 2.828-2.829l-2.828-2.828a2 2 0 0 0-2.829 2.828l-1.767-1.768a2 2 0 1 0-2.829 2.829z"/><path d="m2.5 21.5 1.4-1.4"/><path d="m20.1 3.9 1.4-1.4"/><path d="M5.343 21.485a2 2 0 1 0 2.829-2.828l1.767 1.768a2 2 0 1 0 2.829-2.829l-6.364-6.364a2 2 0 1 0-2.829 2.829l1.768 1.767a2 2 0 0 0-2.828 2.829z"/><path d="m9.6 14.4 4.8-4.8"/></g>"# };
     pub static ELLIPSIS: Icon = Icon { name: "lucide-ellipsis", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g>"# };
     pub static EXTERNAL_LINK: Icon = Icon { name: "lucide-external-link", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></g>"# };
     pub static EYE: Icon = Icon { name: "lucide-eye", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></g>"# };
     pub static EYE_OFF: Icon = Icon { name: "lucide-eye-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></g>"# };
+    pub static FACTORY: Icon = Icon { name: "lucide-factory", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16h.01"/><path d="M16 16h.01"/><path d="M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z"/><path d="M8 16h.01"/></g>"# };
     pub static FEATHER: Icon = Icon { name: "lucide-feather", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.086 18.412A2 2 0 0112.67 19H5v-7.672a2 2 0 01.586-1.414L11.75 3.75a6 6 0 118.49 8.49z"/><path d="M16 8 2 22"/><path d="M17.488 15H9"/></g>"# };
     pub static FILE: Icon = Icon { name: "lucide-file", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/></g>"# };
     pub static FILE_ARCHIVE: Icon = Icon { name: "lucide-file-archive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 12v-1"/><path d="M8 18v-2"/><path d="M8 7V6"/><circle cx="8" cy="20" r="2"/></g>"# };
     pub static FILE_CODE: Icon = Icon { name: "lucide-file-code", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/></g>"# };
+    pub static FILE_CODE_CORNER: Icon = Icon { name: "lucide-file-code-corner", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="m5 16-3 3 3 3"/><path d="m9 22 3-3-3-3"/></g>"# };
     pub static FILE_DIFF: Icon = Icon { name: "lucide-file-diff", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></g>"# };
     pub static FILE_DOWN: Icon = Icon { name: "lucide-file-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></g>"# };
     pub static FILE_EXCLAMATION_POINT: Icon = Icon { name: "lucide-file-exclamation-point", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M12 9v4"/><path d="M12 17h.01"/></g>"# };
     pub static FILE_PLUS: Icon = Icon { name: "lucide-file-plus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M9 15h6"/><path d="M12 18v-6"/></g>"# };
     pub static FILE_SEARCH: Icon = Icon { name: "lucide-file-search", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><circle cx="11.5" cy="14.5" r="2.5"/><path d="M13.3 16.3 15 18"/></g>"# };
+    pub static FILE_SPREADSHEET: Icon = Icon { name: "lucide-file-spreadsheet", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/></g>"# };
     pub static FILE_TEXT: Icon = Icon { name: "lucide-file-text", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></g>"# };
     pub static FILE_UP: Icon = Icon { name: "lucide-file-up", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M12 12v6"/><path d="m15 15-3-3-3 3"/></g>"# };
     pub static FILE_X: Icon = Icon { name: "lucide-file-x", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="m14.5 12.5-5 5"/><path d="m9.5 12.5 5 5"/></g>"# };
     pub static FILM: Icon = Icon { name: "lucide-film", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></g>"# };
+    pub static FINGERPRINT_PATTERN: Icon = Icon { name: "lucide-fingerprint-pattern", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></g>"# };
     pub static FLAG: Icon = Icon { name: "lucide-flag", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/></g>"# };
+    pub static FLAME: Icon = Icon { name: "lucide-flame", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></g>"# };
     pub static FLASK_CONICAL: Icon = Icon { name: "lucide-flask-conical", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></g>"# };
     pub static FOLD_HORIZONTAL: Icon = Icon { name: "lucide-fold-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h6"/><path d="M22 12h-6"/><path d="M12 2v2"/><path d="M12 8v2"/><path d="M12 14v2"/><path d="M12 20v2"/><path d="m19 9-3 3 3 3"/><path d="m5 15 3-3-3-3"/></g>"# };
     pub static FOLDER: Icon = Icon { name: "lucide-folder", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>"# };
+    pub static FOLDER_INPUT: Icon = Icon { name: "lucide-folder-input", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/></g>"# };
     pub static FOLDER_KANBAN: Icon = Icon { name: "lucide-folder-kanban", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M8 10v4"/><path d="M12 10v2"/><path d="M16 10v6"/></g>"# };
     pub static FOLDER_OPEN: Icon = Icon { name: "lucide-folder-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></g>"# };
     pub static FORWARD: Icon = Icon { name: "lucide-forward", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 17 5-5-5-5"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></g>"# };
+    pub static FUEL: Icon = Icon { name: "lucide-fuel", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 4 0v-6.998a2 2 0 0 0-.59-1.42L18 5"/><path d="M14 21V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v16"/><path d="M2 21h13"/><path d="M3 9h11"/></g>"# };
+    pub static FUNNEL: Icon = Icon { name: "lucide-funnel", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></g>"# };
+    pub static GAMEPAD_2: Icon = Icon { name: "lucide-gamepad-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/></g>"# };
     pub static GAUGE: Icon = Icon { name: "lucide-gauge", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></g>"# };
+    pub static GEM: Icon = Icon { name: "lucide-gem", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3 8 9l4 13 4-13-2.5-6"/><path d="M17 3a2 2 0 0 1 1.6.8l3 4a2 2 0 0 1 .013 2.382l-7.99 10.986a2 2 0 0 1-3.247 0l-7.99-10.986A2 2 0 0 1 2.4 7.8l2.998-3.997A2 2 0 0 1 7 3z"/><path d="M2 9h20"/></g>"# };
     pub static GIT_BRANCH: Icon = Icon { name: "lucide-git-branch", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g>"# };
+    pub static GIT_COMMIT_HORIZONTAL: Icon = Icon { name: "lucide-git-commit-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/></g>"# };
     pub static GIT_FORK: Icon = Icon { name: "lucide-git-fork", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></g>"# };
+    pub static GIT_PULL_REQUEST: Icon = Icon { name: "lucide-git-pull-request", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></g>"# };
     pub static GLOBE: Icon = Icon { name: "lucide-globe", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></g>"# };
+    pub static GRADUATION_CAP: Icon = Icon { name: "lucide-graduation-cap", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></g>"# };
+    pub static GRID_2X2: Icon = Icon { name: "lucide-grid-2x2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="2"/></g>"# };
+    pub static HAMMER: Icon = Icon { name: "lucide-hammer", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 12-9.373 9.373a1 1 0 0 1-3.001-3L12 9"/><path d="m18 15 4-4"/><path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172v-.344a2 2 0 0 0-.586-1.414l-1.657-1.657A6 6 0 0 0 12.516 3H9l1.243 1.243A6 6 0 0 1 12 8.485V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5"/></g>"# };
+    pub static HARD_DRIVE: Icon = Icon { name: "lucide-hard-drive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h.01"/><path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M21.946 12.013H2.054"/><path d="M6 16h.01"/></g>"# };
+    pub static HASH: Icon = Icon { name: "lucide-hash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></g>"# };
     pub static HAT_GLASSES: Icon = Icon { name: "lucide-hat-glasses", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18a2 2 0 0 0-4 0"/><path d="m19 11-2.11-6.657a2 2 0 0 0-2.752-1.148l-1.276.61A2 2 0 0 1 12 4H8.5a2 2 0 0 0-1.925 1.456L5 11"/><path d="M2 11h20"/><circle cx="17" cy="18" r="3"/><circle cx="7" cy="18" r="3"/></g>"# };
+    pub static HEADPHONES: Icon = Icon { name: "lucide-headphones", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></g>"# };
     pub static HEART: Icon = Icon { name: "lucide-heart", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/></g>"# };
+    pub static HEART_PULSE: Icon = Icon { name: "lucide-heart-pulse", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/><path d="M3.22 13H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"/></g>"# };
     pub static HOURGLASS: Icon = Icon { name: "lucide-hourglass", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></g>"# };
     pub static HOUSE: Icon = Icon { name: "lucide-house", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></g>"# };
     pub static IMAGE: Icon = Icon { name: "lucide-image", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></g>"# };
     pub static IMAGE_DOWN: Icon = Icon { name: "lucide-image-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10l-3.1-3.1a2 2 0 0 0-2.814.014L6 21"/><path d="m14 19 3 3v-5.5"/><path d="m17 22 3-3"/><circle cx="9" cy="9" r="2"/></g>"# };
     pub static IMAGES: Icon = Icon { name: "lucide-images", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/><circle cx="13" cy="7" r="1" fill="currentColor"/><rect x="8" y="2" width="14" height="14" rx="2"/></g>"# };
+    pub static INBOX: Icon = Icon { name: "lucide-inbox", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></g>"# };
     pub static INFINITY: Icon = Icon { name: "lucide-infinity", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16c5 0 7-8 12-8a4 4 0 0 1 0 8c-5 0-7-8-12-8a4 4 0 1 0 0 8"/></g>"# };
     pub static INFO: Icon = Icon { name: "lucide-info", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></g>"# };
     pub static KEY: Icon = Icon { name: "lucide-key", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 21 9.6-9.6"/><path d="m7.5 15.5 2.3 2.3a1 1 0 0 1 0 1.4l-2.1 2.1a1 1 0 0 1-1.4 0L4 19"/><circle cx="15.5" cy="7.5" r="5.5"/></g>"# };
@@ -117,14 +174,23 @@ pub mod raw {
     pub static LAYOUT_PANEL_LEFT: Icon = Icon { name: "lucide-layout-panel-left", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="18" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/></g>"# };
     pub static LAYOUT_PANEL_TOP: Icon = Icon { name: "lucide-layout-panel-top", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/></g>"# };
     pub static LAYOUT_TEMPLATE: Icon = Icon { name: "lucide-layout-template", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/></g>"# };
+    pub static LEAF: Icon = Icon { name: "lucide-leaf", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20a10 10 0 0010-10 25.9 25.9 0 00-1.04-7.281 1 1 0 00-1.755-.325C15.833 5.5 13 5.5 9.8 6.1A7 7 0 0011 20"/><path d="M2 21a5 5 0 012.911-4.544C7.613 15.212 8.351 15.24 11 13"/></g>"# };
+    pub static LIBRARY: Icon = Icon { name: "lucide-library", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></g>"# };
+    pub static LIFE_BUOY: Icon = Icon { name: "lucide-life-buoy", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/></g>"# };
     pub static LIGHTBULB: Icon = Icon { name: "lucide-lightbulb", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></g>"# };
     pub static LINK_2: Icon = Icon { name: "lucide-link-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></g>"# };
+    pub static LIST_CHECKS: Icon = Icon { name: "lucide-list-checks", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></g>"# };
     pub static LIST_ORDERED: Icon = Icon { name: "lucide-list-ordered", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></g>"# };
+    pub static LIST_TODO: Icon = Icon { name: "lucide-list-todo", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><rect x="3" y="4" width="6" height="6" rx="1"/></g>"# };
     pub static LOADER_CIRCLE: Icon = Icon { name: "lucide-loader-circle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></g>"# };
     pub static LOCK: Icon = Icon { name: "lucide-lock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></g>"# };
     pub static LOCK_OPEN: Icon = Icon { name: "lucide-lock-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></g>"# };
     pub static MAIL: Icon = Icon { name: "lucide-mail", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></g>"# };
+    pub static MAP: Icon = Icon { name: "lucide-map", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/></g>"# };
+    pub static MAP_PIN: Icon = Icon { name: "lucide-map-pin", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></g>"# };
     pub static MAXIMIZE_2: Icon = Icon { name: "lucide-maximize-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></g>"# };
+    pub static MEGAPHONE: Icon = Icon { name: "lucide-megaphone", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></g>"# };
+    pub static MEMORY_STICK: Icon = Icon { name: "lucide-memory-stick", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12v-2"/><path d="M12 18v-2"/><path d="M16 12v-2"/><path d="M16 18v-2"/><path d="M2 11h1.5"/><path d="M20 18v-2"/><path d="M20.5 11H22"/><path d="M4 18v-2"/><path d="M8 12v-2"/><path d="M8 18v-2"/><rect x="2" y="6" width="20" height="10" rx="2"/></g>"# };
     pub static MESSAGE_CIRCLE: Icon = Icon { name: "lucide-message-circle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></g>"# };
     pub static MESSAGE_SQUARE: Icon = Icon { name: "lucide-message-square", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></g>"# };
     pub static MESSAGE_SQUARE_PLUS: Icon = Icon { name: "lucide-message-square-plus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 8v6"/><path d="M9 11h6"/></g>"# };
@@ -132,11 +198,17 @@ pub mod raw {
     pub static MESSAGE_SQUARE_TEXT: Icon = Icon { name: "lucide-message-square-text", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M7 11h10"/><path d="M7 15h6"/><path d="M7 7h8"/></g>"# };
     pub static MESSAGES_SQUARE: Icon = Icon { name: "lucide-messages-square", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></g>"# };
     pub static MIC: Icon = Icon { name: "lucide-mic", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></g>"# };
+    pub static MIC_SIGNAL: Icon = Icon { name: "lucide-mic-signal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v4"/><path d="M18 11a6 6 0 00-3-5.197"/><path d="M2 11a10 10 0 015-8.662"/><path d="M22 11a10 10 0 00-5-8.662"/><path d="M6 11a6 6 0 013-5.197"/><path d="M9 21h6"/><rect x="10" y="9" width="4" height="8" rx="2"/></g>"# };
+    pub static MICROSCOPE: Icon = Icon { name: "lucide-microscope", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/></g>"# };
+    pub static MILESTONE: Icon = Icon { name: "lucide-milestone", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8"/><path d="M12 3v3"/><path d="M18.172 6a2 2 0 0 1 1.414.586l2.06 2.06a1.207 1.207 0 0 1 0 1.708l-2.06 2.06a2 2 0 0 1-1.414.586H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/></g>"# };
     pub static MINIMIZE_2: Icon = Icon { name: "lucide-minimize-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></g>"# };
     pub static MINUS: Icon = Icon { name: "lucide-minus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></g>"# };
     pub static MONITOR: Icon = Icon { name: "lucide-monitor", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></g>"# };
+    pub static MOON: Icon = Icon { name: "lucide-moon", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></g>"# };
+    pub static MOUNTAIN: Icon = Icon { name: "lucide-mountain", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></g>"# };
     pub static MOUSE_POINTER_2: Icon = Icon { name: "lucide-mouse-pointer-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"/></g>"# };
     pub static MUSIC: Icon = Icon { name: "lucide-music", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></g>"# };
+    pub static NAVIGATION: Icon = Icon { name: "lucide-navigation", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></g>"# };
     pub static NETWORK: Icon = Icon { name: "lucide-network", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></g>"# };
     pub static NEWSPAPER: Icon = Icon { name: "lucide-newspaper", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18h-5"/><path d="M18 14h-8"/><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"/><rect width="8" height="4" x="10" y="6" rx="1"/></g>"# };
     pub static NOTEBOOK: Icon = Icon { name: "lucide-notebook", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M16 2v20"/></g>"# };
@@ -151,27 +223,36 @@ pub mod raw {
     pub static PAUSE: Icon = Icon { name: "lucide-pause", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></g>"# };
     pub static PENCIL: Icon = Icon { name: "lucide-pencil", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></g>"# };
     pub static PENCIL_LINE: Icon = Icon { name: "lucide-pencil-line", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 21h8"/><path d="m15 5 4 4"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></g>"# };
+    pub static PERCENT: Icon = Icon { name: "lucide-percent", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" x2="5" y1="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></g>"# };
     pub static PHONE: Icon = Icon { name: "lucide-phone", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"/></g>"# };
+    pub static PIGGY_BANK: Icon = Icon { name: "lucide-piggy-bank", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17h3v2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a3.16 3.16 0 0 0 2-2h1a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1h-1a5 5 0 0 0-2-4V3a4 4 0 0 0-3.2 1.6l-.3.4H11a6 6 0 0 0-6 6v1a5 5 0 0 0 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1z"/><path d="M16 10h.01"/><path d="M2 8v1a2 2 0 0 0 2 2h1"/></g>"# };
     pub static PILCROW: Icon = Icon { name: "lucide-pilcrow", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/></g>"# };
     pub static PIN: Icon = Icon { name: "lucide-pin", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></g>"# };
     pub static PIN_OFF: Icon = Icon { name: "lucide-pin-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></g>"# };
+    pub static PLANE: Icon = Icon { name: "lucide-plane", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></g>"# };
     pub static PLAY: Icon = Icon { name: "lucide-play", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></g>"# };
+    pub static PLUG: Icon = Icon { name: "lucide-plug", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></g>"# };
     pub static PLUS: Icon = Icon { name: "lucide-plus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></g>"# };
     pub static PRESENTATION: Icon = Icon { name: "lucide-presentation", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></g>"# };
+    pub static PUZZLE: Icon = Icon { name: "lucide-puzzle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></g>"# };
     pub static PYRAMID: Icon = Icon { name: "lucide-pyramid", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 16.88a1 1 0 0 1-.32-1.43l9-13.02a1 1 0 0 1 1.64 0l9 13.01a1 1 0 0 1-.32 1.44l-8.51 4.86a2 2 0 0 1-1.98 0Z"/><path d="M12 2v20"/></g>"# };
     pub static QR_CODE: Icon = Icon { name: "lucide-qr-code", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></g>"# };
+    pub static RADAR: Icon = Icon { name: "lucide-radar", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></g>"# };
     pub static RADIO: Icon = Icon { name: "lucide-radio", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/></g>"# };
+    pub static RECEIPT: Icon = Icon { name: "lucide-receipt", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17V7"/><path d="M16 8h-6a2 2 0 0 0 0 4h4a2 2 0 0 1 0 4H8"/><path d="M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z"/></g>"# };
     pub static REFRESH_CW: Icon = Icon { name: "lucide-refresh-cw", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>"# };
     pub static ROCKET: Icon = Icon { name: "lucide-rocket", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09"/><path d="M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05"/></g>"# };
     pub static ROTATE_CCW: Icon = Icon { name: "lucide-rotate-ccw", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></g>"# };
     pub static ROTATE_CCW_CLOCK: Icon = Icon { name: "lucide-rotate-ccw-clock", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>"# };
     pub static ROTATE_CW: Icon = Icon { name: "lucide-rotate-cw", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></g>"# };
+    pub static ROUTE: Icon = Icon { name: "lucide-route", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></g>"# };
     pub static RSS: Icon = Icon { name: "lucide-rss", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></g>"# };
     pub static SCALE: Icon = Icon { name: "lucide-scale", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="m19 8 3 8a5 5 0 0 1-6 0zV7"/><path d="M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1"/><path d="m5 8 3 8a5 5 0 0 1-6 0zV7"/><path d="M7 21h10"/></g>"# };
     pub static SCAN_EYE: Icon = Icon { name: "lucide-scan-eye", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="1"/><path d="M18.944 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.888 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 13.888 0"/></g>"# };
     pub static SCISSORS: Icon = Icon { name: "lucide-scissors", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></g>"# };
     pub static SCROLL_TEXT: Icon = Icon { name: "lucide-scroll-text", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></g>"# };
     pub static SEARCH: Icon = Icon { name: "lucide-search", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></g>"# };
+    pub static SEND: Icon = Icon { name: "lucide-send", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></g>"# };
     pub static SERVER: Icon = Icon { name: "lucide-server", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></g>"# };
     pub static SERVER_CRASH: Icon = Icon { name: "lucide-server-crash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 10H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M6 14H4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2h-2"/><path d="M6 6h.01"/><path d="M6 18h.01"/><path d="m13 6-4 6h6l-4 6"/></g>"# };
     pub static SETTINGS: Icon = Icon { name: "lucide-settings", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></g>"# };
@@ -181,10 +262,17 @@ pub mod raw {
     pub static SHIELD_ALERT: Icon = Icon { name: "lucide-shield-alert", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></g>"# };
     pub static SHIELD_CHECK: Icon = Icon { name: "lucide-shield-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></g>"# };
     pub static SHIELD_OFF: Icon = Icon { name: "lucide-shield-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"/><path d="M9.309 3.652A12.252 12.252 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.784 9.784 0 0 1-.08 1.264"/></g>"# };
+    pub static SHIP: Icon = Icon { name: "lucide-ship", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2"/><path d="M12 9.189V13"/><path d="M19 12V6a2 2 0 00-2-2H7a2 2 0 00-2 2v6"/><path d="M19.38 19A11.6 11.6 0 0021 13l-8.188-3.639a2 2 0 00-1.624 0L3 13.001a11.6 11.6 0 002.81 7.76"/><path d="M2 20c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1s1.2 1 2.5 1c2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></g>"# };
+    pub static SHOPPING_BAG: Icon = Icon { name: "lucide-shopping-bag", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a4 4 0 0 1-8 0"/><path d="M3.103 6.034h17.794"/><path d="M3.4 5.467a2 2 0 0 0-.4 1.2V20a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.667a2 2 0 0 0-.4-1.2l-2-2.667A2 2 0 0 0 17 2H7a2 2 0 0 0-1.6.8z"/></g>"# };
+    pub static SHOPPING_CART: Icon = Icon { name: "lucide-shopping-cart", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.05 2.05 1.099-.028a1 1 0 0 1 1.008.815l2.69 14.347A1 1 0 0 0 7.83 18H18"/><path d="M4.563 5h16.435a1 1 0 0 1 .981 1.204l-1.026 6.226A2 2 0 0 1 18.962 14H6.25"/><circle cx="18" cy="20" r="2"/><circle cx="8" cy="20" r="2"/></g>"# };
     pub static SHRINK: Icon = Icon { name: "lucide-shrink", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 15 6 6m-6-6v4.8m0-4.8h4.8"/><path d="M9 19.8V15m0 0H4.2M9 15l-6 6"/><path d="M15 4.2V9m0 0h4.8M15 9l6-6"/><path d="M9 4.2V9m0 0H4.2M9 9 3 3"/></g>"# };
+    pub static SIGNAL: Icon = Icon { name: "lucide-signal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/></g>"# };
+    pub static SIREN: Icon = Icon { name: "lucide-siren", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-6a5 5 0 1 1 10 0v6"/><path d="M5 21a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2z"/><path d="M21 12h1"/><path d="M18.5 4.5 18 5"/><path d="M2 12h1"/><path d="M12 2v1"/><path d="m4.929 4.929.707.707"/><path d="M12 12v6"/></g>"# };
     pub static SLASH: Icon = Icon { name: "lucide-slash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 2 22"/></g>"# };
     pub static SLIDERS_HORIZONTAL: Icon = Icon { name: "lucide-sliders-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></g>"# };
+    pub static SMARTPHONE: Icon = Icon { name: "lucide-smartphone", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></g>"# };
     pub static SPARKLES: Icon = Icon { name: "lucide-sparkles", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></g>"# };
+    pub static SPROUT: Icon = Icon { name: "lucide-sprout", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9.536V7a4 4 0 0 1 4-4h1.5a.5.5 0 0 1 .5.5V5a4 4 0 0 1-4 4 4 4 0 0 0-4 4c0 2 1 3 1 5a5 5 0 0 1-1 3"/><path d="M4 9a5 5 0 0 1 8 4 5 5 0 0 1-8-4"/><path d="M5 21h14"/></g>"# };
     pub static SQUARE: Icon = Icon { name: "lucide-square", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></g>"# };
     pub static SQUARE_CHECK: Icon = Icon { name: "lucide-square-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m16 9-5.5 5.5L8 12"/></g>"# };
     pub static SQUARE_CHECK_BIG: Icon = Icon { name: "lucide-square-check-big", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344"/><path d="m9 11 3 3L22 4"/></g>"# };
@@ -192,11 +280,23 @@ pub mod raw {
     pub static SQUARE_TERMINAL: Icon = Icon { name: "lucide-square-terminal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></g>"# };
     pub static STAR: Icon = Icon { name: "lucide-star", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></g>"# };
     pub static STICKY_NOTE: Icon = Icon { name: "lucide-sticky-note", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"/><path d="M15 3v5a1 1 0 0 0 1 1h5"/></g>"# };
+    pub static STORE: Icon = Icon { name: "lucide-store", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5"/><path d="M17.774 10.31a1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.451 0 1.12 1.12 0 0 0-1.548 0 2.5 2.5 0 0 1-3.452 0 1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.77-3.248l2.889-4.184A2 2 0 0 1 7 2h10a2 2 0 0 1 1.653.873l2.895 4.192a2.5 2.5 0 0 1-3.774 3.244"/><path d="M4 10.95V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8.05"/></g>"# };
+    pub static SUN: Icon = Icon { name: "lucide-sun", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></g>"# };
     pub static TABLE: Icon = Icon { name: "lucide-table", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></g>"# };
+    pub static TAG: Icon = Icon { name: "lucide-tag", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></g>"# };
+    pub static TARGET: Icon = Icon { name: "lucide-target", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></g>"# };
     pub static TERMINAL: Icon = Icon { name: "lucide-terminal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></g>"# };
+    pub static THERMOMETER: Icon = Icon { name: "lucide-thermometer", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></g>"# };
+    pub static TICKET: Icon = Icon { name: "lucide-ticket", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></g>"# };
     pub static TIMER: Icon = Icon { name: "lucide-timer", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></g>"# };
     pub static TRASH: Icon = Icon { name: "lucide-trash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></g>"# };
+    pub static TRENDING_DOWN: Icon = Icon { name: "lucide-trending-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 17h6v-6"/><path d="m22 17-8.5-8.5-5 5L2 7"/></g>"# };
+    pub static TRENDING_UP: Icon = Icon { name: "lucide-trending-up", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></g>"# };
     pub static TRIANGLE_ALERT: Icon = Icon { name: "lucide-triangle-alert", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></g>"# };
+    pub static TROPHY: Icon = Icon { name: "lucide-trophy", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14.66V17a1 1 0 0 1-1 1 2 2 0 0 0-2 2v2"/><path d="M14 14.66V17a1 1 0 0 0 1 1 2 2 0 0 1 2 2v2"/><path d="M17.916 10H19.5A2.5 2.5 0 0 0 22 7.5V5a1 1 0 0 0-1-1h-3"/><path d="M4 22h16"/><path d="M6 9a6 6 0 0 0 12 0V3a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1z"/><path d="M6.084 10H4.5A2.5 2.5 0 0 1 2 7.5V5a1 1 0 0 1 1-1h3"/></g>"# };
+    pub static TRUCK: Icon = Icon { name: "lucide-truck", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></g>"# };
+    pub static TV: Icon = Icon { name: "lucide-tv", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2-5 5-5-5"/><rect width="20" height="15" x="2" y="7" rx="2"/></g>"# };
+    pub static UMBRELLA: Icon = Icon { name: "lucide-umbrella", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v7a2 2 0 0 0 4 0"/><path d="M12 2v2"/><path d="M20.992 13a1 1 0 0 0 .97-1.274 10.284 10.284 0 0 0-19.923 0A1 1 0 0 0 3 13z"/></g>"# };
     pub static UNDERLINE: Icon = Icon { name: "lucide-underline", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></g>"# };
     pub static UNFOLD_HORIZONTAL: Icon = Icon { name: "lucide-unfold-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6"/><path d="M8 12H2"/><path d="M12 2v2"/><path d="M12 8v2"/><path d="M12 14v2"/><path d="M12 20v2"/><path d="m19 15 3-3-3-3"/><path d="m5 9-3 3 3 3"/></g>"# };
     pub static UNLINK: Icon = Icon { name: "lucide-unlink", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/><line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/></g>"# };
@@ -204,9 +304,17 @@ pub mod raw {
     pub static USER: Icon = Icon { name: "lucide-user", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></g>"# };
     pub static USER_ROUND: Icon = Icon { name: "lucide-user-round", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></g>"# };
     pub static USERS: Icon = Icon { name: "lucide-users", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></g>"# };
+    pub static UTENSILS: Icon = Icon { name: "lucide-utensils", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></g>"# };
     pub static VAULT: Icon = Icon { name: "lucide-vault", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/><path d="m7.9 7.9 2.7 2.7"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/><path d="m13.4 10.6 2.7-2.7"/><circle cx="7.5" cy="16.5" r=".5" fill="currentColor"/><path d="m7.9 16.1 2.7-2.7"/><circle cx="16.5" cy="16.5" r=".5" fill="currentColor"/><path d="m13.4 13.4 2.7 2.7"/><circle cx="12" cy="12" r="2"/></g>"# };
+    pub static VIDEO: Icon = Icon { name: "lucide-video", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></g>"# };
     pub static VOLUME_2: Icon = Icon { name: "lucide-volume-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></g>"# };
+    pub static WALLET: Icon = Icon { name: "lucide-wallet", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></g>"# };
+    pub static WATCH: Icon = Icon { name: "lucide-watch", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v2.2l1.6 1"/><path d="m16.13 7.66-.81-4.05a2 2 0 0 0-2-1.61h-2.68a2 2 0 0 0-2 1.61l-.78 4.05"/><path d="m7.88 16.36.8 4a2 2 0 0 0 2 1.61h2.72a2 2 0 0 0 2-1.61l.81-4.05"/><circle cx="12" cy="12" r="6"/></g>"# };
+    pub static WAVES_HORIZONTAL: Icon = Icon { name: "lucide-waves-horizontal", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12q2.5 2 5 0t5 0 5 0 5 0"/><path d="M2 19q2.5 2 5 0t5 0 5 0 5 0"/><path d="M2 5q2.5 2 5 0t5 0 5 0 5 0"/></g>"# };
+    pub static WEBHOOK: Icon = Icon { name: "lucide-webhook", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></g>"# };
+    pub static WIFI: Icon = Icon { name: "lucide-wifi", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></g>"# };
     pub static WIFI_OFF: Icon = Icon { name: "lucide-wifi-off", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></g>"# };
+    pub static WIND: Icon = Icon { name: "lucide-wind", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 19.6A2 2 0 1 0 14 16H2"/><path d="M17.5 8a2.5 2.5 0 1 1 2 4H2"/><path d="M9.8 4.4A2 2 0 1 1 11 8H2"/></g>"# };
     pub static WORKFLOW: Icon = Icon { name: "lucide-workflow", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></g>"# };
     pub static WRENCH: Icon = Icon { name: "lucide-wrench", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></g>"# };
     pub static X: Icon = Icon { name: "lucide-x", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>"# };
@@ -218,6 +326,18 @@ pub mod raw {
 #[inline]
 pub fn activity(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ACTIVITY, size, color)
+}
+
+/// Lucide `Airplay` (`airplay`).
+#[inline]
+pub fn airplay(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::AIRPLAY, size, color)
+}
+
+/// Lucide `AlarmClock` (`alarm-clock`).
+#[inline]
+pub fn alarm_clock(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ALARM_CLOCK, size, color)
 }
 
 /// Lucide `AlertCircle` (`circle-alert`).
@@ -232,6 +352,18 @@ pub fn alert_triangle(size: f32, color: rune::Color) -> rune::El {
     render(&raw::TRIANGLE_ALERT, size, color)
 }
 
+/// Lucide `Anchor` (`anchor`).
+#[inline]
+pub fn anchor(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ANCHOR, size, color)
+}
+
+/// Lucide `Aperture` (`aperture`).
+#[inline]
+pub fn aperture(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::APERTURE, size, color)
+}
+
 /// Lucide `AppWindow` (`app-window`).
 #[inline]
 pub fn app_window(size: f32, color: rune::Color) -> rune::El {
@@ -242,6 +374,12 @@ pub fn app_window(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn archive(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ARCHIVE, size, color)
+}
+
+/// Lucide `ArchiveRestore` (`archive-restore`).
+#[inline]
+pub fn archive_restore(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ARCHIVE_RESTORE, size, color)
 }
 
 /// Lucide `ArrowDown` (`arrow-down`).
@@ -274,10 +412,22 @@ pub fn arrow_up(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ARROW_UP, size, color)
 }
 
+/// Lucide `Atom` (`atom`).
+#[inline]
+pub fn atom(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ATOM, size, color)
+}
+
 /// Lucide `AudioLines` (`audio-lines`).
 #[inline]
 pub fn audio_lines(size: f32, color: rune::Color) -> rune::El {
     render(&raw::AUDIO_LINES, size, color)
+}
+
+/// Lucide `Award` (`award`).
+#[inline]
+pub fn award(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::AWARD, size, color)
 }
 
 /// Lucide `Ban` (`ban`).
@@ -286,16 +436,52 @@ pub fn ban(size: f32, color: rune::Color) -> rune::El {
     render(&raw::BAN, size, color)
 }
 
+/// Lucide `Banknote` (`banknote`).
+#[inline]
+pub fn banknote(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BANKNOTE, size, color)
+}
+
+/// Lucide `BatteryCharging` (`battery-charging`).
+#[inline]
+pub fn battery_charging(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BATTERY_CHARGING, size, color)
+}
+
+/// Lucide `Bell` (`bell`).
+#[inline]
+pub fn bell(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BELL, size, color)
+}
+
 /// Lucide `BellRing` (`bell-ring`).
 #[inline]
 pub fn bell_ring(size: f32, color: rune::Color) -> rune::El {
     render(&raw::BELL_RING, size, color)
 }
 
+/// Lucide `Binary` (`binary`).
+#[inline]
+pub fn binary(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BINARY, size, color)
+}
+
 /// Lucide `Bird` (`bird`).
 #[inline]
 pub fn bird(size: f32, color: rune::Color) -> rune::El {
     render(&raw::BIRD, size, color)
+}
+
+/// Lucide `Bitcoin` (`bitcoin`).
+#[inline]
+pub fn bitcoin(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BITCOIN, size, color)
+}
+
+/// Lucide `Blocks` (`blocks`).
+#[inline]
+pub fn blocks(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BLOCKS, size, color)
 }
 
 /// Lucide `Book` (`book`).
@@ -334,6 +520,12 @@ pub fn box_icon(size: f32, color: rune::Color) -> rune::El {
     render(&raw::BOX, size, color)
 }
 
+/// Lucide `Boxes` (`boxes`).
+#[inline]
+pub fn boxes(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BOXES, size, color)
+}
+
 /// Lucide `Braces` (`braces`).
 #[inline]
 pub fn braces(size: f32, color: rune::Color) -> rune::El {
@@ -358,6 +550,18 @@ pub fn bug(size: f32, color: rune::Color) -> rune::El {
     render(&raw::BUG, size, color)
 }
 
+/// Lucide `Building2` (`building-complex`).
+#[inline]
+pub fn building_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::BUILDING_COMPLEX, size, color)
+}
+
+/// Lucide `Calendar` (`calendar`).
+#[inline]
+pub fn calendar(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CALENDAR, size, color)
+}
+
 /// Lucide `CalendarClock` (`calendar-clock`).
 #[inline]
 pub fn calendar_clock(size: f32, color: rune::Color) -> rune::El {
@@ -368,6 +572,48 @@ pub fn calendar_clock(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn camera(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CAMERA, size, color)
+}
+
+/// Lucide `Car` (`car`).
+#[inline]
+pub fn car(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CAR, size, color)
+}
+
+/// Lucide `ChartArea` (`chart-area`).
+#[inline]
+pub fn chart_area(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_AREA, size, color)
+}
+
+/// Lucide `ChartBar` (`chart-bar`).
+#[inline]
+pub fn chart_bar(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_BAR, size, color)
+}
+
+/// Lucide `ChartCandlestick` (`chart-candlestick`).
+#[inline]
+pub fn chart_candlestick(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_CANDLESTICK, size, color)
+}
+
+/// Lucide `ChartColumn` (`chart-column`).
+#[inline]
+pub fn chart_column(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_COLUMN, size, color)
+}
+
+/// Lucide `ChartLine` (`chart-line`).
+#[inline]
+pub fn chart_line(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_LINE, size, color)
+}
+
+/// Lucide `ChartPie` (`chart-pie`).
+#[inline]
+pub fn chart_pie(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CHART_PIE, size, color)
 }
 
 /// Lucide `Check` (`check`).
@@ -460,6 +706,12 @@ pub fn circle_check(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CIRCLE_CHECK, size, color)
 }
 
+/// Lucide `CircleDollarSign` (`circle-dollar-sign`).
+#[inline]
+pub fn circle_dollar_sign(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CIRCLE_DOLLAR_SIGN, size, color)
+}
+
 /// Lucide `CircleHelp` (`circle-question-mark`).
 #[inline]
 pub fn circle_help(size: f32, color: rune::Color) -> rune::El {
@@ -478,6 +730,12 @@ pub fn circle_x(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CIRCLE_X, size, color)
 }
 
+/// Lucide `ClipboardList` (`clipboard-list`).
+#[inline]
+pub fn clipboard_list(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CLIPBOARD_LIST, size, color)
+}
+
 /// Lucide `Clock` (`clock`).
 #[inline]
 pub fn clock(size: f32, color: rune::Color) -> rune::El {
@@ -490,10 +748,34 @@ pub fn cloud(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CLOUD, size, color)
 }
 
+/// Lucide `CloudLightning` (`cloud-lightning`).
+#[inline]
+pub fn cloud_lightning(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CLOUD_LIGHTNING, size, color)
+}
+
+/// Lucide `CloudSun` (`cloud-sun`).
+#[inline]
+pub fn cloud_sun(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CLOUD_SUN, size, color)
+}
+
 /// Lucide `Code` (`code`).
 #[inline]
 pub fn code(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CODE, size, color)
+}
+
+/// Lucide `Code2` (`code-xml`).
+#[inline]
+pub fn code_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CODE_XML, size, color)
+}
+
+/// Lucide `Coffee` (`coffee`).
+#[inline]
+pub fn coffee(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::COFFEE, size, color)
 }
 
 /// Lucide `Cog` (`cog`).
@@ -514,10 +796,22 @@ pub fn columns_2(size: f32, color: rune::Color) -> rune::El {
     render(&raw::COLUMNS_2, size, color)
 }
 
+/// Lucide `Compass` (`compass`).
+#[inline]
+pub fn compass(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::COMPASS, size, color)
+}
+
 /// Lucide `Contact` (`contact`).
 #[inline]
 pub fn contact(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CONTACT, size, color)
+}
+
+/// Lucide `Container` (`container`).
+#[inline]
+pub fn container(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CONTAINER, size, color)
 }
 
 /// Lucide `Copy` (`copy`).
@@ -544,16 +838,52 @@ pub fn cpu(size: f32, color: rune::Color) -> rune::El {
     render(&raw::CPU, size, color)
 }
 
+/// Lucide `CreditCard` (`credit-card`).
+#[inline]
+pub fn credit_card(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CREDIT_CARD, size, color)
+}
+
+/// Lucide `Crosshair` (`crosshair`).
+#[inline]
+pub fn crosshair(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CROSSHAIR, size, color)
+}
+
+/// Lucide `Crown` (`crown`).
+#[inline]
+pub fn crown(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::CROWN, size, color)
+}
+
 /// Lucide `Database` (`database`).
 #[inline]
 pub fn database(size: f32, color: rune::Color) -> rune::El {
     render(&raw::DATABASE, size, color)
 }
 
+/// Lucide `DollarSign` (`dollar-sign`).
+#[inline]
+pub fn dollar_sign(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::DOLLAR_SIGN, size, color)
+}
+
 /// Lucide `Download` (`download`).
 #[inline]
 pub fn download(size: f32, color: rune::Color) -> rune::El {
     render(&raw::DOWNLOAD, size, color)
+}
+
+/// Lucide `Droplets` (`droplets`).
+#[inline]
+pub fn droplets(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::DROPLETS, size, color)
+}
+
+/// Lucide `Dumbbell` (`dumbbell`).
+#[inline]
+pub fn dumbbell(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::DUMBBELL, size, color)
 }
 
 /// Lucide `ExternalLink` (`external-link`).
@@ -572,6 +902,12 @@ pub fn eye(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn eye_off(size: f32, color: rune::Color) -> rune::El {
     render(&raw::EYE_OFF, size, color)
+}
+
+/// Lucide `Factory` (`factory`).
+#[inline]
+pub fn factory(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FACTORY, size, color)
 }
 
 /// Lucide `Feather` (`feather`).
@@ -598,6 +934,12 @@ pub fn file_code(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FILE_CODE, size, color)
 }
 
+/// Lucide `FileCode2` (`file-code-corner`).
+#[inline]
+pub fn file_code_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FILE_CODE_CORNER, size, color)
+}
+
 /// Lucide `FileDiff` (`file-diff`).
 #[inline]
 pub fn file_diff(size: f32, color: rune::Color) -> rune::El {
@@ -620,6 +962,12 @@ pub fn file_plus(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn file_search(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FILE_SEARCH, size, color)
+}
+
+/// Lucide `FileSpreadsheet` (`file-spreadsheet`).
+#[inline]
+pub fn file_spreadsheet(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FILE_SPREADSHEET, size, color)
 }
 
 /// Lucide `FileText` (`file-text`).
@@ -652,10 +1000,28 @@ pub fn film(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FILM, size, color)
 }
 
+/// Lucide `Filter` (`funnel`).
+#[inline]
+pub fn filter(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FUNNEL, size, color)
+}
+
+/// Lucide `Fingerprint` (`fingerprint-pattern`).
+#[inline]
+pub fn fingerprint(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FINGERPRINT_PATTERN, size, color)
+}
+
 /// Lucide `Flag` (`flag`).
 #[inline]
 pub fn flag(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FLAG, size, color)
+}
+
+/// Lucide `Flame` (`flame`).
+#[inline]
+pub fn flame(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FLAME, size, color)
 }
 
 /// Lucide `FlaskConical` (`flask-conical`).
@@ -676,6 +1042,12 @@ pub fn folder(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FOLDER, size, color)
 }
 
+/// Lucide `FolderInput` (`folder-input`).
+#[inline]
+pub fn folder_input(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FOLDER_INPUT, size, color)
+}
+
 /// Lucide `FolderKanban` (`folder-kanban`).
 #[inline]
 pub fn folder_kanban(size: f32, color: rune::Color) -> rune::El {
@@ -694,10 +1066,28 @@ pub fn forward(size: f32, color: rune::Color) -> rune::El {
     render(&raw::FORWARD, size, color)
 }
 
+/// Lucide `Fuel` (`fuel`).
+#[inline]
+pub fn fuel(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::FUEL, size, color)
+}
+
+/// Lucide `Gamepad2` (`gamepad-2`).
+#[inline]
+pub fn gamepad_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GAMEPAD_2, size, color)
+}
+
 /// Lucide `Gauge` (`gauge`).
 #[inline]
 pub fn gauge(size: f32, color: rune::Color) -> rune::El {
     render(&raw::GAUGE, size, color)
+}
+
+/// Lucide `Gem` (`gem`).
+#[inline]
+pub fn gem(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GEM, size, color)
 }
 
 /// Lucide `GitBranch` (`git-branch`).
@@ -706,10 +1096,22 @@ pub fn git_branch(size: f32, color: rune::Color) -> rune::El {
     render(&raw::GIT_BRANCH, size, color)
 }
 
+/// Lucide `GitCommitHorizontal` (`git-commit-horizontal`).
+#[inline]
+pub fn git_commit_horizontal(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GIT_COMMIT_HORIZONTAL, size, color)
+}
+
 /// Lucide `GitFork` (`git-fork`).
 #[inline]
 pub fn git_fork(size: f32, color: rune::Color) -> rune::El {
     render(&raw::GIT_FORK, size, color)
+}
+
+/// Lucide `GitPullRequest` (`git-pull-request`).
+#[inline]
+pub fn git_pull_request(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GIT_PULL_REQUEST, size, color)
 }
 
 /// Lucide `Globe` (`globe`).
@@ -718,16 +1120,58 @@ pub fn globe(size: f32, color: rune::Color) -> rune::El {
     render(&raw::GLOBE, size, color)
 }
 
+/// Lucide `GraduationCap` (`graduation-cap`).
+#[inline]
+pub fn graduation_cap(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GRADUATION_CAP, size, color)
+}
+
+/// Lucide `Grid2x2` (`grid-2x2`).
+#[inline]
+pub fn grid_2x_2(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::GRID_2X2, size, color)
+}
+
+/// Lucide `Hammer` (`hammer`).
+#[inline]
+pub fn hammer(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HAMMER, size, color)
+}
+
+/// Lucide `HardDrive` (`hard-drive`).
+#[inline]
+pub fn hard_drive(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HARD_DRIVE, size, color)
+}
+
+/// Lucide `Hash` (`hash`).
+#[inline]
+pub fn hash(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HASH, size, color)
+}
+
 /// Lucide `HatGlasses` (`hat-glasses`).
 #[inline]
 pub fn hat_glasses(size: f32, color: rune::Color) -> rune::El {
     render(&raw::HAT_GLASSES, size, color)
 }
 
+/// Lucide `Headphones` (`headphones`).
+#[inline]
+pub fn headphones(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HEADPHONES, size, color)
+}
+
 /// Lucide `Heart` (`heart`).
 #[inline]
 pub fn heart(size: f32, color: rune::Color) -> rune::El {
     render(&raw::HEART, size, color)
+}
+
+/// Lucide `HeartPulse` (`heart-pulse`).
+#[inline]
+pub fn heart_pulse(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::HEART_PULSE, size, color)
 }
 
 /// Lucide `History` (`rotate-ccw-clock`).
@@ -764,6 +1208,12 @@ pub fn image_down(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn images(size: f32, color: rune::Color) -> rune::El {
     render(&raw::IMAGES, size, color)
+}
+
+/// Lucide `Inbox` (`inbox`).
+#[inline]
+pub fn inbox(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::INBOX, size, color)
 }
 
 /// Lucide `Infinity` (`infinity`).
@@ -844,6 +1294,24 @@ pub fn layout_template(size: f32, color: rune::Color) -> rune::El {
     render(&raw::LAYOUT_TEMPLATE, size, color)
 }
 
+/// Lucide `Leaf` (`leaf`).
+#[inline]
+pub fn leaf(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LEAF, size, color)
+}
+
+/// Lucide `Library` (`library`).
+#[inline]
+pub fn library(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIBRARY, size, color)
+}
+
+/// Lucide `LifeBuoy` (`life-buoy`).
+#[inline]
+pub fn life_buoy(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIFE_BUOY, size, color)
+}
+
 /// Lucide `Lightbulb` (`lightbulb`).
 #[inline]
 pub fn lightbulb(size: f32, color: rune::Color) -> rune::El {
@@ -856,10 +1324,22 @@ pub fn link_2(size: f32, color: rune::Color) -> rune::El {
     render(&raw::LINK_2, size, color)
 }
 
+/// Lucide `ListChecks` (`list-checks`).
+#[inline]
+pub fn list_checks(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST_CHECKS, size, color)
+}
+
 /// Lucide `ListOrdered` (`list-ordered`).
 #[inline]
 pub fn list_ordered(size: f32, color: rune::Color) -> rune::El {
     render(&raw::LIST_ORDERED, size, color)
+}
+
+/// Lucide `ListTodo` (`list-todo`).
+#[inline]
+pub fn list_todo(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::LIST_TODO, size, color)
 }
 
 /// Lucide `Loader2` (`loader-circle`).
@@ -892,10 +1372,34 @@ pub fn mail(size: f32, color: rune::Color) -> rune::El {
     render(&raw::MAIL, size, color)
 }
 
+/// Lucide `Map` (`map`).
+#[inline]
+pub fn map(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MAP, size, color)
+}
+
+/// Lucide `MapPin` (`map-pin`).
+#[inline]
+pub fn map_pin(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MAP_PIN, size, color)
+}
+
 /// Lucide `Maximize2` (`maximize-2`).
 #[inline]
 pub fn maximize_2(size: f32, color: rune::Color) -> rune::El {
     render(&raw::MAXIMIZE_2, size, color)
+}
+
+/// Lucide `Megaphone` (`megaphone`).
+#[inline]
+pub fn megaphone(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MEGAPHONE, size, color)
+}
+
+/// Lucide `MemoryStick` (`memory-stick`).
+#[inline]
+pub fn memory_stick(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MEMORY_STICK, size, color)
 }
 
 /// Lucide `MessageCircle` (`message-circle`).
@@ -940,6 +1444,18 @@ pub fn mic(size: f32, color: rune::Color) -> rune::El {
     render(&raw::MIC, size, color)
 }
 
+/// Lucide `Microscope` (`microscope`).
+#[inline]
+pub fn microscope(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MICROSCOPE, size, color)
+}
+
+/// Lucide `Milestone` (`milestone`).
+#[inline]
+pub fn milestone(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MILESTONE, size, color)
+}
+
 /// Lucide `Minimize2` (`minimize-2`).
 #[inline]
 pub fn minimize_2(size: f32, color: rune::Color) -> rune::El {
@@ -958,10 +1474,22 @@ pub fn monitor(size: f32, color: rune::Color) -> rune::El {
     render(&raw::MONITOR, size, color)
 }
 
+/// Lucide `Moon` (`moon`).
+#[inline]
+pub fn moon(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MOON, size, color)
+}
+
 /// Lucide `MoreHorizontal` (`ellipsis`).
 #[inline]
 pub fn more_horizontal(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ELLIPSIS, size, color)
+}
+
+/// Lucide `Mountain` (`mountain`).
+#[inline]
+pub fn mountain(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MOUNTAIN, size, color)
 }
 
 /// Lucide `MousePointer2` (`mouse-pointer-2`).
@@ -974,6 +1502,12 @@ pub fn mouse_pointer_2(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn music(size: f32, color: rune::Color) -> rune::El {
     render(&raw::MUSIC, size, color)
+}
+
+/// Lucide `Navigation` (`navigation`).
+#[inline]
+pub fn navigation(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::NAVIGATION, size, color)
 }
 
 /// Lucide `Network` (`network`).
@@ -1066,10 +1600,22 @@ pub fn pencil_line(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PENCIL_LINE, size, color)
 }
 
+/// Lucide `Percent` (`percent`).
+#[inline]
+pub fn percent(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PERCENT, size, color)
+}
+
 /// Lucide `Phone` (`phone`).
 #[inline]
 pub fn phone(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PHONE, size, color)
+}
+
+/// Lucide `PiggyBank` (`piggy-bank`).
+#[inline]
+pub fn piggy_bank(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PIGGY_BANK, size, color)
 }
 
 /// Lucide `Pilcrow` (`pilcrow`).
@@ -1090,10 +1636,22 @@ pub fn pin_off(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PIN_OFF, size, color)
 }
 
+/// Lucide `Plane` (`plane`).
+#[inline]
+pub fn plane(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PLANE, size, color)
+}
+
 /// Lucide `Play` (`play`).
 #[inline]
 pub fn play(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PLAY, size, color)
+}
+
+/// Lucide `Plug` (`plug`).
+#[inline]
+pub fn plug(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PLUG, size, color)
 }
 
 /// Lucide `Plus` (`plus`).
@@ -1102,10 +1660,22 @@ pub fn plus(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PLUS, size, color)
 }
 
+/// Lucide `Podcast` (`mic-signal`).
+#[inline]
+pub fn podcast(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::MIC_SIGNAL, size, color)
+}
+
 /// Lucide `Presentation` (`presentation`).
 #[inline]
 pub fn presentation(size: f32, color: rune::Color) -> rune::El {
     render(&raw::PRESENTATION, size, color)
+}
+
+/// Lucide `Puzzle` (`puzzle`).
+#[inline]
+pub fn puzzle(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::PUZZLE, size, color)
 }
 
 /// Lucide `Pyramid` (`pyramid`).
@@ -1120,10 +1690,22 @@ pub fn qr_code(size: f32, color: rune::Color) -> rune::El {
     render(&raw::QR_CODE, size, color)
 }
 
+/// Lucide `Radar` (`radar`).
+#[inline]
+pub fn radar(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::RADAR, size, color)
+}
+
 /// Lucide `Radio` (`radio`).
 #[inline]
 pub fn radio(size: f32, color: rune::Color) -> rune::El {
     render(&raw::RADIO, size, color)
+}
+
+/// Lucide `Receipt` (`receipt`).
+#[inline]
+pub fn receipt(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::RECEIPT, size, color)
 }
 
 /// Lucide `RefreshCw` (`refresh-cw`).
@@ -1148,6 +1730,12 @@ pub fn rotate_ccw(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn rotate_cw(size: f32, color: rune::Color) -> rune::El {
     render(&raw::ROTATE_CW, size, color)
+}
+
+/// Lucide `Route` (`route`).
+#[inline]
+pub fn route(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::ROUTE, size, color)
 }
 
 /// Lucide `Rss` (`rss`).
@@ -1190,6 +1778,12 @@ pub fn search(size: f32, color: rune::Color) -> rune::El {
 #[inline]
 pub fn search_icon(size: f32, color: rune::Color) -> rune::El {
     render(&raw::SEARCH, size, color)
+}
+
+/// Lucide `Send` (`send`).
+#[inline]
+pub fn send(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SEND, size, color)
 }
 
 /// Lucide `Server` (`server`).
@@ -1246,10 +1840,40 @@ pub fn shield_off(size: f32, color: rune::Color) -> rune::El {
     render(&raw::SHIELD_OFF, size, color)
 }
 
+/// Lucide `Ship` (`ship`).
+#[inline]
+pub fn ship(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SHIP, size, color)
+}
+
+/// Lucide `ShoppingBag` (`shopping-bag`).
+#[inline]
+pub fn shopping_bag(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SHOPPING_BAG, size, color)
+}
+
+/// Lucide `ShoppingCart` (`shopping-cart`).
+#[inline]
+pub fn shopping_cart(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SHOPPING_CART, size, color)
+}
+
 /// Lucide `Shrink` (`shrink`).
 #[inline]
 pub fn shrink(size: f32, color: rune::Color) -> rune::El {
     render(&raw::SHRINK, size, color)
+}
+
+/// Lucide `Signal` (`signal`).
+#[inline]
+pub fn signal(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SIGNAL, size, color)
+}
+
+/// Lucide `Siren` (`siren`).
+#[inline]
+pub fn siren(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SIREN, size, color)
 }
 
 /// Lucide `Slash` (`slash`).
@@ -1264,10 +1888,22 @@ pub fn sliders_horizontal(size: f32, color: rune::Color) -> rune::El {
     render(&raw::SLIDERS_HORIZONTAL, size, color)
 }
 
+/// Lucide `Smartphone` (`smartphone`).
+#[inline]
+pub fn smartphone(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SMARTPHONE, size, color)
+}
+
 /// Lucide `Sparkles` (`sparkles`).
 #[inline]
 pub fn sparkles(size: f32, color: rune::Color) -> rune::El {
     render(&raw::SPARKLES, size, color)
+}
+
+/// Lucide `Sprout` (`sprout`).
+#[inline]
+pub fn sprout(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SPROUT, size, color)
 }
 
 /// Lucide `Square` (`square`).
@@ -1306,16 +1942,52 @@ pub fn sticky_note(size: f32, color: rune::Color) -> rune::El {
     render(&raw::STICKY_NOTE, size, color)
 }
 
+/// Lucide `Store` (`store`).
+#[inline]
+pub fn store(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::STORE, size, color)
+}
+
+/// Lucide `Sun` (`sun`).
+#[inline]
+pub fn sun(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::SUN, size, color)
+}
+
 /// Lucide `Table` (`table`).
 #[inline]
 pub fn table(size: f32, color: rune::Color) -> rune::El {
     render(&raw::TABLE, size, color)
 }
 
+/// Lucide `Tag` (`tag`).
+#[inline]
+pub fn tag(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TAG, size, color)
+}
+
+/// Lucide `Target` (`target`).
+#[inline]
+pub fn target(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TARGET, size, color)
+}
+
 /// Lucide `Terminal` (`terminal`).
 #[inline]
 pub fn terminal(size: f32, color: rune::Color) -> rune::El {
     render(&raw::TERMINAL, size, color)
+}
+
+/// Lucide `Thermometer` (`thermometer`).
+#[inline]
+pub fn thermometer(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::THERMOMETER, size, color)
+}
+
+/// Lucide `Ticket` (`ticket`).
+#[inline]
+pub fn ticket(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TICKET, size, color)
 }
 
 /// Lucide `Timer` (`timer`).
@@ -1330,10 +2002,46 @@ pub fn trash_2(size: f32, color: rune::Color) -> rune::El {
     render(&raw::TRASH, size, color)
 }
 
+/// Lucide `TrendingDown` (`trending-down`).
+#[inline]
+pub fn trending_down(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TRENDING_DOWN, size, color)
+}
+
+/// Lucide `TrendingUp` (`trending-up`).
+#[inline]
+pub fn trending_up(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TRENDING_UP, size, color)
+}
+
 /// Lucide `TriangleAlert` (`triangle-alert`).
 #[inline]
 pub fn triangle_alert(size: f32, color: rune::Color) -> rune::El {
     render(&raw::TRIANGLE_ALERT, size, color)
+}
+
+/// Lucide `Trophy` (`trophy`).
+#[inline]
+pub fn trophy(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TROPHY, size, color)
+}
+
+/// Lucide `Truck` (`truck`).
+#[inline]
+pub fn truck(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TRUCK, size, color)
+}
+
+/// Lucide `Tv` (`tv`).
+#[inline]
+pub fn tv(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::TV, size, color)
+}
+
+/// Lucide `Umbrella` (`umbrella`).
+#[inline]
+pub fn umbrella(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::UMBRELLA, size, color)
 }
 
 /// Lucide `Underline` (`underline`).
@@ -1378,10 +2086,22 @@ pub fn users(size: f32, color: rune::Color) -> rune::El {
     render(&raw::USERS, size, color)
 }
 
+/// Lucide `Utensils` (`utensils`).
+#[inline]
+pub fn utensils(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::UTENSILS, size, color)
+}
+
 /// Lucide `Vault` (`vault`).
 #[inline]
 pub fn vault(size: f32, color: rune::Color) -> rune::El {
     render(&raw::VAULT, size, color)
+}
+
+/// Lucide `Video` (`video`).
+#[inline]
+pub fn video(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::VIDEO, size, color)
 }
 
 /// Lucide `Volume2` (`volume-2`).
@@ -1390,10 +2110,46 @@ pub fn volume_2(size: f32, color: rune::Color) -> rune::El {
     render(&raw::VOLUME_2, size, color)
 }
 
+/// Lucide `Wallet` (`wallet`).
+#[inline]
+pub fn wallet(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WALLET, size, color)
+}
+
+/// Lucide `Watch` (`watch`).
+#[inline]
+pub fn watch(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WATCH, size, color)
+}
+
+/// Lucide `Waves` (`waves-horizontal`).
+#[inline]
+pub fn waves(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WAVES_HORIZONTAL, size, color)
+}
+
+/// Lucide `Webhook` (`webhook`).
+#[inline]
+pub fn webhook(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WEBHOOK, size, color)
+}
+
+/// Lucide `Wifi` (`wifi`).
+#[inline]
+pub fn wifi(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WIFI, size, color)
+}
+
 /// Lucide `WifiOff` (`wifi-off`).
 #[inline]
 pub fn wifi_off(size: f32, color: rune::Color) -> rune::El {
     render(&raw::WIFI_OFF, size, color)
+}
+
+/// Lucide `Wind` (`wind`).
+#[inline]
+pub fn wind(size: f32, color: rune::Color) -> rune::El {
+    render(&raw::WIND, size, color)
 }
 
 /// Lucide `Workflow` (`workflow`).
@@ -1460,5 +2216,203 @@ pub fn project_icon(name: Option<&str>, size: f32, color: rune::Color) -> rune::
         "Shield" => shield(size, color),
         "House" => house(size, color),
         _ => folder(size, color),
+    }
+}
+
+/// Resolve a normalized kebab-case Deck pin icon key (`DeckPinIcons.ts` `DECK_PIN_ICONS`), falling back to `layout_dashboard`.
+pub fn deck_pin_icon(normalized_key: &str, size: f32, color: rune::Color) -> rune::El {
+    match normalized_key {
+        "layout-dashboard" => layout_dashboard(size, color),
+        "activity" => activity(size, color),
+        "gauge" => gauge(size, color),
+        "chart-line" => chart_line(size, color),
+        "chart-bar" => chart_bar(size, color),
+        "chart-column" => chart_column(size, color),
+        "chart-area" => chart_area(size, color),
+        "chart-pie" => chart_pie(size, color),
+        "chart-candlestick" => chart_candlestick(size, color),
+        "trending-up" => trending_up(size, color),
+        "trending-down" => trending_down(size, color),
+        "table" => table(size, color),
+        "file-spreadsheet" => file_spreadsheet(size, color),
+        "grid-2x2" => grid_2x_2(size, color),
+        "layers" => layers(size, color),
+        "presentation" => presentation(size, color),
+        "percent" => percent(size, color),
+        "target" => target(size, color),
+        "server" => server(size, color),
+        "database" => database(size, color),
+        "cpu" => cpu(size, color),
+        "hard-drive" => hard_drive(size, color),
+        "memory-stick" => memory_stick(size, color),
+        "cloud" => cloud(size, color),
+        "cloud-lightning" => cloud_lightning(size, color),
+        "container" => container(size, color),
+        "network" => network(size, color),
+        "wifi" => wifi(size, color),
+        "signal" => signal(size, color),
+        "radio" => radio(size, color),
+        "radar" => radar(size, color),
+        "webhook" => webhook(size, color),
+        "workflow" => workflow(size, color),
+        "plug" => plug(size, color),
+        "terminal" => terminal(size, color),
+        "code" => code(size, color),
+        "code-2" => code_2(size, color),
+        "file-code-2" => file_code_2(size, color),
+        "binary" => binary(size, color),
+        "git-branch" => git_branch(size, color),
+        "git-pull-request" => git_pull_request(size, color),
+        "git-commit-horizontal" => git_commit_horizontal(size, color),
+        "bug" => bug(size, color),
+        "wrench" => wrench(size, color),
+        "hammer" => hammer(size, color),
+        "settings" => settings(size, color),
+        "sliders-horizontal" => sliders_horizontal(size, color),
+        "blocks" => blocks(size, color),
+        "box" => r#box(size, color),
+        "boxes" => boxes(size, color),
+        "package" => package(size, color),
+        "puzzle" => puzzle(size, color),
+        "app-window" => app_window(size, color),
+        "monitor" => monitor(size, color),
+        "laptop" => laptop(size, color),
+        "smartphone" => smartphone(size, color),
+        "keyboard" => keyboard(size, color),
+        "shield" => shield(size, color),
+        "shield-check" => shield_check(size, color),
+        "lock" => lock(size, color),
+        "key" => key(size, color),
+        "key-round" => key_round(size, color),
+        "fingerprint" => fingerprint(size, color),
+        "siren" => siren(size, color),
+        "bell" => bell(size, color),
+        "alert-triangle" => alert_triangle(size, color),
+        "circle-alert" => circle_alert(size, color),
+        "circle-check" => circle_check(size, color),
+        "eye" => eye(size, color),
+        "crosshair" => crosshair(size, color),
+        "life-buoy" => life_buoy(size, color),
+        "bot" => bot(size, color),
+        "brain" => brain(size, color),
+        "sparkles" => sparkles(size, color),
+        "zap" => zap(size, color),
+        "flame" => flame(size, color),
+        "rocket" => rocket(size, color),
+        "flask-conical" => flask_conical(size, color),
+        "microscope" => microscope(size, color),
+        "atom" => atom(size, color),
+        "lightbulb" => lightbulb(size, color),
+        "dollar-sign" => dollar_sign(size, color),
+        "circle-dollar-sign" => circle_dollar_sign(size, color),
+        "banknote" => banknote(size, color),
+        "coins" => coins(size, color),
+        "bitcoin" => bitcoin(size, color),
+        "wallet" => wallet(size, color),
+        "credit-card" => credit_card(size, color),
+        "piggy-bank" => piggy_bank(size, color),
+        "receipt" => receipt(size, color),
+        "landmark" => landmark(size, color),
+        "scale" => scale(size, color),
+        "briefcase" => briefcase(size, color),
+        "building-2" => building_2(size, color),
+        "store" => store(size, color),
+        "shopping-cart" => shopping_cart(size, color),
+        "shopping-bag" => shopping_bag(size, color),
+        "factory" => factory(size, color),
+        "truck" => truck(size, color),
+        "folder" => folder(size, color),
+        "folder-kanban" => folder_kanban(size, color),
+        "list-todo" => list_todo(size, color),
+        "list-checks" => list_checks(size, color),
+        "check-square" => check_square(size, color),
+        "clipboard-list" => clipboard_list(size, color),
+        "milestone" => milestone(size, color),
+        "file-text" => file_text(size, color),
+        "notebook" => notebook(size, color),
+        "book" => book(size, color),
+        "book-open" => book_open(size, color),
+        "library" => library(size, color),
+        "newspaper" => newspaper(size, color),
+        "rss" => rss(size, color),
+        "bookmark" => bookmark(size, color),
+        "archive" => archive(size, color),
+        "tag" => tag(size, color),
+        "hash" => hash(size, color),
+        "ticket" => ticket(size, color),
+        "filter" => filter(size, color),
+        "search" => search(size, color),
+        "link-2" => link_2(size, color),
+        "pin" => pin(size, color),
+        "inbox" => inbox(size, color),
+        "mail" => mail(size, color),
+        "message-square" => message_square(size, color),
+        "megaphone" => megaphone(size, color),
+        "send" => send(size, color),
+        "phone" => phone(size, color),
+        "users" => users(size, color),
+        "graduation-cap" => graduation_cap(size, color),
+        "calendar" => calendar(size, color),
+        "calendar-clock" => calendar_clock(size, color),
+        "clock" => clock(size, color),
+        "timer" => timer(size, color),
+        "alarm-clock" => alarm_clock(size, color),
+        "hourglass" => hourglass(size, color),
+        "watch" => watch(size, color),
+        "refresh-cw" => refresh_cw(size, color),
+        "globe" => globe(size, color),
+        "map" => map(size, color),
+        "map-pin" => map_pin(size, color),
+        "compass" => compass(size, color),
+        "navigation" => navigation(size, color),
+        "route" => route(size, color),
+        "plane" => plane(size, color),
+        "car" => car(size, color),
+        "ship" => ship(size, color),
+        "anchor" => anchor(size, color),
+        "house" => house(size, color),
+        "sun" => sun(size, color),
+        "moon" => moon(size, color),
+        "cloud-sun" => cloud_sun(size, color),
+        "thermometer" => thermometer(size, color),
+        "droplets" => droplets(size, color),
+        "wind" => wind(size, color),
+        "waves" => waves(size, color),
+        "mountain" => mountain(size, color),
+        "leaf" => leaf(size, color),
+        "sprout" => sprout(size, color),
+        "fuel" => fuel(size, color),
+        "battery-charging" => battery_charging(size, color),
+        "umbrella" => umbrella(size, color),
+        "heart" => heart(size, color),
+        "heart-pulse" => heart_pulse(size, color),
+        "dumbbell" => dumbbell(size, color),
+        "coffee" => coffee(size, color),
+        "utensils" => utensils(size, color),
+        "star" => star(size, color),
+        "trophy" => trophy(size, color),
+        "award" => award(size, color),
+        "crown" => crown(size, color),
+        "gem" => gem(size, color),
+        "palette" => palette(size, color),
+        "camera" => camera(size, color),
+        "aperture" => aperture(size, color),
+        "image" => image(size, color),
+        "video" => video(size, color),
+        "film" => film(size, color),
+        "tv" => tv(size, color),
+        "airplay" => airplay(size, color),
+        "play" => play(size, color),
+        "music" => music(size, color),
+        "headphones" => headphones(size, color),
+        "mic" => mic(size, color),
+        "podcast" => podcast(size, color),
+        "gamepad-2" => gamepad_2(size, color),
+        "qr-code" => qr_code(size, color),
+        "triangle-alert" => alert_triangle(size, color),
+        "square-check" => check_square(size, color),
+        "alert-circle" => circle_alert(size, color),
+        "link2" => link_2(size, color),
+        _ => layout_dashboard(size, color),
     }
 }

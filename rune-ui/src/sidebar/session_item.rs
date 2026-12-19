@@ -42,7 +42,7 @@ pub struct ItemState {
 }
 
 /// Element key for the inline rename `text_input` of `session_id`.
-fn rename_input_key(session_id: &str) -> String {
+pub(crate) fn rename_input_key(session_id: &str) -> String {
     format!("sidebar/rename/{session_id}")
 }
 
@@ -518,7 +518,7 @@ fn select_checkbox(selected: bool, t: Tok) -> El {
 }
 
 /// Inline rename input (`SessionEdit` in `SessionItem.tsx`).
-fn session_edit(s: &State, t: Tok, dark: bool, session_id: &str) -> El {
+pub fn session_edit(s: &State, t: Tok, dark: bool, session_id: &str) -> El {
     let bg = if dark {
         t.input.alpha(0.3)
     } else {

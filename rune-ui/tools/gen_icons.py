@@ -29,11 +29,19 @@ SCAN_TARGETS = [
     UI_SRC / "components/ui",
     UI_SRC / "components/Mark.tsx",
     UI_SRC / "components/sidebar",
+    UI_SRC / "components/decks/DeckPinIcons.ts",
     UI_SRC / "components/link",
     UI_SRC / "lib/project-style.ts",
     UI_SRC / "lib/nav.ts",
     UI_SRC / "App.tsx",
     UI_SRC / "main.tsx",
+]
+
+EXTRA_ICONS = [
+    "ArchiveRestore",
+    "FolderInput",
+    "Inbox",
+    "Slash",
 ]
 
 RUST_KEYWORDS = {
@@ -129,7 +137,32 @@ def collect_lucide_imports() -> set[str]:
                 orig = part.split(" as ")[0].strip()
                 if orig and orig not in ("LucideIcon", "LucideProps", "Icon"):
                     names.add(orig)
+    for extra in EXTRA_ICONS:
+        names.add(extra)
     return names
+
+
+def collect_deck_pin_icons() -> list[tuple[str, str]]:
+    """Parse `{ key: '<k>', ..., icon: <Ident>, ... }` entries from DeckPinIcons.ts."""
+    path = UI_SRC / "components/decks/DeckPinIcons.ts"
+    src = path.read_text(encoding="utf-8")
+    # Resolve any `Map as MapIcon` alias in the lucide-react import block.
+    alias_map: dict[str, str] = {}
+    imp_m = re.search(r"""import\s*\{([^}]+)\}\s*from\s*['"]lucide-react['"]""", src, re.S)
+    if imp_m:
+        for part in imp_m.group(1).split(","):
+            part = part.strip()
+            if " as " in part:
+                orig, alias = [x.strip() for x in part.split(" as ", 1)]
+                alias_map[alias] = orig
+
+    entries: list[tuple[str, str]] = []
+    for m in re.finditer(r"""\{\s*key:\s*'([^']+)'[^}]*?icon:\s*([A-Za-z0-9_]+)""", src):
+        key = m.group(1)
+        ident = m.group(2)
+        orig = alias_map.get(ident, ident)
+        entries.append((key, orig))
+    return entries
 
 
 def parse_export_map(esm_dir: pathlib.Path) -> dict[str, str]:
@@ -395,12 +428,34 @@ def main() -> None:
     lines.append("}")
     lines.append("")
 
+    lines.append("/// Resolve a normalized kebab-case Deck pin icon key (`DeckPinIcons.ts` `DECK_PIN_ICONS`), falling back to `layout_dashboard`.")
+    lines.append("pub fn deck_pin_icon(normalized_key: &str, size: f32, color: rune::Color) -> rune::El {")
+    lines.append("    match normalized_key {")
+    deck_pin_entries = collect_deck_pin_icons()
+    seen_keys: set[str] = set()
+    for dkey, dname in deck_pin_entries:
+        if dkey in seen_keys:
+            continue
+        seen_keys.add(dkey)
+        snake = pascal_to_snake(dname)
+        fn_ident = rust_fn_ident(snake)
+        lines.append(f'        "{dkey}" => {fn_ident}(size, color),')
+    # Defensive aliases used in existing callers / lucide renames
+    lines.append('        "triangle-alert" => alert_triangle(size, color),')
+    lines.append('        "square-check" => check_square(size, color),')
+    lines.append('        "alert-circle" => circle_alert(size, color),')
+    lines.append('        "link2" => link_2(size, color),')
+    lines.append("        _ => layout_dashboard(size, color),")
+    lines.append("    }")
+    lines.append("}")
+    lines.append("")
+
     OUT_RS.parent.mkdir(parents=True, exist_ok=True)
     OUT_RS.write_text("\n".join(lines), encoding="utf-8")
 
     print(
         f"Wrote {OUT_RS} ({len(lines)} lines): {len(canonical_data)} unique lucide icons, "
-        f"{len(fn_map)} lucide functions + theta_glyph + project_icon (resolved from {len(imported_names)} imports)"
+        f"{len(fn_map)} lucide functions + theta_glyph + project_icon + deck_pin_icon({len(seen_keys)}) (resolved from {len(imported_names)} imports)"
     )
 
 

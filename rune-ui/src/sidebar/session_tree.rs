@@ -679,12 +679,52 @@ pub fn build_rows(
     (rows, running_elsewhere)
 }
 
-/// Classify an RFC-3339 / ISO-8601 timestamp into `"Today"`, `"Yesterday"`, `"Previous 7 days"`, or `"Older"`.
+/// Cached local UTC offset in milliseconds (queried once safely without `unsafe` via `date +%z`).
+/// Returns `0` in headless mode so fixture timestamps in `--scene`/`--snap` remain deterministic
+/// across machines and timezones.
+pub(crate) fn local_utc_offset_ms() -> i64 {
+    if rune::is_headless() {
+        return 0;
+    }
+    static OFFSET_MS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET_MS.get_or_init(|| {
+        let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
+            return 0;
+        };
+        if !out.status.success() {
+            return 0;
+        }
+        let Ok(s) = std::str::from_utf8(&out.stdout) else {
+            return 0;
+        };
+        let b = s.trim().as_bytes();
+        if b.len() < 5 {
+            return 0;
+        }
+        let sign: i64 = match b[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return 0,
+        };
+        let Some(h) = parse_digits(&b[1..3]) else {
+            return 0;
+        };
+        let Some(m) = parse_digits(&b[3..5]) else {
+            return 0;
+        };
+        sign * (i64::from(h) * 3_600_000 + i64::from(m) * 60_000)
+    })
+}
+
+/// Classify an RFC-3339 / ISO-8601 timestamp into `"Today"`, `"Yesterday"`, `"Previous 7 days"`, or `"Older"`,
+/// anchored to local midnight (matching `new Date(now).setHours(0, 0, 0, 0)` in React).
 fn day_group(iso: &str, now_ms: u64) -> &'static str {
     let Some(ts_ms) = parse_iso_ms(iso) else {
         return "Older";
     };
-    let start_of_today = (now_ms as i64).div_euclid(DAY_MS) * DAY_MS;
+    let offset_ms = local_utc_offset_ms();
+    let local_now = now_ms as i64 + offset_ms;
+    let start_of_today = local_now.div_euclid(DAY_MS) * DAY_MS - offset_ms;
     if ts_ms >= start_of_today {
         "Today"
     } else if ts_ms >= start_of_today - DAY_MS {
@@ -697,7 +737,7 @@ fn day_group(iso: &str, now_ms: u64) -> &'static str {
 }
 
 /// Pure-Rust RFC-3339 / ISO-8601 timestamp parser returning Unix epoch milliseconds.
-fn parse_iso_ms(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso_ms(s: &str) -> Option<i64> {
     let b = s.trim().as_bytes();
     if b.len() < 19 {
         return None;

@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use rune::{
-    Align, Color, Cursor, Cx, El, EscapeBand, PointerPress, ScrollSpec, Side, Tx, col, el, row,
-    text,
+    Align, Color, Cursor, Cx, El, EscapeBand, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx,
+    col, el, row, text, text_input,
 };
 
 use crate::app::{Route, State, navigate};
@@ -26,12 +26,15 @@ use crate::sidebar::rail::{
     is_desk_working, on_popover_hover_change, pin_open_popover, rail_button_key,
     running_subagents_for,
 };
+use crate::sidebar::session_item;
 use crate::sidebar::session_menu::{self, SessionMenuTarget};
 use crate::sidebar::session_tree;
 use crate::sidebar::store::LiveActivity;
 use crate::sidebar::workspaces;
 use crate::theme::{Tok, text_px, text_sm, text_xs, tok, weight};
-use crate::ui::{OVERLAY_POPOVERS, PopoverAnchor, apply_shadow_md, popover_transition};
+use crate::ui::{
+    OVERLAY_POPOVERS, PopoverAnchor, apply_shadow_md, control_ring_color, popover_transition,
+};
 use crate::wire::types::{AgentState, AgentSummary, SessionKind, SessionSummary};
 
 /// Width of the rail section popover surface (points).
@@ -418,19 +421,16 @@ fn build_section_popover(
         .child(list);
 
     if total > POPOVER_CAP {
-        let reveal_project = match kind {
-            RailPopoverKind::Project(Some(p)) => Some(p.clone()),
-            RailPopoverKind::Project(None) => Some(String::new()),
-            _ => None,
+        let reveal_key = match kind {
+            RailPopoverKind::Active => "hdr:active".to_owned(),
+            RailPopoverKind::Pinned => "hdr:pinned".to_owned(),
+            RailPopoverKind::Project(Some(p)) => format!("proj:{p}"),
+            RailPopoverKind::Project(None) => "proj:".to_owned(),
+            RailPopoverKind::RunningElsewhere | RailPopoverKind::Desk(_) => String::new(),
         };
-        body = body.child(show_all_button(t, total, move |s: &mut State, _tx: &mut Tx| {
-            if let Some(key) = &reveal_project
-                && s.sidebar.list.collapsed_projects.remove(key)
-            {
-                crate::sidebar::store::rebuild_rows(s);
-            }
+        body = body.child(show_all_button(t, total, move |s: &mut State, tx: &mut Tx| {
             close_popover(s);
-            crate::sidebar::set_open(s, true);
+            crate::sidebar::session_list::reveal_section(s, &reveal_key, tx);
         }));
     }
 
@@ -507,6 +507,19 @@ fn pop_chat(
     now_ms: u64,
 ) -> El {
     let title = display_session_title(sess);
+    if s.sidebar.item.editing_id.as_deref() == Some(sess.id.as_str()) {
+        let dark = t.background.r < 0.5;
+        let input = session_item::session_edit(s, *t, dark, &sess.id);
+        return row()
+            .key(format!("sidebar/rail/pop-row/{prefix}/{}", sess.id))
+            .w_full()
+            .min_w(0.0)
+            .px(4.0)
+            .py(1.0)
+            .items_center()
+            .child(input);
+    }
+
     let is_unread = s.sidebar.store.unread.contains(&sess.id);
     let expanded = s.sidebar.rail.expanded_subagents.contains(&sess.id);
     let menu_anchor_key = format!("sidebar/rail/pop-menu/{prefix}/{}", sess.id);
@@ -827,7 +840,8 @@ fn machine_chip(t: &Tok, name: &str) -> El {
 // RunningElsewhere popover
 // ---------------------------------------------------------------------------
 
-fn build_running_elsewhere_popover(s: &State, t: &Tok, scroll_max_h: f32) -> (String, El) {
+/// Active root sessions running outside the active Space lens (`runningOutsideLens` in `SessionList.tsx`).
+pub(crate) fn running_elsewhere_sessions(s: &State) -> Vec<&SessionSummary> {
     let active_set = session_tree::active_roots(
         &s.sidebar.store.sessions,
         &s.sidebar.store.activities,
@@ -835,29 +849,34 @@ fn build_running_elsewhere_popover(s: &State, t: &Tok, scroll_max_h: f32) -> (St
     );
     let active_lens = workspaces::active_lens(s);
 
-    let mut items: Vec<&SessionSummary> = if active_lens.id == MAIN_ID || active_lens.projects.is_none()
-    {
-        Vec::new()
-    } else {
-        s.sidebar
-            .store
-            .sessions
-            .iter()
-            .filter(|sess| {
-                !sess.archived
-                    && sess.desk.is_none()
-                    && session_tree::is_root_chat(sess, &s.sidebar.store.sessions)
-                    && !in_lens(&active_lens, sess.project.as_deref())
-                    && (active_set.contains(&sess.id)
-                        || session_tree::is_session_running(
-                            sess,
-                            &s.sidebar.store.activities,
-                            &s.sidebar.store.pending,
-                        ))
-            })
-            .collect()
-    };
+    let mut items: Vec<&SessionSummary> =
+        if active_lens.id == MAIN_ID || active_lens.projects.is_none() {
+            Vec::new()
+        } else {
+            s.sidebar
+                .store
+                .sessions
+                .iter()
+                .filter(|sess| {
+                    !sess.archived
+                        && sess.desk.is_none()
+                        && session_tree::is_root_chat(sess, &s.sidebar.store.sessions)
+                        && !in_lens(&active_lens, sess.project.as_deref())
+                        && (active_set.contains(&sess.id)
+                            || session_tree::is_session_running(
+                                sess,
+                                &s.sidebar.store.activities,
+                                &s.sidebar.store.pending,
+                            ))
+                })
+                .collect()
+        };
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    items
+}
+
+fn build_running_elsewhere_popover(s: &State, t: &Tok, scroll_max_h: f32) -> (String, El) {
+    let items = running_elsewhere_sessions(s);
 
     let count = items.len().max(s.sidebar.store.running_elsewhere);
     let label = format!("{count} running elsewhere");
@@ -967,7 +986,7 @@ fn build_running_elsewhere_popover(s: &State, t: &Tok, scroll_max_h: f32) -> (St
 }
 
 /// Switch Space if needed (`decideCrossSpaceOpen` in `lib/cross-space.ts`) and open `sess_id`.
-fn open_session_across_lenses(
+pub(crate) fn open_session_across_lenses(
     s: &mut State,
     sess_id: String,
     project: Option<String>,

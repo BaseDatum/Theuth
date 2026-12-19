@@ -827,11 +827,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             sec.label,
             if count == 1 { "" } else { "s" }
         );
-        let glyph = if project_secs.is_empty() {
-            icons::messages_square(18.0, icon_color)
-        } else {
-            icons::folder(18.0, icon_color)
-        };
+        let glyph = icons::messages_square(18.0, icon_color);
         let badge = running.then(|| running_corner_dot(&t, true));
 
         column = column.child(rail_icon_button(
@@ -936,7 +932,7 @@ pub fn rail_desks(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .font(text_px(12.0, 14.0, weight::SEMIBOLD))
             .color(text_color);
         if is_opening {
-            monogram_el = monogram_el.opacity(0.6);
+            monogram_el = crate::sidebar::indicators::animate_pulse(monogram_el);
         }
 
         let status_dot = if is_working {
@@ -992,6 +988,7 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
         s.sidebar.rail.hover_candidate = None;
         s.sidebar.rail.close_since_ms = None;
         s.sidebar.rail.pinned_open = false;
+        crate::sidebar::library_popover::close_if_rail_hover(s);
         if s.sidebar.rail.open_popover.as_ref() != Some(&candidate) {
             s.sidebar.rail.open_popover = Some(candidate);
             s.sidebar.rail.expanded_subagents.clear();
@@ -1022,7 +1019,8 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
         }
     }
 
-    changed
+    let lib_changed = crate::sidebar::library_popover::poll_rail_hover(s, now_ms);
+    changed || lib_changed
 }
 
 /// Close any open rail popover and clear pending hover/grace state.

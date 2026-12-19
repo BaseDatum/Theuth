@@ -63,9 +63,10 @@ pub struct StoreState {
     pub running_elsewhere: usize,
     pub now_ms: u64,
 
-    // Private bookkeeping (request fencing, periodic ticks, and idempotent pending-id sets).
+    // Private bookkeeping (request fencing, periodic ticks, configurable linger, and idempotent pending-id sets).
     has_loaded: bool,
     last_tick_ms: u64,
+    linger_hours_override: Option<f64>,
     sessions_req_seq: u64,
     live_counts_req_seq: u64,
     attention_req_seq: u64,
@@ -77,6 +78,24 @@ pub struct StoreState {
     approval_to_session: BTreeMap<String, String>,
     ask_ids: BTreeMap<String, BTreeSet<String>>,
     ask_to_session: BTreeMap<String, String>,
+}
+
+impl StoreState {
+    /// Configured linger duration in hours (`0.0` = disabled; defaults to `4.0` matching React).
+    pub fn linger_hours(&self) -> f64 {
+        self.linger_hours_override
+            .unwrap_or(linger::LINGER_DEFAULT_HOURS)
+    }
+
+    /// Update the configured linger duration in hours.
+    pub fn set_linger_hours(&mut self, hours: f64) {
+        self.linger_hours_override = Some(linger::clamp_linger_hours(hours));
+    }
+
+    /// Effective linger window in milliseconds (`0` when disabled).
+    pub fn linger_window_ms(&self) -> u64 {
+        linger::linger_window_ms(self.linger_hours())
+    }
 }
 
 /// Kick off initial `list_sessions`, `list_live_counts`, and `attention_list` RPC fetches.
@@ -334,6 +353,13 @@ pub fn rebuild_rows(s: &mut State) {
         &s.sidebar.store.activities,
         &s.sidebar.store.pending,
     );
+    let effective_lingering = effective_lingering_map(
+        &s.sidebar.store.sessions,
+        &active_ids,
+        &s.sidebar.store.lingering,
+        now_ms,
+        s.sidebar.store.linger_window_ms(),
+    );
     let (rows, running_elsewhere) = session_tree::build_rows(
         &s.sidebar.store.sessions,
         &s.pickers.projects,
@@ -342,12 +368,59 @@ pub fn rebuild_rows(s: &mut State) {
         s.sidebar.list.archived_open,
         &s.sidebar.tree.expanded_roots,
         &active_ids,
-        &s.sidebar.store.lingering,
+        &effective_lingering,
         now_ms,
     );
     s.sidebar.store.rows = rows;
     s.sidebar.store.running_elsewhere = running_elsewhere;
     s.sidebar.store.rows_version = s.sidebar.store.rows_version.wrapping_add(1);
+}
+
+/// Merge client-watched `lingering` expiries with persisted `SessionSummary.finished_at`
+/// timestamps (across each root and its subagent descendants) within `window_ms`
+/// (`lingeringRoots` in `SessionList.tsx`).
+fn effective_lingering_map(
+    sessions: &[SessionSummary],
+    active_ids: &BTreeSet<String>,
+    watched: &BTreeMap<String, u64>,
+    now_ms: u64,
+    window_ms: u64,
+) -> BTreeMap<String, u64> {
+    if window_ms == 0 {
+        return BTreeMap::new();
+    }
+    let mut out = watched.clone();
+    out.retain(|id, expires| !active_ids.contains(id) && *expires > now_ms);
+
+    // Map each session's `finished_at` up to its root chat, keeping the latest expiry.
+    for sess in sessions {
+        let Some(iso) = sess.finished_at.as_deref() else {
+            continue;
+        };
+        let Some(fin_ms) = session_tree::parse_iso_ms(iso) else {
+            continue;
+        };
+        if fin_ms <= 0 {
+            continue;
+        }
+        let fin_u64 = fin_ms as u64;
+        if now_ms < fin_u64 || now_ms.saturating_sub(fin_u64) >= window_ms {
+            continue;
+        }
+        let root = session_tree::root_of(&sess.id, sessions);
+        if active_ids.contains(root) {
+            continue;
+        }
+        let expires = fin_u64.saturating_add(window_ms);
+        out.entry(root.to_owned())
+            .and_modify(|cur| {
+                if expires > *cur {
+                    *cur = expires;
+                }
+            })
+            .or_insert(expires);
+    }
+    out
 }
 
 fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
@@ -435,10 +508,13 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
 
             let root = session_tree::root_of(session, &s.sidebar.store.sessions).to_owned();
             let now = current_now_ms(s);
-            s.sidebar
-                .store
-                .lingering
-                .insert(root, now.saturating_add(LINGER_MS));
+            let window = s.sidebar.store.linger_window_ms();
+            if window > 0 {
+                s.sidebar
+                    .store
+                    .lingering
+                    .insert(root, now.saturating_add(window));
+            }
 
             let is_open = matches!(&s.route, Route::Session(cur) if cur == session);
             if !is_open {

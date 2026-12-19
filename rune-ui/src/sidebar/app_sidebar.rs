@@ -5,11 +5,12 @@
 //! Owned by the `sidebar-shell` lane.
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Key, KeyEvent, Orientation, Phase, ScrollSpec, Side, Tx, col, el,
-    row, text,
+    Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Orientation, Phase, ScrollSpec, Side, Tx,
+    col, el, row, text,
 };
 
 use crate::app::{Route, State};
+use crate::composer_meta::money::now_ms;
 use crate::icons;
 use crate::new_chat::sidebar_toggle::sidebar_toggle_icon;
 use crate::sidebar::attention_badge::attention_badge;
@@ -19,7 +20,9 @@ use crate::sidebar::chrome::{
 };
 use crate::sidebar::engine_switcher::{engine_switcher, has_multiple_engines};
 use crate::theme::{text_xs, tok, weight};
-use crate::ui::{TooltipOptions, tooltip_with};
+use crate::ui::{
+    OVERLAY_POPOVERS, TooltipOptions, apply_shadow_md, popover_transition, tooltip_with,
+};
 
 pub const SIDEBAR_WIDTH_DEFAULT: f32 = 256.0;
 pub const SIDEBAR_WIDTH_MIN: f32 = 192.0;
@@ -39,6 +42,13 @@ pub struct ShellState {
     pub update_ready: bool,
     pub app_version: String,
     pub active_nav_stub: Option<String>,
+    // Private animation & rich RailTip hover card state (allowed by CONTRACT.md).
+    display_width: f32,
+    last_anim_s: f64,
+    rail_tip_key: Option<String>,
+    rail_tip_in_trigger: bool,
+    rail_tip_in_card: bool,
+    rail_tip_close_ms: Option<u64>,
 }
 
 impl Default for ShellState {
@@ -53,19 +63,116 @@ impl Default for ShellState {
             update_ready: false,
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             active_nav_stub: None,
+            display_width: SIDEBAR_WIDTH_DEFAULT,
+            last_anim_s: 0.0,
+            rail_tip_key: None,
+            rail_tip_in_trigger: false,
+            rail_tip_in_card: false,
+            rail_tip_close_ms: None,
         }
     }
+}
+
+impl ShellState {
+    /// Snap the animated display width immediately (used on initial hydration and drag-resize).
+    pub(crate) fn set_display_width_immediate(&mut self, w: f32) {
+        self.display_width = w;
+        self.last_anim_s = 0.0;
+    }
+
+    fn target_width(&self) -> f32 {
+        if self.open {
+            self.width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+        } else if self.rail_enabled {
+            SIDEBAR_WIDTH_ICON
+        } else {
+            0.0
+        }
+    }
+
+    fn effective_width(&self) -> f32 {
+        let target = self.target_width();
+        if rune::is_headless() || self.dragging {
+            target
+        } else {
+            self.display_width
+        }
+    }
+}
+
+/// Tick sidebar collapse/expand width animation and rich `RailTip` hover grace.
+pub(crate) fn poll(s: &mut State, now: f64, now_ms: u64) -> bool {
+    let mut changed = false;
+
+    // 1. Rich RailTip hover card grace timer (150 ms after leaving trigger + card).
+    if s.sidebar.shell.open
+        || s.sidebar.rail.open_popover.is_some()
+        || s.sidebar.library.open
+    {
+        if s.sidebar.shell.rail_tip_key.take().is_some() {
+            s.sidebar.shell.rail_tip_in_trigger = false;
+            s.sidebar.shell.rail_tip_in_card = false;
+            s.sidebar.shell.rail_tip_close_ms = None;
+            changed = true;
+        }
+    } else if let Some(since) = s.sidebar.shell.rail_tip_close_ms {
+        if s.sidebar.shell.rail_tip_in_trigger || s.sidebar.shell.rail_tip_in_card {
+            s.sidebar.shell.rail_tip_close_ms = None;
+        } else if now_ms.saturating_sub(since) >= crate::sidebar::rail::CLOSE_DELAY_MS {
+            s.sidebar.shell.rail_tip_close_ms = None;
+            if s.sidebar.shell.rail_tip_key.take().is_some() {
+                changed = true;
+            }
+        }
+    }
+
+    // 2. Smooth width transition on collapse/expand (skipped in headless snapshots and while dragging).
+    let target = s.sidebar.shell.target_width();
+    if rune::is_headless() || s.sidebar.shell.dragging {
+        s.sidebar.shell.display_width = target;
+        s.sidebar.shell.last_anim_s = now;
+        return changed;
+    }
+
+    let diff = target - s.sidebar.shell.display_width;
+    if diff.abs() < 0.5 {
+        if (s.sidebar.shell.display_width - target).abs() > f32::EPSILON {
+            s.sidebar.shell.display_width = target;
+            changed = true;
+        }
+        s.sidebar.shell.last_anim_s = now;
+    } else {
+        let dt = if s.sidebar.shell.last_anim_s > 0.0 {
+            (now - s.sidebar.shell.last_anim_s).clamp(0.004, 0.05) as f32
+        } else {
+            1.0 / 60.0
+        };
+        s.sidebar.shell.last_anim_s = now;
+        let alpha = 1.0 - (-18.0 * dt).exp();
+        s.sidebar.shell.display_width += diff * alpha;
+        if (target - s.sidebar.shell.display_width).abs() < 0.5 {
+            s.sidebar.shell.display_width = target;
+        }
+        changed = true;
+    }
+
+    changed
 }
 
 /// Close transient sidebar menus and popovers (used on toggle, navigation, and Escape).
 fn close_transient_menus(s: &mut State) {
     s.sidebar.shell.engine_menu_open = false;
     s.sidebar.shell.new_chat_on_open = false;
+    s.sidebar.shell.rail_tip_key = None;
+    s.sidebar.shell.rail_tip_in_trigger = false;
+    s.sidebar.shell.rail_tip_in_card = false;
+    s.sidebar.shell.rail_tip_close_ms = None;
     crate::sidebar::session_menu::close_session_menu(s);
     s.sidebar.list.project_menu_target = None;
+    s.sidebar.list.elsewhere_menu_open = false;
     crate::sidebar::rail::close_popover(s);
     s.sidebar.spaces.popover_open = false;
-    s.sidebar.library.open = false;
+    s.sidebar.library.close_reset();
     s.sidebar.desks.deck_menu_id = None;
 }
 
@@ -76,10 +183,12 @@ pub fn toggle(s: &mut State, _tx: &mut Tx) {
     set_open(s, next);
 }
 
-/// Explicitly set open/collapsed state and sync `s.new_chat` header flags.
+/// Explicitly set open/collapsed state, sync `s.new_chat` header flags, and persist device state.
 pub fn set_open(s: &mut State, open: bool) {
     s.sidebar.shell.open = open;
+    s.sidebar.shell.last_anim_s = 0.0;
     crate::sidebar::sync_header_flags(s);
+    crate::sidebar::prefs::save_state(s);
 }
 
 /// Window-level key preview handler:
@@ -87,8 +196,8 @@ pub fn set_open(s: &mut State, open: bool) {
 /// - `⌘N` / `Ctrl+N`: navigate to `Route::NewChat`
 /// - `⌘K` / `Ctrl+K`: stubbed search dialog notice
 /// - `⌘1`..=`⌘9` (when no text input is focused): switch Space by index
-/// - `Escape`: dismiss open sidebar popovers/menus/inline rename (returns `false` so Rune's
-///   `EscapeBand` and composer still run)
+/// - `Escape`: dismiss open sidebar popovers/menus/inline rename and clear multi-selection
+///   (returns `false` so Rune's `EscapeBand` and composer still run)
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if (ev.is_command('b') && !ev.mods.shift && !ev.mods.alt)
         || (ev.is_command('s') && ev.mods.shift && !ev.mods.alt)
@@ -118,6 +227,9 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.sidebar.item.editing_id.is_some() {
             crate::sidebar::session_item::cancel_rename(s);
+        }
+        if !s.sidebar.list.selected_ids.is_empty() && !s.sidebar.list.bulk_delete_open {
+            crate::sidebar::select_bar::clear_selection(s);
         }
         close_transient_menus(s);
         return false;
@@ -176,8 +288,11 @@ fn header_icon_button(
     tooltip_with(btn, tip, TooltipOptions::default().side(tip_side))
 }
 
-/// `36×36` navigation icon button used inside the collapsed 56 pt icon rail (`RAIL_ITEM` in `Rail.tsx`).
+/// `36×36` navigation icon button used inside the collapsed 56 pt icon rail (`RAIL_ITEM` + rich
+/// `RailTip` hover card with split-pane & new-window mini-actions from `AppSidebar.tsx:140-168`).
+#[allow(clippy::too_many_arguments)]
 fn rail_nav_button(
+    s: &State,
     cx: &Cx<State>,
     key: &str,
     label: &str,
@@ -190,6 +305,12 @@ fn rail_nav_button(
     let glass = is_glass(cx);
     let pill = if glass { t.lg_pill } else { t.sidebar_accent };
     let radius = if glass { 8.0 } else { 10.0 };
+
+    let key_enter = key.to_owned();
+    let key_leave = key.to_owned();
+    let other_popover_open = s.sidebar.rail.open_popover.is_some() || s.sidebar.library.open;
+    let tip_open =
+        !other_popover_open && s.sidebar.shell.rail_tip_key.as_deref() == Some(key);
 
     let btn = el()
         .key(key)
@@ -206,10 +327,112 @@ fn rail_nav_button(
         .fill(if active { pill } else { Color::TRANSPARENT })
         .hover_fill(pill)
         .press_fill(pill)
-        .on_press(on_press)
+        .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut Tx| {
+            if inside {
+                st.sidebar.shell.rail_tip_in_trigger = true;
+                st.sidebar.shell.rail_tip_close_ms = None;
+                if st.sidebar.rail.open_popover.is_none() && !st.sidebar.library.open {
+                    st.sidebar.shell.rail_tip_key = Some(key_enter.clone());
+                }
+            } else if st.sidebar.shell.rail_tip_key.as_deref() == Some(key_leave.as_str()) {
+                st.sidebar.shell.rail_tip_in_trigger = false;
+                if !st.sidebar.shell.rail_tip_in_card {
+                    st.sidebar.shell.rail_tip_close_ms = Some(now_ms());
+                }
+            }
+        })
+        .on_press(move |st: &mut State, tx: &mut Tx| {
+            st.sidebar.shell.rail_tip_key = None;
+            st.sidebar.shell.rail_tip_in_trigger = false;
+            st.sidebar.shell.rail_tip_in_card = false;
+            st.sidebar.shell.rail_tip_close_ms = None;
+            on_press(st, tx);
+        })
         .child(icon);
 
-    tooltip_with(btn, tip, TooltipOptions::default().side(Side::Right))
+    if !tip_open {
+        return btn;
+    }
+
+    // Rich `RailTip` hover card (`px-2.5 py-1 text-xs font-medium shadow-md`, label + split/window actions).
+    let name_pane = label.to_owned();
+    let name_win = label.to_owned();
+    let dark = cx.system_dark();
+    let mini_hover = if dark { t.accent.alpha(0.5) } else { t.accent };
+
+    let split_btn = el()
+        .key(format!("{key}/tip/pane"))
+        .role("button")
+        .label(format!("Open {label} in split pane"))
+        .size(22.0, 22.0)
+        .center()
+        .radius(6.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(mini_hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .help("Open in split pane")
+        .on_press(move |st: &mut State, _tx: &mut Tx| {
+            st.sidebar.shell.rail_tip_key = None;
+            st.new_chat.status_notice = Some(format!(
+                "TODO: open {name_pane} in split pane (split panes not yet ported)"
+            ));
+        })
+        .child(icons::columns_2(12.0, t.fg_secondary));
+
+    let win_btn = el()
+        .key(format!("{key}/tip/window"))
+        .role("button")
+        .label(format!("Open {label} in new window"))
+        .size(22.0, 22.0)
+        .center()
+        .radius(6.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(mini_hover)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .help("Open in new window")
+        .on_press(move |st: &mut State, _tx: &mut Tx| {
+            st.sidebar.shell.rail_tip_key = None;
+            st.new_chat.status_notice = Some(format!(
+                "TODO: open {name_win} in new window (pop-out windows not yet ported)"
+            ));
+        })
+        .child(icons::external_link(12.0, t.fg_secondary));
+
+    let card = apply_shadow_md(
+        row()
+            .key(format!("{key}/tip/card"))
+            .items_center()
+            .gap(6.0)
+            .px(10.0)
+            .py(4.0)
+            .radius(8.0)
+            .fill(t.popover)
+            .border(1.0, t.border)
+            .on_hover_change(|st: &mut State, inside: bool, _tx: &mut Tx| {
+                st.sidebar.shell.rail_tip_in_card = inside;
+                if inside {
+                    st.sidebar.shell.rail_tip_close_ms = None;
+                } else if !st.sidebar.shell.rail_tip_in_trigger {
+                    st.sidebar.shell.rail_tip_close_ms = Some(now_ms());
+                }
+            })
+            .child(
+                text(tip)
+                    .font(text_xs(weight::MEDIUM))
+                    .color(t.popover_foreground),
+            )
+            .child(row().items_center().gap(2.0).child(split_btn).child(win_btn)),
+    )
+    .transition(popover_transition(Side::Right))
+    .anchored_fit(key.to_owned(), Side::Right, Align::Center, 8.0)
+    .anchored_margin(8.0)
+    .anchored_round();
+
+    btn.portal(OVERLAY_POPOVERS, card)
 }
 
 /// Right-edge drag-resize handle overlapping the sidebar's right border.
@@ -257,25 +480,36 @@ fn resize_handle(s: &State, cx: &Cx<State>) -> El {
                 st.sidebar.shell.dragging = true;
             }
             Phase::Move => {
-                st.sidebar.shell.width =
-                    (drag.data + drag.dx).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                let next = (drag.data + drag.dx).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                st.sidebar.shell.width = next;
+                st.sidebar.shell.display_width = next;
             }
             Phase::Up => {
                 st.sidebar.shell.dragging = false;
+                st.sidebar.shell.display_width = st.sidebar.shell.width;
+                crate::sidebar::prefs::save_state(st);
             }
         })
         .on_double_press(|st: &mut State, _tx: &mut Tx| {
             st.sidebar.shell.width = SIDEBAR_WIDTH_DEFAULT;
+            st.sidebar.shell.display_width = SIDEBAR_WIDTH_DEFAULT;
+            crate::sidebar::prefs::save_state(st);
         })
         .on_key(|st: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
             Key::Left => {
-                st.sidebar.shell.width =
-                    (st.sidebar.shell.width - RESIZE_STEP_KEY).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                let next = (st.sidebar.shell.width - RESIZE_STEP_KEY)
+                    .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                st.sidebar.shell.width = next;
+                st.sidebar.shell.display_width = next;
+                crate::sidebar::prefs::save_state(st);
                 true
             }
             Key::Right => {
-                st.sidebar.shell.width =
-                    (st.sidebar.shell.width + RESIZE_STEP_KEY).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                let next = (st.sidebar.shell.width + RESIZE_STEP_KEY)
+                    .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                st.sidebar.shell.width = next;
+                st.sidebar.shell.display_width = next;
+                crate::sidebar::prefs::save_state(st);
                 true
             }
             _ => false,
@@ -614,12 +848,18 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
     inner = inner.child(footer);
 
     // Mount outer sidebar shell + right-edge ResizeHandle + shared sidebar portals once at root.
-    el().key("sidebar/root")
-        .w(width)
+    let anim_w = s.sidebar.shell.effective_width();
+    let mut shell = el()
+        .key("sidebar/root")
+        .w(anim_w)
         .h_full()
         .min_h(0.0)
         .fill(bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], border_col)
+        .border_sides([0.0, 1.0, 0.0, 0.0], border_col);
+    if (anim_w - width).abs() >= 0.5 {
+        shell = shell.clip_x();
+    }
+    shell
         .child(inner)
         .child(resize_handle(s, cx))
         .child(crate::sidebar::session_menu::session_menu_portal(s, cx))
@@ -732,6 +972,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         .gap(4.0)
         .py(4.0)
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/inbox",
             "Inbox",
@@ -745,6 +986,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(crate::sidebar::workspaces::workspace_rail(s, cx))
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/chat",
             "Chat",
@@ -757,6 +999,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
             },
         ))
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/task",
             "Tasks",
@@ -769,6 +1012,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
             },
         ))
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/agents",
             "Agents",
@@ -781,6 +1025,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
             },
         ))
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/projects",
             "Projects",
@@ -794,6 +1039,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(crate::sidebar::library_popover::library_rail(s, cx))
         .child(rail_nav_button(
+            s,
             cx,
             "sidebar/rail/vault",
             "Vault",
@@ -834,6 +1080,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         format!("Settings · v{}", s.sidebar.shell.app_version)
     };
     let mut settings_btn = rail_nav_button(
+        s,
         cx,
         "sidebar/rail/settings",
         "Settings",
@@ -876,14 +1123,21 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         .child(nav)
         .child(footer);
 
-    el().key("sidebar/rail/root")
-        .w(SIDEBAR_WIDTH_ICON)
+    let anim_w = s.sidebar.shell.effective_width();
+    let mut rail_root = el()
+        .key("sidebar/rail/root")
+        .w(anim_w)
         .h_full()
         .min_h(0.0)
         .fill(bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], border_col)
+        .border_sides([0.0, 1.0, 0.0, 0.0], border_col);
+    if (anim_w - SIDEBAR_WIDTH_ICON).abs() >= 0.5 {
+        rail_root = rail_root.clip_x();
+    }
+    rail_root
         .child(inner)
         .child(crate::sidebar::rail_popover::rail_popover_portal(s, cx))
+        .child(crate::sidebar::project_header::project_menu_portal(s, cx))
         .child(crate::sidebar::workspace_switcher::workspace_switcher_dialog(s, cx))
         .child(crate::sidebar::workspace_switcher::space_editor_dialog(s, cx))
         .child(crate::sidebar::session_menu::session_menu_portal(s, cx))
