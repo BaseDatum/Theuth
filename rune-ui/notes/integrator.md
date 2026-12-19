@@ -249,3 +249,92 @@ Integration pass over the 10 parallel writer lanes (`commit 6873a8592` on branch
 - [ ] **Known minor parity difference — Trellis pane counts in Spaces**: Displays project counts per space until split panes (Trellis) exist.
 - [ ] **Known minor parity difference — Collapse animation mechanics**: Rune animates the sidebar container width with `clip_x()` rather than React's off-thread Web Animation `translateX` on an inset column.
 - [ ] **Known minor parity difference — Window vibrancy / Liquid Glass & backdrop blur**: Same as Surface 1 (native `SystemMaterial::Sidebar` without CSS rim gradients or popover `backdrop-filter`).
+
+---
+
+# Integrator Report (`rune-ui`, Surface 3: Trellis Panes, Live Session View & Status Bar)
+
+## Summary of Results
+
+- **Workspace builds cleanly**: `CARGO_BUILD_JOBS=6 CARGO_TARGET_DIR=/Users/sky/Develop/skymoore/theuth-rune-s3/rune-ui/target-own cargo build` exits 0 (`theuth-rune` + standalone `trellis` crate, `#![forbid(unsafe_code)]`).
+- **Workspace tests pass (`39/39`)**: `cargo test --workspace` exits 0 — `trellis` `22/22` unit tests + `theuth-rune` `panes::tests` `17/17` unit tests.
+- **Crate boundary invariants verified**:
+  - `rune-ui/crates/trellis/Cargo.toml` depends ONLY on `rune`, `serde`, and `serde_json` (zero `theuth-rune` imports).
+  - `rune-ui/src/session/` has zero `trellis` imports (content-agnostic session view mounted inside panes).
+- **Live engine check passes (strictly read-only)**: `theuth-rune --live-check` exited 0 against the running local engine (`models=348`, `projects=6`, `sessions=4874`, `spaces=1`, `agents=9`, `decks=3 (pinned=1)`, `docs=20`, `live_counts=2`, `attention=57`, `tree_rows=76`, `subscribe_events` typed event verified, real session `01a25356-...` loaded `136` entries / `44` rows, `jobs=5`, `artifacts=1`, `active_shares=16`, `desktop_viewing=true`).
+- **Headless scenes verified (`36/36` — 0 FAIL, 0 stderr warnings, 0 overflows, 0 overflow warnings)**:
+  - All 34 registered scenes (5 Surface 1 + 11 Surface 2 + 18 Surface 3) snapped at `1440×900` plus 2 narrow `900×700` checks (`session-kitchen-sink`, `panes-split-2x2`), every PNG visually inspected, and every layout tree verified with `python3 tools/overflow.py`.
+- **Live window read-only verification**:
+  - Launched `theuth-rune` against the live engine, clicked a real long session (`Rune port: sidebar, panes, session`) and verified live header, transcript, markdown tables, right-edge turn ruler, local timestamps, todos pill, composer, and 22 px bottom `StatusBar` -> saved to `rune-ui/notes/session-live.png`.
+  - Right-clicked a second real session (`dreaming · dreaming`) and clicked `"Open in split"` to open two independent live sessions side by side in a Trellis horizontal split with 1 px divider and independent headers/transcripts/composers -> saved to `rune-ui/notes/panes-live.png`.
+  - Closed cleanly via `trap 'kill "$PID"'` with zero panics and zero mutations to the live engine.
+
+---
+
+## Integration Changes (All 24 Lanes, Waves 1–4 & Milestones 3–5)
+
+### Build & Cross-Lane Unification (`d33b890ed`)
+- Enabled Rune features `media`, `macos-media`, and `pdf-preview` in `rune-ui/Cargo.toml` and added `image` / `resvg` decoding so real PNG/JPEG/WebP/SVG artifacts and PDFs render natively.
+- Unified cross-lane module exports, wire types, RPC/event signatures, and icon bindings across all 24 writer lanes (`trellis/*`, `panes/*`, `session/*`, `status/*`) with zero compile errors.
+- Mounted `panes::view` in `src/app.rs` alongside Surface 2's sidebar and `status::view_status_bar` along the bottom edge; wired `Workspace::tick` every frame in `app::poll` and `panes::poll`.
+
+### Known Integration Items & Wiring (Waves 1–4: `9963b652f`, `137fb9ae7`, `d884fc150`, `87b273047`)
+- **`session-store` & local time**: Set turn-gap threshold `GAP_MS` to `3_600_000` (60 min, matching `lib/time.ts`), added shared local-timezone formatting (`HH:MM`, day boundaries, `show_time`, notice history, Gantt/TimelineAxis ticks), and wired `session/reduce.rs` to route `MediaControlRequested`, `ChatShare*`, `ContactFile*`, `PeerMessage*`, `WidgetsRenderRequested`, `ElementFormRequested`, and live sheet refreshes (`memory`, `loadout`, `context`, `tools/jobs`).
+- **`session-transcript-messages`**: Replaced raw search string capture with real `TextEdit` in the find bar, ported inline user-bubble Edit/Resend (`MessageUser.tsx` parity), and wired live `cite_resolve` for citation chips.
+- **`session-tools-core` & `session-tools-rich`**: Wired `DiffViewRead`/`FileViewRead` fetches, `JobLog` tail polling, real web archive screenshot rendering, free-text `TextEdit` for access-request `+ note`, and 1.5 s copy-confirmation reset in `session::poll`.
+- **`session-approvals`**: Added multi-field `PendingSecret` schema + server destination selector, `SecretShowCard` prefetch on `secret_show` `ToolEnd`, `ElementFormShown` ack on `ElementFormRequested`, and 1 s countdown wake ticks in `approvals_store::poll`.
+- **`session-media` & `session-artifacts`**: Wired real `rune::media::Player` playback tick + `MediaControlRequested` dispatch, real PNG/JPEG/WebP/SVG decoding, save-to-disk via native file dialog (`rfd`), `artifact_panel::view_sheet`, `diagram_frame::on_event`, and markdown fence routing.
+- **`session-cells` & `session-peers-harness`**: Wired `s.session.cells.reply_notes` observer in `app.rs` to open promoted notes in panes, `BoardCard` `"Open"` to open a board pane, `SendCard` manual Retry (`PeerDeliver`), and native open/save file dialogs for contact files and attachments.
+- **`session-header`**: Added dedicated `OpenSheet::Approvals` (`ApprovalsSheet`) rather than routing pending-approvals pill to Tools, and mounted all sheet portals cleanly.
+- **`session-surface-core` & diagrams**: Wired remote image fetches, widget PNG snapshots, `DeckTile` context, and full 64-component surface catalog + OpenUI + WidgetKit `Medium` card + Fishbone + TreeDiagram + TimelineAxis + Gallery filmstrip schema alignment.
+- **`panes-adapter-core` & `panes-adapter-tiles`**: Ported `EmptyWorkspace` inline `ProjectMultiSelect` for 0-project custom spaces, layout-agent cross-space `Peek` (read-only cross-space inspection without failing `not_in_active_space`), real diagram rendering in Diagram tiles, transcript media card reuse in Media tiles, and composer visual parity in floating dock.
+- **`status-bar` & `status-composer`**: Wired `WebPill` provider, `ToolEnvChips` detach, `DoubleChip` countdown, per-card tray drawer collapse persistence, typed `events.received`/`events.changed`/`events.receiver` wire events, and real engine relaunch wiring.
+
+### Milestone 4 Headless Visual & Overflow Parity (`d66d17f11`)
+- Fixed `WidgetsNode::Metric` horizontal overflow (`+354 pt` -> `.grow(1.0).min_w(0.0)`), scrollable `StreamRail` (`.grow(1.0).scroll(ScrollSpec::default())`), `session-header-panels` duplicate sheet overlap, `panes-split-2x2` artifact tile rendering, `panes-drag-overlay` drop-zone rect, and all 14 graph/chart/diagram renderers.
+- Verified all 36 headless captures (`34` at `1440×900` + `2` at `900×700`) with **0 overflow violations and 0 warnings**.
+
+### Milestone 5 Live-Window Parity Fixes (`d41720078`)
+Exercising the live window against the real `theuth` engine caught and fixed 7 live-only issues:
+1. **Trellis UID collision on persisted layouts (`crates/trellis/src/document.rs`, `persist.rs`)**: Added `sync_uid_counter(doc)` invoked inside `prepare_document` so splitting a panel in a persisted workspace containing `"panel-1"` allocates `"panel-2"` instead of colliding with `"panel-1"`.
+2. **Live dark/light Trellis tokens (`crates/trellis/src/workspace.rs`, `lib.rs`, `src/panes/panes.rs`)**: Added `workspace_view_with_tokens` and passed live `theme_kit::trellis_tokens(tok(cx), cx.system_dark())`, eliminating light cream pane borders in live dark mode.
+3. **Sidebar `"Open in split"` & `"Open in new window"` (`src/sidebar/session_menu.rs`)**: Replaced Surface 2 TODO stubs with `panes::lib_panes::place_payload(..., DropEdge::Right, tx)` and `panes::popout::open_popout`.
+4. **`El::pin` argument order (`src/session/transcript.rs`)**: Fixed `ruler-host` (`.pin(None, Some(48.0), Some(16.0), Some(48.0))`) and `jump-latest-host` (`.pin(Some(0.0), None, Some(0.0), Some(12.0))`) — `El::pin` takes `(left, top, right, bottom)`, not CSS order.
+5. **Bounded `transcript-stage` height (`src/session/transcript.rs`)**: Changed `transcript-stage` to `col().h_full().grow(1.0).min_w(0.0).min_h(0.0)`.
+6. **RFC3339 wire stamp formatting (`src/session/chrome.rs`)**: Formatted `stamp` strings via `describe::format_at` so live RFC3339 timestamps render as local `HH:MM` / `Yesterday · HH:MM` while keeping pre-formatted fixture stamps intact.
+7. **Duplicate composer cost pill (`src/status/session_composer.rs`)**: Removed duplicate `context_meter` / `cost_pill` row already rendered by Surface 1's `ComposerMeta`.
+
+---
+
+## Stubs & `// TODO(surface)` Items Left (Future Surfaces)
+
+1. **Settings routes (`src/status/bar.rs:866`, `src/status/bar.rs:1179`)**: `"Manage in Settings"` links inside the Public Share and Events popovers record a notice until Surface 4's Settings route lands (`// TODO(surface)`).
+2. **Global chrome / dialogs deferred to later surfaces**: Global Search dialog (`HeaderMenu` `"Search chats"` / `⌘K`), `PublicShareHost` / top-chrome `PublicSharePill` & `EventsChip` host integration, and unported destination tile bodies (Notes, Decks, Whiteboards, Library, Settings, Tasks, Vault, Agents) render clean structured placeholders inside real Trellis panes until their respective surfaces are ported.
+
+---
+
+## Explicit Platform Gaps vs. Tauri (Documented for Owner Review)
+
+1. **No safe WebView in Rune (`#![forbid(unsafe_code)]`)**:
+   - `show{html}` pages (`session/artifacts`), MCP app cards (`session/tools_rich`), Web Archive `Page` tab (`session/tools_rich`), `text/html` cell output (`session/cells`), and native webview tiles (`panes/web_native_frame.rs`) cannot host a live sandboxed iframe / JS runtime / `__theuth` bridge in-process. They render native Rune structured previews / embedded SVG+prose / screenshots / open-in-browser fallbacks.
+   - Element form cards render native Rune controls replicating the form fields rather than an embedded browser page copy.
+2. **Interactive VT100 terminal in runnable cells (`session/cells`)**:
+   - `CellTerminal` renders ANSI-styled streaming output via `AnsiLogView` rather than an interactive xterm.js VT100 emulator; non-interactive command output works, while interactive full-screen TUIs inside a cell do not.
+3. **Fence snapshot rasterization (`session/artifacts`)**:
+   - Snapshot requests answer Mermaid fences (`rune_kit::mermaid`); `json-render`, `openui`, and `html` snapshot requests fail fast without a DOM/WebView rasterizer (affects `render_visual` / `page_preview` if `theuth-rune` is the sole connected client).
+4. **3D viewer (`session/surface` / `Model3D`)**:
+   - Uses a projected 2D vector canvas rather than a WebGL/PBR mesh renderer (no PBR shading, no client-side `.glb`/`.stl`/`.obj` loading, no per-layer visibility or 3D measurement).
+5. **Typst live editing (`session/artifacts`)**:
+   - Renders Typst previews read-only; live Typst editor with doc update/save/jump sync is not ported.
+
+---
+
+## Parity Checklist (Surface 3 vs. Tauri App)
+
+- [x] **Standalone `trellis` crate (`crates/trellis/`)**: Content-agnostic `@danfessler/trellis` 0.3.0 port with zero `theuth` deps (`22/22` unit tests), layout tree/splits/stages/tabs/floats/hidden panels, drag-and-drop hit testing, resize gutters, spring/tween motion, keymap, persistence, live dark/light tokens, and collision-free `sync_uid_counter`.
+- [x] **`panes/` adapter (`src/panes/`)**: 24 tile kinds, chat/tile tab grouping, pop-outs, floating composer dock, `EmptyWorkspace` with inline `ProjectMultiSelect`, layout agent with cross-space `Peek`, sidebar `"Open in split"` / `"Open in new window"`, and `17/17` unit tests.
+- [x] **Live Session View (`src/session/`)**: Full message transcript, virtualized scrolling with stick-bottom + load-earlier, inline user edit/resend, real `TextEdit` find bar, right-edge turn ruler, citations, all tool cards (core + rich), approvals/asks/forms/multi-field secrets/todos, 64-component surface catalog + OpenUI + WidgetKit + 14 diagram/chart/graph types + Mermaid, native media player + PNG/JPEG/WebP/SVG/PDF rendering, runnable cells, peer/harness/board/send cards, and header/menus/sheets (`Memory`, `Loadout`, `Context`, `Tools/Jobs`, `Approvals`).
+- [x] **Status Bar & Composer Strips (`src/status/`)**: Global 22 px `StatusBar` with live sparkline, Pause/Resume, Engine/Space switcher, Public Share & Events popovers, Notice history (local time), relaunch wiring, Folded Horizon `BackgroundArea`, `StreamRail`/`StreamHeaderPills`/`StreamDrawer`, and composer pills/strips.
+- [x] **Verification**: `cargo build` (0 errors), `cargo test --workspace` (`39/39`), `--live-check` (exit 0), `36/36` headless scenes (`0` overflows, `0` warnings), and visually inspected live window captures (`notes/session-live.png`, `notes/panes-live.png`).
+- [ ] **Platform gaps (documented above)**: In-process WebView (`show{html}` / MCP app / archive Page / `text/html` cell / web tiles), interactive VT100 cell terminal, non-Mermaid fence snapshots, PBR 3D mesh loader, and Typst live editor.
+
