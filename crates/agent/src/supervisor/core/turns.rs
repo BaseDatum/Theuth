@@ -183,66 +183,71 @@ impl Agents {
     }
 
     /// [`Cancel`].
-    pub(crate) async fn cancel(&mut self, mut m: Cancel) {
-        // `Tree`: every running descendant, not one level (design doc 19 §2.3).
-        // `Root` (the default): the target alone; its children keep working and
-        // their later `TurnFinished` reaches the parent as when it is idle (133 §2).
-        let tree = match m.scope {
-            CancelScope::Root => Vec::new(),
-            CancelScope::Tree => self
-                .store_for(m.session)
-                .descendants(m.session)
-                .await
-                .unwrap_or_default(),
-        };
-        // 141 §7.7: a watch-only child has no actor; its stop goes to the
-        // harness that runs it. The target itself is always forwarded (the
-        // actor answers "cannot stop" when the harness offers no per-child
-        // cancel); tree descendants only when the harness said it can.
-        let mut observed: Vec<SessionSummary> = tree
-            .iter()
-            .filter(|(_, s)| s.observed.as_ref().is_some_and(|o| o.can_cancel))
-            .map(|(_, s)| s.clone())
-            .collect();
-        if m.scope == CancelScope::Root
-            && self.live(m.session).is_none()
-            && let Ok(Some(row)) = self.store_for(m.session).session(m.session).await
-            && row.observed.is_some()
-        {
-            observed.push(row);
-        }
-        let ids: Vec<SessionId> = std::iter::once(m.session)
-            .chain(tree.into_iter().map(|(_, s)| s.id))
-            .collect();
-        for &id in &ids {
-            // Stop control (47 §4.3): candidates admitted before this are stale.
-            self.ledger.bump(id);
-            // A queued spawn turn is this stop's work too (01 §2.6): it never starts.
-            self.drop_queued(id).await;
-            let had_usage_park = self.disarm_usage_park(id);
-            if let Some(live) = self
-                .sessions
-                .get(&id)
-                .filter(|_| id == m.session || self.running.contains(&id))
+    ///
+    /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+    /// again in every crate that polls it; through this box other crates share one compiled copy.
+    pub(crate) fn cancel(&mut self, mut m: Cancel) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            // `Tree`: every running descendant, not one level (design doc 19 §2.3).
+            // `Root` (the default): the target alone; its children keep working and
+            // their later `TurnFinished` reaches the parent as when it is idle (133 §2).
+            let tree = match m.scope {
+                CancelScope::Root => Vec::new(),
+                CancelScope::Tree => self
+                    .store_for(m.session)
+                    .descendants(m.session)
+                    .await
+                    .unwrap_or_default(),
+            };
+            // 141 §7.7: a watch-only child has no actor; its stop goes to the
+            // harness that runs it. The target itself is always forwarded (the
+            // actor answers "cannot stop" when the harness offers no per-child
+            // cancel); tree descendants only when the harness said it can.
+            let mut observed: Vec<SessionSummary> = tree
+                .iter()
+                .filter(|(_, s)| s.observed.as_ref().is_some_and(|o| o.can_cancel))
+                .map(|(_, s)| s.clone())
+                .collect();
+            if m.scope == CancelScope::Root
+                && self.live(m.session).is_none()
+                && let Ok(Some(row)) = self.store_for(m.session).session(m.session).await
+                && row.observed.is_some()
             {
-                // 76 §7: only the target keeps its heard prefix; descendants drop theirs.
-                let keep = if id == m.session { m.keep.take() } else { None };
-                live.actor.tell_cancel_hold(keep, m.hold_queue).await;
+                observed.push(row);
             }
-            // Kill switch / Stop wins over a parked usage-limit turn: close the open
-            // parked turn in the journal so neither a timer nor a restart resumes it.
-            if had_usage_park || !self.running.contains(&id) {
-                self.cancel_parked_usage_turn(id).await;
+            let ids: Vec<SessionId> = std::iter::once(m.session)
+                .chain(tree.into_iter().map(|(_, s)| s.id))
+                .collect();
+            for &id in &ids {
+                // Stop control (47 §4.3): candidates admitted before this are stale.
+                self.ledger.bump(id);
+                // A queued spawn turn is this stop's work too (01 §2.6): it never starts.
+                self.drop_queued(id).await;
+                let had_usage_park = self.disarm_usage_park(id);
+                if let Some(live) = self
+                    .sessions
+                    .get(&id)
+                    .filter(|_| id == m.session || self.running.contains(&id))
+                {
+                    // 76 §7: only the target keeps its heard prefix; descendants drop theirs.
+                    let keep = if id == m.session { m.keep.take() } else { None };
+                    live.actor.tell_cancel_hold(keep, m.hold_queue).await;
+                }
+                // Kill switch / Stop wins over a parked usage-limit turn: close the open
+                // parked turn in the journal so neither a timer nor a restart resumes it.
+                if had_usage_park || !self.running.contains(&id) {
+                    self.cancel_parked_usage_turn(id).await;
+                }
             }
-        }
-        for row in observed {
-            self.cancel_observed(row).await;
-        }
-        // The cancelled turns' awaiting tool calls are gone: their waits
-        // expire explicitly (50 §5.3), never left for a late reply.
-        let expired = self.expire_waits("cancelled", |w| ids.contains(&w.session));
-        self.bound.retain(|(s, _), _| !ids.contains(s));
-        self.emit_activity_changed_many(expired).await;
+            for row in observed {
+                self.cancel_observed(row).await;
+            }
+            // The cancelled turns' awaiting tool calls are gone: their waits
+            // expire explicitly (50 §5.3), never left for a late reply.
+            let expired = self.expire_waits("cancelled", |w| ids.contains(&w.session));
+            self.bound.retain(|(s, _), _| !ids.contains(s));
+            self.emit_activity_changed_many(expired).await;
+        })
     }
 }
 

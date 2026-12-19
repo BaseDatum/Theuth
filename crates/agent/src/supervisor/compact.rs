@@ -10,39 +10,55 @@ impl Message<Compact> for Agents {
 
     async fn handle(&mut self, m: Compact, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
-        let Some(tx) = tx else { return reply };
-        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
-            tx.send(Err(runtime::PAUSED_ERROR.into()));
-            return reply;
+        if let Some(tx) = tx {
+            self.compact(m, tx).await;
         }
-        let actor = match self
-            .actor(m.session)
-            .await
-            .and_then(|a| a.native().cloned())
-        {
-            Ok(actor) => actor,
-            Err(e) => {
-                tx.send(Err(e));
-                return reply;
-            }
-        };
-        // Manual compaction rewrites the context: old candidates are stale.
-        // Its busy window is reported by the loop (`TurnEntered { turn: None }`).
-        self.ledger.bump(m.session);
-        // Off the mailbox: `compact_now` asks us for the `Roster`, so awaiting
-        // here would deadlock. `SendError::HandlerError` displays as the inner `String`.
-        tokio::spawn(async move {
-            tx.send(
-                actor
-                    .ask(CompactNow {
-                        style: m.style,
-                        head: m.head,
-                    })
-                    .await
-                    .map_err(|e| e.to_string()),
-            );
-        });
         reply
+    }
+}
+
+impl Agents {
+    /// [`Compact`]'s body; answers on `tx`. A boxed future, not an `async fn`: an `async fn` body
+    /// (and everything it awaits) is compiled again in every crate that polls it; through this box
+    /// the crates that ask [`Compact`] share one compiled copy.
+    fn compact(
+        &mut self,
+        m: Compact,
+        tx: kameo::reply::ReplySender<Result<u32, String>>,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+                tx.send(Err(runtime::PAUSED_ERROR.into()));
+                return;
+            }
+            let actor = match self
+                .actor(m.session)
+                .await
+                .and_then(|a| a.native().cloned())
+            {
+                Ok(actor) => actor,
+                Err(e) => {
+                    tx.send(Err(e));
+                    return;
+                }
+            };
+            // Manual compaction rewrites the context: old candidates are stale.
+            // Its busy window is reported by the loop (`TurnEntered { turn: None }`).
+            self.ledger.bump(m.session);
+            // Off the mailbox: `compact_now` asks us for the `Roster`, so awaiting
+            // here would deadlock. `SendError::HandlerError` displays as the inner `String`.
+            tokio::spawn(async move {
+                tx.send(
+                    actor
+                        .ask(CompactNow {
+                            style: m.style,
+                            head: m.head,
+                        })
+                        .await
+                        .map_err(|e| e.to_string()),
+                );
+            });
+        })
     }
 }
 
