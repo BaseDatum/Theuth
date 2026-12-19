@@ -97,11 +97,14 @@ pub fn view_with_host(
         .items_center()
         .shrink_by(0.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
+        .clip_soft(0.0)
         .child(
             text("Chat · this notebook")
                 .font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_secondary)
-                .shrink_by(0.0),
+                .min_w(0.0)
+                .shrink()
+                .truncate(),
         )
         .child(el().grow(1.0).min_w(0.0));
 
@@ -236,12 +239,32 @@ pub fn view_with_host(
         ));
     }
 
+    let col_key = format!("notebooks/{notebook_id}/chat-col");
+    let sources_w = if nb.collapsed_sources {
+        store::RAIL_PX
+    } else {
+        store::SIDE_PX
+    };
+    let page_w = (cx.window_width() - 256.0).max(600.0);
+    let notes_w = if nb.collapsed_notes {
+        store::RAIL_PX
+    } else {
+        store::clamp_notes_width(nb.notes_width, page_w, sources_w)
+    };
+    let measured_pane_w = cx
+        .layout_size(&col_key)
+        .or_else(|| cx.layout_size(&format!("notebooks/{notebook_id}/center-col")))
+        .map(|[w, _]| w)
+        .filter(|w| *w > 0.0)
+        .unwrap_or_else(|| (page_w - sources_w - notes_w - 8.0).max(240.0));
+
     let mut column = col()
-        .key(format!("notebooks/{notebook_id}/chat-col"))
+        .key(col_key)
         .w_full()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
+        .clip_soft(0.0)
         .child(header);
 
     // ---- Optional MemoryPanel drawer ----
@@ -268,7 +291,7 @@ pub fn view_with_host(
             read_only: false,
             compact: true,
             wide: false,
-            pane_width: 560.0,
+            pane_width: measured_pane_w,
         };
         col()
             .key(format!("notebooks/{notebook_id}/chat/transcript/{sid}"))
@@ -276,6 +299,7 @@ pub fn view_with_host(
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
+            .clip_soft(0.0)
             .child(transcript::view(s, cx, &card_ctx))
     } else {
         col()

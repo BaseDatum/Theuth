@@ -233,6 +233,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         slice.scroll.active_row.hash(&mut sh);
         slice.scroll.entering_keys.len().hash(&mut sh);
         show_ruler.hash(&mut sh);
+        ctx.compact.hash(&mut sh);
+        ctx.wide.hash(&mut sh);
+        (ctx.pane_width.round() as i32).hash(&mut sh);
         cx.system_reduced_motion().hash(&mut sh);
         rune::is_headless().hash(&mut sh);
         if let Some(tray) = s.status.trays.get(session_id) {
@@ -248,7 +251,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
 
     let stage_key = format!("session/{session_id}/transcript-stage");
     rune::memo(stage_key, stage_version, || {
-        let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
+        let base_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
+        let col_max_w = if ctx.compact {
+            base_max_w.min(ctx.pane_width.max(200.0))
+        } else {
+            base_max_w
+        };
         let pad_x = if ctx.compact { 8.0 } else { 16.0 };
         let fork_at = fork_divider_row_index(slice);
         let fork_seq = slice.fork_seq;
@@ -283,15 +291,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         let parent_for_rows = parent_label.clone();
         let total_rows = row_count + 1;
 
-        let virtual_list = col()
-        .key(list_key.clone())
-        .w_full()
-        .min_w(0.0)
-        .max_w(col_max_w)
-        .self_center()
-        .px(pad_x)
-        .gap(6.0)
-        .growth(GrowthSpec::default())
+        let mut virtual_list_base = col()
+            .key(list_key.clone())
+            .w_full()
+            .min_w(0.0)
+            .max_w(col_max_w)
+            .px(pad_x)
+            .gap(6.0)
+            .growth(GrowthSpec::default());
+        if !ctx.compact {
+            virtual_list_base = virtual_list_base.self_center();
+        }
+        let virtual_list = virtual_list_base
         .virtual_rows::<State>(
             total_rows,
             ESTIMATED_ROW_HEIGHT,

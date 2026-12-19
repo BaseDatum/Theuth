@@ -2887,6 +2887,61 @@ fn seed_viewer_notebook(s: &mut State) {
         BTreeMap::new(),
     );
     s.viewers.editor.find.open = false;
+
+    // Seed the active notebook chat session (`sess-nb-01`) with a multi-line user prompt
+    // and structured assistant markdown so narrow center-column wrapping & clipping are verified.
+    let nb_entries = vec![
+        crate::session::Entry {
+            id: "nb-e1".to_owned(),
+            seq: Some(1),
+            ts_ms: SCENE_NOW_MS.saturating_sub(28 * MIN_MS),
+            removed: false,
+            kind: crate::session::EntryKind::User {
+                text: "Compare the Local-First CRDT tradeoffs against our rune-layout-benchmarks numbers and list the concrete next actions for Surface 4.".to_owned(),
+                attachments: Vec::new(),
+                channel: None,
+                edited: false,
+            },
+        },
+        crate::session::Entry {
+            id: "nb-e2".to_owned(),
+            seq: Some(2),
+            ts_ms: SCENE_NOW_MS.saturating_sub(27 * MIN_MS),
+            removed: false,
+            kind: crate::session::EntryKind::Assistant {
+                text: "Here is the synthesis across all three notebook sources:\n\n- **CRDT sync (`yrs 0.28.2`)**: V1 diff replay stays under `1.2ms` per document update even on 50-card whiteboards.\n- **Layout budget**: Measuring the center column via `cx.layout_size` keeps compact transcripts cleanly inside narrow notebook panes.\n- **Next step**: Pin `Local-First Software Paper` at `full` while keeping benchmark PDFs at `summary`.".to_owned(),
+                streaming: false,
+                model: Some("claude-sonnet-4-5".to_owned()),
+                stop_reason: Some("end_turn".to_owned()),
+                usage: None,
+                stamp: Some("15:48".to_owned()),
+            },
+        },
+    ];
+    let nb_rows = nb_entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| crate::session::Row::Entry {
+            key: format!("entry:{}", e.id),
+            entry_idx: i,
+            prompts: Vec::new(),
+        })
+        .collect();
+    s.session.slices.insert(
+        "sess-nb-01".to_owned(),
+        crate::session::SessionSlice {
+            id: "sess-nb-01".to_owned(),
+            title: "Synthesize CRDT & layout findings".to_owned(),
+            entries: nb_entries,
+            rows: nb_rows,
+            rows_version: 1,
+            prefix_version: 1,
+            loaded: true,
+            activity: crate::session::SessionActivity::Idle,
+            scroll: crate::session::TranscriptScrollState::default(),
+            ..Default::default()
+        },
+    );
 }
 
 pub fn scene_viewer_notebook(s: &mut State) {

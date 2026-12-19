@@ -70,7 +70,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
     }
 
     let t = tok(cx);
-    let max_bubble_w = (ctx.pane_width * 0.72).clamp(240.0, 560.0);
+    let max_bubble_w = (ctx.pane_width * 0.78)
+        .min((ctx.pane_width - 28.0).max(160.0))
+        .clamp(160.0, 560.0);
     let voice = parse_voice_tag(raw_text);
     let body_text = voice.as_ref().map(|v| v.rest).unwrap_or(raw_text.as_str());
 
@@ -78,6 +80,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
         .key(format!("session/{}/user-bubble/{}", ctx.session_id, entry.id))
         .max_w(max_bubble_w)
         .min_w(0.0)
+        .shrink()
         .px(16.0)
         .py(10.0)
         .radius(22.0)

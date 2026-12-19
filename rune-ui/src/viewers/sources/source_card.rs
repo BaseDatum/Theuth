@@ -407,12 +407,14 @@ pub fn dial(
             format!("Set context level to {lbl}")
         };
 
-        let mut seg = el()
+        let mut seg = row()
             .key(format!("dial/{notebook_id}/{item_id}/{lbl}"))
             .px(6.0)
             .py(2.0)
+            .gap(4.0)
             .radius(4.0)
-            .center()
+            .items_center()
+            .justify_center()
             .cursor(Cursor::Pointer)
             .focusable(true)
             .press_on_return()
@@ -438,6 +440,15 @@ pub fn dial(
                 .press_fill(t.bg_layer_2);
         }
 
+        if active && pinned {
+            let pin_dot = el()
+                .size(4.0, 4.0)
+                .shrink_by(0.0)
+                .radius(radius::FULL)
+                .fill(t.primary_foreground);
+            seg = seg.child(pin_dot);
+        }
+
         seg = seg.child(
             text(lbl)
                 .font(text_px(
@@ -455,15 +466,6 @@ pub fn dial(
                     t.fg_tertiary
                 }),
         );
-
-        if active && pinned {
-            let pin_dot = el()
-                .size(4.0, 4.0)
-                .radius(radius::FULL)
-                .fill(t.primary_foreground)
-                .pin(Some(2.0), Some(2.0), None, None);
-            seg = seg.child(pin_dot);
-        }
 
         group = group.child(seg);
     }
