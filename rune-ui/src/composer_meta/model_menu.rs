@@ -369,7 +369,7 @@ fn advisor_command(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
         },
     );
 
-    col().w_full().min_h(0.0).child(back_row).child(picker)
+    col().w_full().min_h(0.0).shrink().child(back_row).child(picker)
 }
 
 fn knowledge_harvester_command(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
@@ -503,7 +503,7 @@ fn knowledge_harvester_command(s: &State, cx: &mut Cx<State>, session: Option<&s
         },
     );
 
-    col().w_full().min_h(0.0).child(back_row).child(picker)
+    col().w_full().min_h(0.0).shrink().child(back_row).child(picker)
 }
 
 fn harness_picker_view(
@@ -649,7 +649,7 @@ fn harness_picker_view(
         resume_harness(s, sid.clone());
     });
 
-    col().w_full().min_h(0.0).child(picker).child(resume_footer)
+    col().w_full().min_h(0.0).shrink().child(picker).child(resume_footer)
 }
 
 fn model_command(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
@@ -705,7 +705,7 @@ fn model_command(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
         },
     );
 
-    let mut content = col().w_full().min_h(0.0).child(picker);
+    let mut content = col().w_full().min_h(0.0).shrink().child(picker);
 
     // Advisor footer row (`Advisor · <model | Off> ›`)
     let show_advisor = match session {
@@ -1110,7 +1110,9 @@ pub fn composer_model(s: &State, cx: &mut Cx<State>, props: ComposerModelProps) 
                 })
                 .w(320.0) // `w-80`
                 .max_w_full()
+                .min_h(0.0)
                 .radius(t.radius - 2.0)
+                .clip_rounded(t.radius - 2.0)
                 .fill(t.popover)
                 .border(1.0, t.border)
                 .shadow(4.0, 16.0, t.fg_primary.alpha(0.14))
@@ -1135,7 +1137,6 @@ pub fn composer_model(s: &State, cx: &mut Cx<State>, props: ComposerModelProps) 
         .gap(4.0)
         .min_w(0.0)
         .grow(1.0)
-        .ml(-4.0) // `-ml-1` cancels toolbar gap
         .child(trigger);
 
     if can_resume && !resume_in_menu {

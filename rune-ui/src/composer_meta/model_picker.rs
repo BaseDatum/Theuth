@@ -1220,6 +1220,7 @@ pub fn model_picker(s: &State, cx: &mut Cx<State>, props: ModelPickerProps) -> E
         .w_full()
         .max_h(props.max_list_height)
         .min_h(0.0)
+        .shrink()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -1229,6 +1230,7 @@ pub fn model_picker(s: &State, cx: &mut Cx<State>, props: ModelPickerProps) -> E
         .key(format!("{prefix}/command"))
         .w_full()
         .min_h(0.0)
+        .shrink()
         .radius(t.radius - 2.0)
         .fill(t.popover)
         .child(search_input)

@@ -138,7 +138,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     configure_cx(cx);
     let t = tok(cx);
-    let insets = cx.chrome_insets();
 
     // Match `liquid-glass.css` `--lg-alpha-content: 90%` when native macOS vibrancy is live, and
     // solid `bg-background` (`--bg-page`: `#e8dcc8` bone / `#12100e` soot) in headless snapshots,
@@ -159,35 +158,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         t.background
     };
 
-    // Traffic-light leading inset: clear macOS buttons (`pl-20` = 80 pt when sidebar is closed).
-    let mac_inset = if cfg!(target_os = "macos") {
-        MAC_TRAFFIC_LIGHT_INSET
-    } else {
-        0.0
-    };
-    let drag_left = insets.leading.max(mac_inset);
-    let drag_right = insets.trailing;
-
-    // Background drag strip pinned behind the route's 52 pt header band so empty header space
-    // drags/zooms the window without swallowing presses on interactive controls painted above it.
-    let top_drag_region = el()
-        .key("app/titlebar-drag")
-        .pin(Some(drag_left), Some(0.0), Some(drag_right), None)
-        .h(TITLEBAR_HEIGHT)
-        .window_drag();
-
     let route_content = match &s.route {
         Route::NewChat => crate::new_chat::new_chat_pane(s, cx),
         Route::Session(id) => session_placeholder(s, cx, id),
     };
 
+    // Each route places `.window_drag()` solely on its empty flex-1 header spacer so interactive
+    // header controls in the 52 pt titlebar band always receive pointer presses cleanly.
     let shell = col()
         .key("app/shell")
         .w_full()
         .h_full()
         .min_h(0.0)
         .fill(shell_bg)
-        .child(top_drag_region)
         .child(
             col()
                 .key("app/route")

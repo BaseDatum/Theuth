@@ -413,14 +413,8 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
     }
 
     // 215 C2: `flex-1` ModelSlot spacer — right-aligned model picker that steps down as room narrows.
-    let mut model_slot = row()
-        .key("composer-meta/model-slot")
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .justify_end();
     if voice_idle {
-        model_slot = model_slot.child(composer_model(
+        bar = bar.child(composer_model(
             s,
             cx,
             ComposerModelProps {
@@ -428,8 +422,14 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
                 room: None,
             },
         ));
+    } else {
+        bar = bar.child(
+            row()
+                .key("composer-meta/model-slot-empty")
+                .grow(1.0)
+                .min_w(0.0),
+        );
     }
-    bar = bar.child(model_slot);
 
     // Talk controls (visual states; backend stubbed)
     if let Some(talk_el) = talk_controls(
