@@ -462,3 +462,47 @@ Because the live engine is shared and strictly **read-only** for this pass, the 
 - **Step 5 ("Stream a reply")**: Sending prompts / starting or resuming turns against the real engine is forbidden by the read-only rule. Streaming coalescing, prefix-version stability, and Jump-to-Latest behavior were verified via `session-kitchen-sink` / fixture scenes and unit tests, plus passive observation of already-running live sessions (`orchidb wave 6`, `Rune port`).
 - **Step 6 (`⌘⇧T` reopen closed tile tab / drag tab between panels)**: Verified split open (`open-split`), divider drag resize (`trellis/divider/split-3/0`), and split close (`Option+Cmd+W`) live (returning cleanly to `0` dividers); tab drag & `⌘⇧T` tile reopen are covered by `trellis` (`22/22`) and `panes::tests` (`17/17`) unit tests + `panes-drag-overlay` / `panes-split-2x2` headless scenes.
 - **Step 7 (Attach a local image file / trigger copy notice)**: Verified `ModelPicker` open, provider drill-down (`anthropic`), and 15-row sweep plus `WorkspaceChip` and `NoticeHistory` popovers live; local file attachment off-thread decode is implemented via `crate::bg::spawn_then_if` (`composer/attach/mod.rs`) and covered by headless/compile checks without mutating a live session draft.
+
+---
+
+## Merged branch (`rune-gaps` ← `rune` `e97f1ba99`)
+
+Merged `rune` (`e97f1ba99`, P.0–P.5 performance pass) into `rune-gaps` (`6dbec4cbe`, Gaps 1–5) via `git merge rune` (`adf52b969`), wired monotonic gap-subsystem revision counters (`web`, `term`, `three_d`, `model3d_card`, `mcp_app_card`, `typst_doc`, `cells`) into `live_session` / `transcript` / `typst_card` memos (`fa70d8ef2`), and gated unmounted Typst live-doc polling plus `tx.live_only()` unmount hooks for terminal/3D/Typst views (`f1175cb43`).
+
+### Build, Tests & Headless Scenes
+
+- **Build**: `cargo build --bin theuth-rune` — **0 errors**, **193 warnings** (0 new warnings; down from `196` on `rune`).
+- **Workspace tests**: `cargo test --workspace` — **84/84 passed** (`62` `theuth-rune` + `22` `trellis` + `0` `ghostty-term`; up from `83` on `rune-gaps` and `40` on `rune`, 0 dropped).
+- **Headless scenes (`RUNE_STRICT_KEYS=1 RUNE_PERF_WARN=1`)**: **44/44 pass** (`34` perf-side + `8` `gaps-*` at `1440×900`, `2` narrow at `900×700`), **0 overflows** (`python3 tools/overflow.py`), **0 duplicate-key panics**, **0 perf warnings**.
+  - **PNG diff vs `rune` (`e97f1ba99`)**: **35/36 byte-identical** (`sha256` exact match); **1 intentional diff** — `session-surface-diagrams.png` (Gap 3 added Copy PNG / Save PNG toolbar buttons to `DiagramFrame`, and Gap 4 replaced the `Model3D` card above the fold with the `wgpu 31` 3D viewer).
+- **Diagram snapshots**: `--snap-diagrams` — **30/30 kinds**, 0 failures.
+- **Live read-only check**: `theuth-rune --live-check` — exit **`0`** (`models=348`, `projects=6`, `sessions=4933`, `spaces=1`, `agents=9`, `decks=3 (pinned=1)`, `docs=20`, `live_counts=1`, `attention=65`, `tree_rows=76`, `session_entries=99`, `jobs=32`, `artifacts=4`, `active_shares=17`).
+- **Live screenshots**: All 8 refreshed and visually verified (`notes/perf-live-{sidebar,transcript,panes}.png` and `notes/gaps-live-{html,cell,diagram,3d,typst}.png`).
+
+### P.5 Live Perf Comparison (`rune` vs. Merged)
+
+Debug build against the live local engine (`RUNE_PERF_WARN=1 RUNE_COMMIT_BUDGET_MS=12 RUNE_PERF_WATCHDOG_MS=16`, same multi-surface P.5 script in an isolated 1-pane `HOME`).
+
+| Metric | `rune` (`e97f1ba99`) | Merged (`f1175cb43`) | Notes |
+| --- | --- | --- | --- |
+| `first-frame` / `stall` / `UiStalled` | `0` / `0` / `0` | **`0` / `0` / `0`** | Zero cold-start or main-thread stall warnings. |
+| `scroll-commit-poll` / `scroll-commit-handler` / `scroll-commit-read` | `0` / `0` / `0` | **`0` / `0` / `0`** | Zero scroll-driven poll or handler commits. |
+| `hover-rows` / `idle-draw` / `growth-sibling` / `virtual-*` / `memo-*` | `0` | **`0`** | Zero layout, hover, idle-draw, or memo warnings. |
+| `commit-over-budget` (`12 ms`) — total events | `83` (`20` log lines) | **`70`** (`18` log lines) | **-13 events** vs `rune`; `0` in rail sweep, `0` in re-expand, `0` in status popovers, `0` in open idle. |
+| Logged `view()` duration (p50 / p95 / max) | `4.1 / 7.3 / 9.0 ms` | **`3.2 / 6.3 / 6.6 ms`** | Faster across p50, p95, and peak. |
+| Logged over-budget commit total (p50 / p95 / max) | `19.6 / 26.8 / 29.5 ms` | **`20.0 / 30.2 / 33.8 ms`** | Cold virtual-row text shaping + Trellis split tween in unoptimized debug build. |
+| Idle CPU (`--prefer reduce-motion`) & poll commits | `1.8–3.4%` (`0` poll commits) | **`2.40%`** (`2.59%` verify; `animating=False`, **`0` poll commits**) | Squarely within `rune`'s idle band. |
+| Collapsed normal-motion idle (`rev` delta) | `rev=+0`, `0` warnings | **`rev=+0`, `0` warnings** | Active-engine `LoopSpec` pulse dots keep visibly animating with zero view commits. |
+
+### Gap Features Idle Perf (Visible vs. Scrolled / Switched Away)
+
+Debug build with `RUNE_PERF_WARN=1 RUNE_COMMIT_BUDGET_MS=12 RUNE_PERF_WATCHDOG_MS=16` (idle CPU measured under `--prefer reduce-motion` to isolate subsystem cost from decorative active-engine pulse dots; normal-motion animations verified separately).
+
+| Gap Feature | Visible (Idle CPU / Over-Budget / Notes) | Scrolled or Switched Away (Idle CPU / Over-Budget / Notes) |
+| --- | --- | --- |
+| **Web view card** (`WKWebView`, `owner-gate-demo.html`) | **`1.99%` CPU**, `0` over-budget, `0` poll-over | **`2.00%` CPU**, `rev=+0`, `0` over-budget, `0` poll-over (unmounted & parked) |
+| **Cell terminal — live `#|` cell** (`cells-system-python`) | **`1.80–3.39%` CPU**, `0` over-budget, `0` poll-over | **`2.79%` CPU**, `0` over-budget, `0` poll-over |
+| **Cell terminal — `libghostty-vt` `htop`** (`--scene gaps-term`) | Active blink: `rev=+6` / 3 s (530 ms cursor visibly blinking, `0` over-budget); settled >10 s: `rev=+1` then `0`; Reduce Motion: **`0.00–0.25%` CPU**, `frames=+0`, `rev=+0` | Unmounted via `.on_unmount_any(tx.live_only())` (`blink::on_unmount` clears blink state with 0 commits) |
+| **3D model** (`wgpu 31`, 261 KB `.glb` in Artifact pane) | **`1.99%` CPU**, `0` over-budget, `0` poll-over (render-on-demand only) | **`1.79%` CPU**, `rev=+0`, `0` over-budget, `0` poll-over (`tx.live_only()` unmount) |
+| **Typst live doc** (split editor + engine SVG preview) | **`1.39–1.80%` CPU**, `0` over-budget, `0` poll-over | **`1.20%` CPU**, `0` over-budget, `0` poll-over (`mounted=false` skips `doc.poll` & 1.5 s wakes) |
+
