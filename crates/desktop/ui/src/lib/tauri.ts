@@ -116,8 +116,8 @@ export const onDesktopViewingStop = (cb: () => void) => on<null>('desktop-viewin
 /** The tray's "Stop public sharing" ran in the shell (`crates/desktop/src/share.rs`): its `share_stop("all")` result. */
 export const onShareStoppedAll = (cb: (stopped: { stopped: number; edge_pending: string | null }) => void) =>
   on<{ stopped: number; edge_pending: string | null }>('share-stopped-all', cb)
-/** Settings › Tools › Browser › Microsoft 365 (`crates/desktop/src/m365`): the shell's Outlook on the web sign-in that the agents'
- * Microsoft 365 tools take their tokens from. Never carries a token. */
+/** Settings › Integrations › Microsoft 365, browser sign-in (`crates/desktop/src/m365`): the shell's Outlook on the web sign-in that
+ * the agents' Microsoft 365 tools take their tokens from. Never carries a token. */
 export type M365Status = {
   /** The signed-in account (`upn` / `preferred_username` of the last token), when one was read since the app started. */
   user: string | null
@@ -128,6 +128,10 @@ export type M365Status = {
   signing_in: boolean
   /** The Outlook on the web origin in use. */
   outlook: string
+  /** Fix plan F7: why the last sign-in failed (the block reason). */
+  error: string | null
+  /** Fix plan F7: token requests are refused until the user presses Sign in (Settings shows a red dot). */
+  blocked_until_sign_in: boolean
 }
 export const m365Status = (): Promise<M365Status | null> => (isDesktop() ? invoke<M365Status>('m365_status') : Promise.resolve(null))
 export const m365SignIn = (): Promise<void> => (isDesktop() ? invoke<void>('m365_sign_in') : Promise.resolve())

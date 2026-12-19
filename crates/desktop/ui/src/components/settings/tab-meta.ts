@@ -16,6 +16,7 @@ export const TAB_IDS = [
   'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events',
   'vault', 'external-secrets', 'environment-settings',
   'signal', 'slack', 'telegram', 'whatsapp', 'mail',
+  'microsoft-365',
   'categories', 'tools', 'builtins', 'search', 'mcp', 'computer', 'browser',
   'plugins',
 ] as const
@@ -58,6 +59,7 @@ export const CATEGORY_TABS: readonly CategoryMeta[] = [
   { id: 'sharing', tabs: [tab('shared'), tab('contacts'), tab('shared-chats'), tab('shared-notes'), tab('sharing'), tab('domains'), tab('events')] },
   { id: 'security', tabs: [tab('vault'), tab('external-secrets'), tab('environment-settings')] },
   { id: 'channels', tabs: [tab('signal'), tab('slack'), tab('telegram'), tab('whatsapp'), tab('mail')] },
+  { id: 'integrations', tabs: [tab('microsoft-365')] },
   { id: 'tools', tabs: [tab('categories'), tab('tools'), tab('builtins'), tab('search'), tab('mcp'), tab('computer'), tab('browser', browserVisible)] },
   { id: 'plugins', tabs: [tab('plugins')] },
 ]

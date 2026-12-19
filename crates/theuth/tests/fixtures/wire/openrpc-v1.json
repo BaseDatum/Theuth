@@ -29581,6 +29581,32 @@
           }
         ]
       },
+      "event.m365_2esigned_2din.output.M365SignedIn": {
+        "description": "Event `m365.signed-in` (engine → listeners, additive; fix plan F5): the user signed in\nexplicitly (RPC `m365_signin_reset`), so the sign-in latch was lifted. Carries no token;\nlisteners re-read `m365_status`.",
+        "properties": {
+          "type": {
+            "const": "M365SignedIn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2esigned_2din.receiver.M365SignedIn": {
+        "description": "Event `m365.signed-in` (engine → listeners, additive; fix plan F5): the user signed in\nexplicitly (RPC `m365_signin_reset`), so the sign-in latch was lifted. Carries no token;\nlisteners re-read `m365_status`.",
+        "properties": {
+          "type": {
+            "const": "M365SignedIn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "event.m365_2esignin_2dshow.output.M365SigninShow": {
         "description": "Event `m365.signin-show` (engine → desktop): the user pressed \"Show sign-in window\" on the\nsign-in Attention item: raise and focus the Microsoft 365 sign-in window. `machine` is the one\nthe item named (from `signin_required`); a desktop on another machine ignores it.",
         "properties": {
@@ -29623,6 +29649,128 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.m365_2etoken_2dcancel.output.M365TokenCancel": {
+        "description": "Event `m365.token-cancel` (engine → desktop, additive; fix plan F8): the tool call that made\nrequest `id` was cancelled before an answer. Drop that request's waiter; when nothing of the\nsite waits any more and the sign-in window is not visible, stop the load (a visible window is\nleft alone: the user may be mid-sign-in). Later answers for `id` are refused.",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.output.M365TokenRequestId"
+              }
+            ],
+            "description": "The cancelled request."
+          },
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.output.Resource"
+              }
+            ],
+            "description": "Its resource (logs; the id alone identifies it)."
+          },
+          "type": {
+            "const": "M365TokenCancel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2dcancel.output.M365TokenRequestId": {
+        "description": "Correlates an [`M365TokenRequest`] with its answers.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.m365_2etoken_2dcancel.output.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.m365_2etoken_2dcancel.receiver.M365TokenCancel": {
+        "description": "Event `m365.token-cancel` (engine → desktop, additive; fix plan F8): the tool call that made\nrequest `id` was cancelled before an answer. Drop that request's waiter; when nothing of the\nsite waits any more and the sign-in window is not visible, stop the load (a visible window is\nleft alone: the user may be mid-sign-in). Later answers for `id` are refused.",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.receiver.M365TokenRequestId"
+              }
+            ],
+            "description": "The cancelled request."
+          },
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.receiver.Resource"
+              }
+            ],
+            "description": "Its resource (logs; the id alone identifies it)."
+          },
+          "type": {
+            "const": "M365TokenCancel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2dcancel.receiver.M365TokenRequestId": {
+        "description": "Correlates an [`M365TokenRequest`] with its answers.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.m365_2etoken_2dcancel.receiver.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
       },
       "event.m365_2etoken_2dinvalidate.output.M365TokenInvalidate": {
         "description": "Event `m365.token-invalidate` (engine → desktop): Microsoft rejected the token the engine\nheld for `resource`; drop any copy the desktop caches.",
@@ -144500,6 +144648,21 @@
         ],
         "type": "object"
       },
+      "method.m365.input.BackendKind": {
+        "description": "Which way theuth reaches Microsoft 365 (`m365.backend`).",
+        "oneOf": [
+          {
+            "const": "browser",
+            "description": "Tokens the theuth desktop app captures from Outlook on the web (no app registration).",
+            "type": "string"
+          },
+          {
+            "const": "direct",
+            "description": "theuth's own sign-in as \"Microsoft Graph Command Line Tools\"; Microsoft Graph only.",
+            "type": "string"
+          }
+        ]
+      },
       "method.m365.input.M365TokenAnswer": {
         "description": "The desktop's answer to an [`M365TokenRequest`] (RPC `m365_token_answer`).",
         "oneOf": [
@@ -144633,6 +144796,316 @@
         "description": "Correlates an [`M365TokenRequest`] with its answers.",
         "format": "uuid",
         "type": "string"
+      },
+      "method.m365.output.BackendKind": {
+        "description": "Which way theuth reaches Microsoft 365 (`m365.backend`).",
+        "oneOf": [
+          {
+            "const": "browser",
+            "description": "Tokens the theuth desktop app captures from Outlook on the web (no app registration).",
+            "type": "string"
+          },
+          {
+            "const": "direct",
+            "description": "theuth's own sign-in as \"Microsoft Graph Command Line Tools\"; Microsoft Graph only.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.m365.output.BackendStatus": {
+        "description": "What Settings and `m365_status` show about a backend. Never carries a token.",
+        "properties": {
+          "account": {
+            "description": "The signed-in account (direct: the id token's `preferred_username`, usually the UPN;\nbrowser: `<tid>:<oid>`, no personal data), when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "One sentence for the user: what is missing or what to do.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.output.BackendKind"
+              }
+            ],
+            "description": "The backend this describes."
+          },
+          "latched": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.output.LatchInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine-wide sign-in failure latch (fix plan F5), when set."
+          },
+          "scopes": {
+            "description": "Granted delegated Graph scopes, when known.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "signed_in": {
+            "description": "A usable sign-in is known (browser: a token was received and not rejected since; direct:\na refresh token is stored and no failure is latched).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "signed_in",
+          "account",
+          "scopes",
+          "latched",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "method.m365.output.LatchInfo": {
+        "description": "The latched failure, for `m365_status` and Settings.",
+        "properties": {
+          "reason": {
+            "description": "What failed, for the user (never a token).",
+            "type": "string"
+          },
+          "retry_after_ms": {
+            "description": "When the cooldown ends, ms since the epoch (in the past: the next call may try again);\n`None`: only an explicit sign-in lifts it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "When it failed, ms since the epoch.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "since_ms",
+          "retry_after_ms"
+        ],
+        "type": "object"
+      },
+      "method.m365.output.M365Settings": {
+        "description": "`m365_status` (and every setter's answer): the engine's Microsoft 365 settings as config.yaml\nhas them, and the running backend's sign-in. Never carries a token.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.output.BackendStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The installed backend's sign-in, with the latched failure (fix plan F5) when there is one.\n`None` while the plugin is not running."
+          },
+          "always_ask_sends": {
+            "description": "`m365.always_ask_sends`: the send-type m365 tools (`crate::tools::SEND_TOOLS`) are in\n`tools.always_ask`.",
+            "type": "boolean"
+          },
+          "backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.output.BackendKind"
+              }
+            ],
+            "description": "`m365.backend`: how the tools sign in."
+          },
+          "running": {
+            "description": "The m365 plugin runs on this engine. `false`: `m365.enabled: false` (or the plugin did not\nstart); the settings below are still saved but nothing applies them until it runs.",
+            "type": "boolean"
+          },
+          "signin_error": {
+            "description": "Why the last direct sign-in from Settings failed, for the user; cleared by the next one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signing_in": {
+            "description": "A direct sign-in started from Settings waits for the browser (on the engine's host).",
+            "type": "boolean"
+          },
+          "writes": {
+            "description": "`m365.writes`: the write tools are registered.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "running",
+          "backend",
+          "writes",
+          "always_ask_sends",
+          "account",
+          "signing_in",
+          "signin_error"
+        ],
+        "type": "object"
+      },
+      "method.m365.receiver.BackendKind": {
+        "description": "Which way theuth reaches Microsoft 365 (`m365.backend`).",
+        "oneOf": [
+          {
+            "const": "browser",
+            "description": "Tokens the theuth desktop app captures from Outlook on the web (no app registration).",
+            "type": "string"
+          },
+          {
+            "const": "direct",
+            "description": "theuth's own sign-in as \"Microsoft Graph Command Line Tools\"; Microsoft Graph only.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.m365.receiver.BackendStatus": {
+        "description": "What Settings and `m365_status` show about a backend. Never carries a token.",
+        "properties": {
+          "account": {
+            "description": "The signed-in account (direct: the id token's `preferred_username`, usually the UPN;\nbrowser: `<tid>:<oid>`, no personal data), when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "One sentence for the user: what is missing or what to do.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.receiver.BackendKind"
+              }
+            ],
+            "description": "The backend this describes."
+          },
+          "latched": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.receiver.LatchInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine-wide sign-in failure latch (fix plan F5), when set."
+          },
+          "scopes": {
+            "description": "Granted delegated Graph scopes, when known.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "signed_in": {
+            "description": "A usable sign-in is known (browser: a token was received and not rejected since; direct:\na refresh token is stored and no failure is latched).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "signed_in",
+          "scopes"
+        ],
+        "type": "object"
+      },
+      "method.m365.receiver.LatchInfo": {
+        "description": "The latched failure, for `m365_status` and Settings.",
+        "properties": {
+          "reason": {
+            "description": "What failed, for the user (never a token).",
+            "type": "string"
+          },
+          "retry_after_ms": {
+            "description": "When the cooldown ends, ms since the epoch (in the past: the next call may try again);\n`None`: only an explicit sign-in lifts it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "When it failed, ms since the epoch.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "since_ms"
+        ],
+        "type": "object"
+      },
+      "method.m365.receiver.M365Settings": {
+        "description": "`m365_status` (and every setter's answer): the engine's Microsoft 365 settings as config.yaml\nhas them, and the running backend's sign-in. Never carries a token.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.receiver.BackendStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The installed backend's sign-in, with the latched failure (fix plan F5) when there is one.\n`None` while the plugin is not running."
+          },
+          "always_ask_sends": {
+            "description": "`m365.always_ask_sends`: the send-type m365 tools (`crate::tools::SEND_TOOLS`) are in\n`tools.always_ask`.",
+            "type": "boolean"
+          },
+          "backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.m365.receiver.BackendKind"
+              }
+            ],
+            "description": "`m365.backend`: how the tools sign in."
+          },
+          "running": {
+            "description": "The m365 plugin runs on this engine. `false`: `m365.enabled: false` (or the plugin did not\nstart); the settings below are still saved but nothing applies them until it runs.",
+            "type": "boolean"
+          },
+          "signin_error": {
+            "description": "Why the last direct sign-in from Settings failed, for the user; cleared by the next one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signing_in": {
+            "description": "A direct sign-in started from Settings waits for the browser (on the engine's host).",
+            "type": "boolean"
+          },
+          "writes": {
+            "description": "`m365.writes`: the write tools are registered.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "running",
+          "backend",
+          "writes",
+          "always_ask_sends",
+          "signing_in"
+        ],
+        "type": "object"
       },
       "method.mail.input.AccountConfig": {
         "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
@@ -220549,6 +221022,109 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "m365_always_ask_sends_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_backend_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "backend",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.m365.input.BackendKind"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_direct_signin",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_direct_signout",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_signin_reset",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
       "name": "m365_signin_show",
       "paramStructure": "by-position",
       "params": [
@@ -220571,6 +221147,23 @@
         },
         "x-theuth-receiverSchema": {
           "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
         }
       },
       "x-theuth-audience": "owner",
@@ -220605,6 +221198,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_writes_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.m365.output.M365Settings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.m365.receiver.M365Settings"
         }
       },
       "x-theuth-audience": "owner",
@@ -241190,12 +241809,34 @@
       {
         "exposure": "internal",
         "receiverSchema": {
+          "$ref": "#/components/schemas/event.m365_2esigned_2din.receiver.M365SignedIn"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.m365_2esigned_2din.output.M365SignedIn"
+        },
+        "topic": "m365.signed-in",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
           "$ref": "#/components/schemas/event.m365_2esignin_2dshow.receiver.M365SigninShow"
         },
         "schema": {
           "$ref": "#/components/schemas/event.m365_2esignin_2dshow.output.M365SigninShow"
         },
         "topic": "m365.signin-show",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.receiver.M365TokenCancel"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2dcancel.output.M365TokenCancel"
+        },
+        "topic": "m365.token-cancel",
         "version": 1
       },
       {

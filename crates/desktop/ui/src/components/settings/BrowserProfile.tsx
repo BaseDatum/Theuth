@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { Microsoft365 } from '@/components/settings/Microsoft365'
 import { Dot, Empty, Row, Section, errorText, useAction } from '@/components/settings/shared'
 import {
   AlertDialog,
@@ -162,8 +162,16 @@ export function BrowserProfile() {
           </Row>
         )}
       </Section>
-      {/* The desktop shell's Outlook on the web sign-in for the agents' Microsoft 365 tools (`crates/desktop/src/m365`). */}
-      {isDesktop() && <Microsoft365 />}
+      {/* 255 §8: the agents' Microsoft 365 sign-in moved to Settings › Integrations › Microsoft 365. */}
+      {isDesktop() && (
+        <Section title="Microsoft 365">
+          <Row label="Microsoft 365 sign-in" description="How the agents’ Microsoft 365 tools sign in, write access and approvals are in Settings › Integrations.">
+            <Link to="/settings/$tab" params={{ tab: 'microsoft-365' }} className="text-sm underline underline-offset-2">
+              Open Microsoft 365 settings
+            </Link>
+          </Row>
+        </Section>
+      )}
     </>
   )
 }
