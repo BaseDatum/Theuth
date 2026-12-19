@@ -2410,6 +2410,11 @@ fn seed_viewer_knowledge(s: &mut State) {
             ("guides/mcp-policies", true),
         ],
         concat!(
+            "---\n",
+            "type: architecture\n",
+            "title: Engine Yjs Doc Sync Protocol\n",
+            "tags: [crdt, yrs, sync]\n",
+            "---\n\n",
             "# Engine Yjs Doc Sync Protocol\n\n",
             "All collaborative documents share a single `doc_sync` provider backed by **yrs 0.28.2**.\n\n",
             "## Wire Lifecycle\n\n",
@@ -3257,7 +3262,7 @@ fn seed_viewer_meetings(s: &mut State) {
 
     let mtg_briefs = vec![
         Brief {
-            at_ms: SCENE_NOW_MS - 82 * MIN_MS,
+            at_ms: 8 * MIN_MS + 15_000,
             bullets: vec![
                 "Confirmed yrs 0.28.2 V1 diff queue flushes deterministically after reconnect.".to_owned(),
                 "Board documents reuse /notes/:id and switch cleanly between Reader and Block Editor.".to_owned(),
@@ -3271,7 +3276,7 @@ fn seed_viewer_meetings(s: &mut State) {
             topic: Some("topic-sync".to_owned()),
         },
         Brief {
-            at_ms: SCENE_NOW_MS - 76 * MIN_MS,
+            at_ms: 14 * MIN_MS + 20_000,
             bullets: vec![
                 "Secrets Vault remains strictly isolated from /library rows, counts, and omnibox tokens.".to_owned(),
                 "Revealed secrets hold an explicit auto-hide TTL and clear on route leave.".to_owned(),
@@ -3285,7 +3290,7 @@ fn seed_viewer_meetings(s: &mut State) {
             topic: Some("topic-vault".to_owned()),
         },
         Brief {
-            at_ms: SCENE_NOW_MS - 71 * MIN_MS,
+            at_ms: 19 * MIN_MS + 45_000,
             bullets: vec![
                 "Sky: run overflow.py across all 30 Surface 4 light & dark scenes.".to_owned(),
                 "Ada: review Deck live runtime (run_epoch, seq) monotonicity tests.".to_owned(),

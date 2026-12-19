@@ -473,6 +473,11 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
     .color(t.foreground)
     .wrap();
 
+    let stripped = strip_frontmatter(&concept.text);
+    let parsed_fm = stripped
+        .frontmatter
+        .map(frontmatter::parse_yaml);
+
     let mut badges_row = row()
         .w_full()
         .min_w(0.0)
@@ -486,6 +491,14 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
     }
     if let Some(sb) = status_badge(cx, meta) {
         badges_row = badges_row.child(sb);
+        has_badges = true;
+    }
+    if let Some(vis) = parsed_fm
+        .as_ref()
+        .and_then(|fm| fm.visibility.as_deref())
+        .filter(|v| !v.is_empty() && *v != "shared")
+    {
+        badges_row = badges_row.child(badge(cx, vis, BadgeVariant::Secondary));
         has_badges = true;
     }
     for tag in &meta.tags {
@@ -540,12 +553,58 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
         );
     }
 
-    if let Some(fm_extras) = frontmatter::view(s, cx, &concept.text) {
-        header = header.child(fm_extras);
+    if let Some(ref fm) = parsed_fm {
+        let mut rel_notes: Vec<El> = Vec::new();
+        if let Some(ref sup) = fm.superseded_by {
+            rel_notes.push(
+                row()
+                    .items_center()
+                    .gap(4.0)
+                    .child(
+                        text("superseded by")
+                            .font(text_xs(weight::NORMAL))
+                            .color(t.fg_tertiary),
+                    )
+                    .child(
+                        text(sup.as_str())
+                            .font(text_xs_mono(weight::MEDIUM))
+                            .color(t.fg_secondary),
+                    ),
+            );
+        }
+        if let Some(ref merged) = fm.merged_into {
+            rel_notes.push(
+                row()
+                    .items_center()
+                    .gap(4.0)
+                    .child(
+                        text("merged into")
+                            .font(text_xs(weight::NORMAL))
+                            .color(t.fg_tertiary),
+                    )
+                    .child(
+                        text(merged.as_str())
+                            .font(text_xs_mono(weight::MEDIUM))
+                            .color(t.fg_secondary),
+                    ),
+            );
+        }
+        if !rel_notes.is_empty() {
+            let mut r = row()
+                .key(format!("knowledge/doc/fm-rel/{doc_id}"))
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(12.0);
+            for n in rel_notes {
+                r = r.child(n);
+            }
+            header = header.child(r);
+        }
     }
 
     // Markdown body with `[[wiki]]` links and okf link semantics (external, internal, missing, reserved).
-    let stripped = strip_frontmatter(&concept.text);
     let body = stripped.body;
     let exists_map: Rc<HashMap<String, bool>> = Rc::new(concept.links.iter().cloned().collect());
     let link_cache_key = (

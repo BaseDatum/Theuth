@@ -275,6 +275,7 @@ fn unquote(s: &str) -> String {
 /// Renders parsed YAML frontmatter metadata badges/chips from a raw concept file.
 ///
 /// Frozen seam: `pub fn view(s: &State, cx: &mut Cx<State>, raw: &str) -> Option<El>`.
+#[allow(dead_code)]
 pub fn view(_s: &State, cx: &mut Cx<State>, raw: &str) -> Option<El> {
     let split = strip_frontmatter(raw);
     let fm_text = split.frontmatter?;
