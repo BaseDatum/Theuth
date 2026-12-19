@@ -1302,6 +1302,24 @@ impl Agents {
             .publish(AgentEvent::SessionMetadataChanged { session, project })
             .await;
     }
+
+    /// 245: the session `RestartWithProfiles` last replaced `session` with (restarts chain:
+    /// each makes a fresh id, so the walk ends; the bound only guards a damaged table), else
+    /// `None`. Addressing follows it so a replaced session is never woken again.
+    pub(crate) async fn successor_of(&self, session: SessionId) -> Option<SessionId> {
+        let (mut at, mut found) = (session, None);
+        for _ in 0..64 {
+            match self.store_for(at).session_successor(at).await {
+                Ok(Some(next)) => (at, found) = (next, Some(next)),
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!(%session, "session successor: {e:#}");
+                    break;
+                }
+            }
+        }
+        found
+    }
 }
 
 impl Agents {

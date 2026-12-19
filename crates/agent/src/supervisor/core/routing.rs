@@ -17,6 +17,9 @@ impl Agents {
         delivery: Delivery,
         input_origin: Option<crate::InputOrigin>,
     ) -> Result<(), String> {
+        // 245: a session `RestartWithProfiles` replaced is never woken: its input goes to the
+        // session that replaced it.
+        let sid = self.successor_of(sid).await.unwrap_or(sid);
         // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
         self.check_session_project_active(sid).await?;
         // Messaging an archived subagent child unarchives it automatically.
@@ -130,6 +133,12 @@ impl Agents {
         allow_paused: bool,
         origin: Option<crate::InputOrigin>,
     ) -> Result<(), String> {
+        // 245: an input held for a session `RestartWithProfiles` then replaced (a paused tree,
+        // a parked talk input) goes to the session that replaced it, admission and all.
+        let (sid, ticket) = match self.successor_of(sid).await {
+            Some(next) => (next, self.ledger.transfer(sid, next, ticket)),
+            None => (sid, ticket),
+        };
         // The child's brief waits for a permit: nothing reaches its session
         // before the brief (01 §2.6); 176 A1: an ACP child mid park probe
         // may stop before reading it. Replayed by `replay`, flags intact.
@@ -876,6 +885,7 @@ impl Agents {
                         unknown()
                     });
                 };
+                let desk = self.successor_of(desk).await.unwrap_or(desk);
                 self.mirror(desk).await;
                 Ok(Target::Local(desk))
             }
@@ -890,6 +900,8 @@ impl Agents {
                         Err(format!("`{to}`: {OBSERVED_PEER}"))
                     }
                     Some(_) => {
+                        // 245: a restarted session's address reaches its successor.
+                        let id = self.successor_of(id).await.unwrap_or(id);
                         self.mirror(id).await;
                         Ok(Target::Local(id))
                     }
@@ -1150,6 +1162,18 @@ impl Agents {
                         self.hold_while_paused(child, Held::Peer(input));
                         continue;
                     }
+                    // 245: never the restarted session's runner: the exchange follows its
+                    // successor (`peer_intake_failed` re-addresses it).
+                    if self.successor_of(child).await.is_some() {
+                        self.peer_intake_failed(PeerIntakeFailed {
+                            session: child,
+                            id: input.record.receipt.id,
+                            ticket: input.ticket,
+                            reason: "session restarted".into(),
+                        })
+                        .await;
+                        continue;
+                    }
                     match self.actor(child).await {
                         Ok(actor) => self.offer_peer(actor, child, *input, peer_allowed),
                         Err(reason) => {
@@ -1222,12 +1246,17 @@ impl Agents {
     /// input never offered) did not take the exchange.
     async fn peer_intake_failed(&mut self, m: PeerIntakeFailed) {
         tracing::info!(session = %m.session, id = %m.id, "peer intake failed: {}", m.reason);
-        self.enqueued.remove(&m.id);
         if let Some(d) = self.child_delivery.get_mut(&m.session) {
             d.clear_new_task_ticket(m.ticket.id);
         }
         self.ledger.release(m.session, m.ticket);
         self.network_input_dropped(m.ticket).await;
+        if self.follow_restart(m.session, m.id).await {
+            self.idle_check(m.session).await;
+            self.recheck_suppressed_for(m.session).await;
+            return;
+        }
+        self.enqueued.remove(&m.id);
         self.full_intake_failed(m.id, &m.reason).await;
         match self.store.exchange_receipt(m.id).await {
             Ok(Some(r)) if r.state == PeerMessageState::Accepted => {
@@ -1243,6 +1272,37 @@ impl Agents {
         }
         self.idle_check(m.session).await;
         self.recheck_suppressed_for(m.session).await;
+    }
+
+    /// 245: whether exchange `id`, refused by `session`'s runner, is the business of the
+    /// session `RestartWithProfiles` replaced `session` with: re-addressed there while the
+    /// refused offer was in flight, or re-addressed and enqueued there now. Never failed then.
+    async fn follow_restart(&mut self, session: SessionId, id: Uuid) -> bool {
+        let record = match self.store.exchange_record(id).await {
+            Ok(Some(r)) if r.receipt.state == PeerMessageState::Accepted => r,
+            _ => return false,
+        };
+        let Some(next) = self.successor_of(session).await else {
+            return false;
+        };
+        if PeerAddress::local(&record.receipt.to) != Some(session) {
+            return true;
+        }
+        let reply_expected = self.waits.contains_key(&id);
+        let moved = match self.readdress_to_successor(&record, session, next, false).await {
+            Ok((record, generation)) => {
+                self.enqueue_peer(record, generation, false, reply_expected)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        match moved {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::info!(%session, %next, %id, "245: message not carried to the restarted session: {e}");
+                false
+            }
+        }
     }
 }
 

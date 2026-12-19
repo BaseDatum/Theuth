@@ -1761,7 +1761,7 @@ impl Message<RestartWithProfiles> for Agents {
         m: RestartWithProfiles,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let store = self.store_for(m.session);
+        let store = self.store_for(m.session).clone();
         let row = store
             .session(m.session)
             .await
@@ -1812,19 +1812,27 @@ impl Message<RestartWithProfiles> for Agents {
         let old_hidden = store.session_hidden(m.session).await.unwrap_or_default();
         let old_always_ask = store.session_always_ask(m.session).await;
         let old_environments = store.session_environments(m.session).await;
+        // What the old session had already read when the restart came: a message its turn in
+        // flight read (that turn dies with the restart), or one read while the restart stops
+        // it, goes to the new session along with every message still unread.
+        let cut_turn_from = self
+            .running
+            .contains(&m.session)
+            .then(|| self.running_turn_seq.get(&m.session).copied())
+            .flatten();
+        // Unreadable: only the cut turn's own reads follow (never everything ever read).
+        let read_before: Option<HashSet<Uuid>> = store
+            .consumed_exchanges(m.session)
+            .await
+            .inspect_err(
+                |e| tracing::warn!(session = %m.session, "restart: consumed exchanges: {e:#}"),
+            )
+            .ok()
+            .map(|read| read.into_iter().map(|(_, r)| r.receipt.id).collect());
 
-        // End the current session cleanly (cancel active turn if any, then archive).
-        self.cancel(Cancel {
-            session: m.session,
-            keep: None,
-            scope: CancelScope::Root,
-            reason: crate::CancelReason::default(),
-            hold_queue: false,
-        })
-        .await;
-        self.archive_session(m.session, true).await?;
-
-        // Start a fresh durable session inheriting model, effort, cwd, project, desk/parent.
+        // Start the fresh durable session first, inheriting model, effort, cwd, project,
+        // desk/parent, with its constraints and the chosen profiles' loadout in place before
+        // anything can reach it.
         let new_id = SessionId::new();
         let parent_spec = row
             .parent
@@ -1844,6 +1852,8 @@ impl Message<RestartWithProfiles> for Agents {
             let _ = self.store.set_project(new_id, Some(project)).await;
         }
         if let Some(desk) = row.desk.as_deref() {
+            // One desk mark per agent (`sessions_desk_owner`): it moves to the new session.
+            let _ = self.store.set_desk(m.session, None).await;
             let _ = self.store.set_desk(new_id, Some(desk)).await;
         }
         // Carry over risk cap (`SetCap`), approvals pin, hidden_tools, always_ask, and
@@ -1938,6 +1948,36 @@ impl Message<RestartWithProfiles> for Agents {
         }
         self.install_frozen_loadout(new_id, resolved.clone()).await;
 
+        // From here addressing is the new session's: the child's name, `session:<old>`, and
+        // any input or message still bound for the old session reach `new_id`.
+        if let Err(e) = store.set_session_successor(m.session, new_id).await {
+            let _ = self.archive_session(new_id, true).await;
+            return Err(format!("restart: {e:#}"));
+        }
+
+        // End the old session for good: its actor stops before its queue could drain into a
+        // fresh turn (what it held is re-addressed below or as its refusals come back), the
+        // turn in flight is cancelled, and it is archived.
+        self.unload_session_only(m.session).await;
+        self.cancel(Cancel {
+            session: m.session,
+            keep: None,
+            scope: CancelScope::Root,
+            reason: crate::CancelReason::default(),
+            hold_queue: false,
+        })
+        .await;
+        self.archive_session(m.session, true).await?;
+        let (old_key, new_key) = (
+            format!("session:{}", m.session),
+            format!("session:{new_id}"),
+        );
+        for w in self.waits.values_mut().filter(|w| w.to == old_key) {
+            w.to.clone_from(&new_key);
+        }
+        self.carry_into_successor(m.session, new_id, cut_turn_from, read_before.as_ref())
+            .await;
+
         if let Some(desk) = row.desk.as_deref() {
             self.rt
                 .publish(crate::DeskSessionRestarted {
@@ -1953,6 +1993,70 @@ impl Message<RestartWithProfiles> for Agents {
             new_session: new_id,
             loadout: resolved,
         })
+    }
+}
+
+impl Agents {
+    /// 245: what `old` still owed its senders when `RestartWithProfiles` replaced it with
+    /// `new` goes to `new`, in acceptance order: every message `old` read in the turn the
+    /// restart cancelled (opened at seq `cut_turn_from`) or while the restart stopped it (not
+    /// in `read_before`), then every message accepted for it and still unread. A message that
+    /// cannot follow (an A2A task scope, a remote sender) fails so its sender sees why.
+    async fn carry_into_successor(
+        &mut self,
+        old: SessionId,
+        new: SessionId,
+        cut_turn_from: Option<i64>,
+        read_before: Option<&HashSet<Uuid>>,
+    ) {
+        let read = self
+            .store
+            .consumed_exchanges(old)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(%old, "restart: consumed exchanges: {e:#}");
+                Vec::new()
+            });
+        for (seq, record) in read {
+            let cut = cut_turn_from.is_some_and(|from| seq >= from)
+                || read_before.is_some_and(|before| !before.contains(&record.receipt.id));
+            if cut && record.receipt.state == PeerMessageState::Consumed {
+                self.carry_one(&record, old, new, true).await;
+            }
+        }
+        let unread = self
+            .store
+            .pending_exchanges(old, u16::MAX)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(%old, "restart: pending exchanges: {e:#}");
+                Vec::new()
+            });
+        for record in unread {
+            self.carry_one(&record, old, new, false).await;
+        }
+    }
+
+    /// [`Self::carry_into_successor`] for one message; `read`: `old` had consumed it.
+    async fn carry_one(&mut self, record: &PeerRecord, old: SessionId, new: SessionId, read: bool) {
+        let id = record.receipt.id;
+        let reply_expected = self.waits.contains_key(&id);
+        let carried = match self.readdress_to_successor(record, old, new, read).await {
+            Ok((record, generation)) => {
+                self.enqueued.insert(id);
+                self.enqueue_peer(record, generation, false, reply_expected)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let Err(reason) = carried else {
+            return;
+        };
+        tracing::info!(%old, %new, %id, "245: message not carried to the restarted session: {reason}");
+        self.enqueued.remove(&id);
+        if !read && let Ok(r) = self.store.fail_exchange(id, &reason).await {
+            self.peer_changed(&r).await;
+        }
     }
 }
 

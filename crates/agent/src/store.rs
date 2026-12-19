@@ -5212,19 +5212,55 @@ impl Store {
         Ok(ids)
     }
 
-    /// The child of `parent` named `name`.
+    /// The child of `parent` named `name`. A child `RestartWithProfiles` replaced
+    /// ([`Self::session_successor`]) is never it: the name belongs to the successor, which
+    /// carries it on; the newest row wins should two still share it.
     pub async fn child_by_name(
         &self,
         parent: SessionId,
         name: &str,
     ) -> anyhow::Result<Option<SessionId>> {
-        let id: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM sessions WHERE parent = ? AND name = ?")
-                .bind(parent.to_string())
-                .bind(name)
+        let id: Option<(String,)> = sqlx::query_as(
+            "SELECT id FROM sessions WHERE parent = ? AND name = ? \
+             AND id NOT IN (SELECT session_id FROM session_successor) \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(parent.to_string())
+        .bind(name)
+        .fetch_optional(&self.read)
+        .await?;
+        id.map(|(s,)| s.parse().context("bad session id"))
+            .transpose()
+    }
+
+    /// 245: record that `RestartWithProfiles` replaced `old` with `new` (node-local
+    /// `session_successor`). From here addressing follows `new`.
+    pub async fn set_session_successor(
+        &self,
+        old: SessionId,
+        new: SessionId,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO session_successor (session_id, successor) VALUES (?1, ?2) \
+             ON CONFLICT(session_id) DO UPDATE SET successor = excluded.successor",
+        )
+        .bind(old.to_string())
+        .bind(new.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 245: the session `RestartWithProfiles` replaced `id` with (one hop), if any.
+    pub async fn session_successor(&self, id: SessionId) -> anyhow::Result<Option<SessionId>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT successor FROM session_successor WHERE session_id = ?")
+                .bind(id.to_string())
                 .fetch_optional(&self.read)
                 .await?;
-        id.map(|(s,)| s.parse().context("bad session id"))
+        row.map(|(s,)| s.parse().context("bad session id"))
             .transpose()
     }
 

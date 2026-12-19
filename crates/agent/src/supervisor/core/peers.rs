@@ -137,6 +137,15 @@ impl Agents {
         reply_expected: bool,
     ) -> Result<(), String> {
         let to = PeerAddress::local(&record.receipt.to).ok_or("recipient is not local")?;
+        // 245: a restarted session is never woken again: what was bound for it (accepted
+        // before the restart, or held while it ran) goes to the session that replaced it.
+        let (record, generation, to) = match self.successor_of(to).await {
+            Some(next) => {
+                let (record, generation) = self.readdress_to_successor(&record, to, next, false).await?;
+                (record, generation, next)
+            }
+            None => (record, generation, to),
+        };
         if !generation.live() {
             return Err(format!(
                 "{}: route revoked before intake",
@@ -263,6 +272,41 @@ impl Agents {
         }
         self.offer_peer(actor, to, input, in_owner_tree);
         Ok(())
+    }
+
+    /// 245: re-address `record`, bound for `old`, to `next` (the session `RestartWithProfiles`
+    /// replaced `old` with), admitted again under the route as it is now, and return it as
+    /// `next`'s record with that route's generation for [`Self::enqueue_peer`]. `consumed`: also
+    /// a message `old` already read in a turn the restart cancelled. Only a local sender's
+    /// unscoped message follows; an A2A task scope stays bound to `old` and is refused.
+    pub(crate) async fn readdress_to_successor(
+        &mut self,
+        record: &PeerRecord,
+        old: SessionId,
+        next: SessionId,
+        consumed: bool,
+    ) -> Result<(PeerRecord, Generation), String> {
+        let id = record.receipt.id;
+        let from = PeerAddress::local(&record.from)
+            .filter(|_| record.request_scope.is_none())
+            .ok_or_else(|| {
+                format!("session:{old} was restarted as session:{next}; this message cannot follow it")
+            })?;
+        self.mirror(from).await;
+        self.mirror(next).await;
+        let generation = self
+            .communication
+            .0
+            .write()
+            .route(from, next)
+            .map_err(|e| e.to_string())?;
+        let moved = self
+            .store
+            .readdress_exchange(id, old, next, generation.revision() as i64, consumed)
+            .await
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or_else(|| format!("message {id} is no longer pending for session:{old}"))?;
+        Ok((moved, generation))
     }
 
     /// The `ask` half of [`Self::enqueue_peer`], off this mailbox; a refusal

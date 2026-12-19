@@ -2259,6 +2259,59 @@ impl Store {
         Ok(Some((record, generation)))
     }
 
+    /// 245: re-address exchange `id` from `from` to `to`, the session `RestartWithProfiles`
+    /// replaced `from` with, admitted again under `generation`. Moves a still-`accepted`,
+    /// unconsumed row; with `consumed`, also one `from` already consumed (back to `accepted`:
+    /// the turn that read it died with the restart). `from`'s transcript keeps its copy.
+    /// `Ok(None)` when the row is not `from`'s to move (gone, settled, parked, elsewhere).
+    pub async fn readdress_exchange(
+        &self,
+        id: Uuid,
+        from: SessionId,
+        to: SessionId,
+        generation: i64,
+        consumed: bool,
+    ) -> anyhow::Result<Option<PeerRecord>> {
+        let ids = id.to_string();
+        let mut tx = self.begin_write().await?;
+        let Some(row) = exchange_in(&mut tx, &ids).await? else {
+            return Ok(None);
+        };
+        let to_sid = to.to_string();
+        let to_key = format!("session:{to}");
+        let fp = fingerprint(&to_key, &row.body, parse_opt(row.reply_to.as_deref())?);
+        let n = sqlx::query(
+            "UPDATE peer_exchanges \
+             SET recipient = ?, recipient_session = ?, session = ?, fingerprint = ?, \
+                 generation = ?, state = 'accepted', history_seq = NULL, updated_at = ? \
+             WHERE id = ? AND recipient_session = ? AND parked = 0 \
+               AND ((state = 'accepted' AND history_seq IS NULL) OR (? AND state = 'consumed'))",
+        )
+        .bind(&to_key)
+        .bind(&to_sid)
+        .bind(&to_sid)
+        .bind(&fp)
+        .bind(generation)
+        .bind(now())
+        .bind(&ids)
+        .bind(from.to_string())
+        .bind(consumed)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if n != 1 {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let row = exchange_in(&mut tx, &ids)
+            .await?
+            .ok_or(CommError::NotFound)?;
+        let mut record = PeerRecord::try_from(row)?;
+        tx.commit().await?;
+        record.files = self.exchange_cards(&ids).await?;
+        Ok(Some(record))
+    }
+
     /// A participant's own sent or received record (50 §5.2 `peer_message`);
     /// `None` for anything `caller` did not send or receive.
     pub async fn peer_record(

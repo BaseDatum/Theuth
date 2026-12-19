@@ -380,6 +380,18 @@ impl Ledger {
         }
     }
 
+    /// 245: an input admitted for `from` goes to `to`, the session `RestartWithProfiles`
+    /// replaced `from` with: `from` owes nothing more, `to` owes it under the same origin,
+    /// input id and inherited chain (a ticket no longer pending admits as automatic).
+    pub fn transfer(&mut self, from: SessionId, to: SessionId, ticket: InputTicket) -> InputTicket {
+        let (origin, input, inherited) = self
+            .sessions
+            .get_mut(&from)
+            .and_then(|e| e.pending.remove(&ticket.id))
+            .unwrap_or((InputOrigin::Automatic, None, 0));
+        self.admit_with(to, origin, input, inherited)
+    }
+
     /// The session's live actor stopped or was unloaded: release any orphaned
     /// pending tickets that will never reach [`InputConsumed`] (returning them
     /// so callers can clean up `new_task_tickets` and network work) and clear

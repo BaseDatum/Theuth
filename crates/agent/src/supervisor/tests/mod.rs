@@ -14,6 +14,7 @@ mod jobs;
 mod peers;
 mod peers_forward;
 mod providers;
+mod restart;
 include!("quiet_children_tests.rs");
 mod role_models;
 mod roster;

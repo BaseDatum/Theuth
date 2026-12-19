@@ -3758,6 +3758,12 @@ impl Session {
         allow_paused: bool,
         ctx: &mut Context<Self, Result<(), String>>,
     ) -> Result<(), String> {
+        // 245: an actor on its way out (`MarkStopping`) opens no turn: a turn there dies with
+        // the actor and takes the message along. Refused, the supervisor re-addresses it
+        // (a restarted session's successor) or fails it so the sender sees.
+        if self.stopping {
+            return Err("session is stopping".into());
+        }
         if m.record.session != self.shared.id {
             return Err(format!(
                 "exchange {} is addressed to {}, not this session",
@@ -12253,6 +12259,10 @@ impl Turn {
             Err(e) => {
                 if matches!(e.downcast_ref::<CommError>(), Some(CommError::Revoked)) {
                     refuse("communication_disabled", true).await;
+                } else if matches!(e.downcast_ref::<CommError>(), Some(CommError::NotFound)) {
+                    // 245: no longer this session's (a restart re-addressed it to its
+                    // successor): the supervisor settles it, never this runner.
+                    refuse("not addressed to this session", false).await;
                 } else {
                     // Not ours, or the store refused: a definite failure the
                     // sender sees, not a suppression it might read as policy.
