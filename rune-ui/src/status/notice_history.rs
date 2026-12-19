@@ -28,7 +28,7 @@ pub const BAR_ANCHOR_KEY: &str = "status/bar";
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let open = s.status.active_popover == Some(StatusPopover::NoticeHistory);
     if !open {
-        return el();
+        return el().key("status/notice-history/host");
     }
     let (_, win_h) = cx.window_size();
     let max_h = (win_h * 0.7).min(420.0).max(160.0);

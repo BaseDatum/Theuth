@@ -140,6 +140,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         slice.rows_version,
         slice.prefix_version,
     );
+    let held_len = s
+        .status
+        .trays
+        .get(session_id)
+        .map_or(0, |tr| tr.held.len());
+    let total_rows = row_count + 1;
     let v_version = (
         (
             slice.rows_version,
@@ -162,6 +168,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
             slice.running,
             cx.system_dark(),
         ),
+        (
+            held_len,
+            slice.activity,
+            slice.status_text.as_deref(),
+            slice.next_steps.len(),
+        ),
     );
 
     let virtual_list = col()
@@ -174,9 +186,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .gap(6.0)
         .growth(GrowthSpec::default())
         .virtual_rows::<State>(
-            row_count,
+            total_rows,
             ESTIMATED_ROW_HEIGHT,
             move |st: &State, i: usize| {
+                if i == row_count {
+                    return Cow::Borrowed("transcript/tail");
+                }
                 st.session
                     .slices
                     .get(&sid_key)
@@ -189,6 +204,40 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
                 let Some(sl) = st.session.slices.get(&sid_build) else {
                     return el().key(format!("session/{sid_build}/row-missing/{i}"));
                 };
+                if i == row_count {
+                    let mut tail = col()
+                        .key(format!("session/{sid_build}/transcript-tail"))
+                        .w_full()
+                        .min_w(0.0)
+                        .pb(24.0)
+                        .gap(6.0);
+                    if let Some(tray) = st.status.trays.get(&sid_build) {
+                        for (idx, held) in tray.held.iter().enumerate() {
+                            tail = tail.child(chrome::view_pending_note(
+                                &mut row_cx,
+                                &sid_build,
+                                idx,
+                                &held.preview,
+                            ));
+                        }
+                    }
+                    if sl.running || sl.activity != SessionActivity::Idle {
+                        tail = tail.child(chrome::view_activity_line(
+                            &mut row_cx,
+                            &sid_build,
+                            sl.activity,
+                            sl.status_text.as_deref(),
+                        ));
+                    } else if !sl.next_steps.is_empty() {
+                        tail = tail.child(chrome::view_next_steps(
+                            &mut row_cx,
+                            &sid_build,
+                            &sl.next_steps,
+                            read_only,
+                        ));
+                    }
+                    return tail;
+                }
                 let Some(row_item) = sl.rows.get(i) else {
                     return el().key(format!("session/{sid_build}/row-oob/{i}"));
                 };
@@ -253,7 +302,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         )
         .virtual_rows_append_only()
         .virtual_rows_version(v_version)
-        .virtual_rows_prefix_version(effective_prefix);
+        .virtual_rows_prefix_version((effective_prefix, row_count));
 
     // Top load-earlier banner/indicator
     let top_header = if slice.loading_older {
@@ -315,42 +364,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     } else {
         el().key(format!("session/{session_id}/top-pad")).h(12.0)
     };
-
-    // Tail widgets inside scroll column: optimistic queued notes, NextSteps, live activity line
-    let mut tail = col()
-        .key(format!("session/{session_id}/transcript-tail"))
-        .w_full()
-        .min_w(0.0)
-        .max_w(col_max_w)
-        .self_center()
-        .px(pad_x)
-        .pt(if row_count > 0 { 6.0 } else { 0.0 })
-        .pb(24.0)
-        .gap(6.0);
-
-    // Optimistic queued messages for this session
-    if let Some(tray) = s.status.trays.get(session_id) {
-        for (idx, held) in tray.held.iter().enumerate() {
-            tail = tail.child(chrome::view_pending_note(cx, session_id, idx, &held.preview));
-        }
-    }
-
-    // Live activity spinner line while the session is running
-    if slice.running || slice.activity != SessionActivity::Idle {
-        tail = tail.child(chrome::view_activity_line(
-            cx,
-            session_id,
-            slice.activity,
-            slice.status_text.as_deref(),
-        ));
-    } else if !slice.next_steps.is_empty() {
-        tail = tail.child(chrome::view_next_steps(
-            cx,
-            session_id,
-            &slice.next_steps,
-            ctx.read_only,
-        ));
-    }
 
     // Empty session state
     let empty_state = if row_count == 0 && slice.loaded && !slice.running {
@@ -443,9 +456,40 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .child(top_header);
 
     if let Some(empty) = empty_state {
+        // Standalone tail when the empty state replaces `virtual_list`.
+        let mut tail = col()
+            .key(format!("session/{session_id}/transcript-tail"))
+            .w_full()
+            .min_w(0.0)
+            .max_w(col_max_w)
+            .self_center()
+            .px(pad_x)
+            .pt(0.0)
+            .pb(24.0)
+            .gap(6.0);
+        if let Some(tray) = s.status.trays.get(session_id) {
+            for (idx, held) in tray.held.iter().enumerate() {
+                tail = tail.child(chrome::view_pending_note(cx, session_id, idx, &held.preview));
+            }
+        }
+        if slice.running || slice.activity != SessionActivity::Idle {
+            tail = tail.child(chrome::view_activity_line(
+                cx,
+                session_id,
+                slice.activity,
+                slice.status_text.as_deref(),
+            ));
+        } else if !slice.next_steps.is_empty() {
+            tail = tail.child(chrome::view_next_steps(
+                cx,
+                session_id,
+                &slice.next_steps,
+                ctx.read_only,
+            ));
+        }
         scroller = scroller.child(empty).child(tail);
     } else {
-        scroller = scroller.child(virtual_list).child(tail);
+        scroller = scroller.child(virtual_list);
     }
 
     // Root transcript stage with overlaid right-edge `Ruler` and floating Jump-to-Latest button.
