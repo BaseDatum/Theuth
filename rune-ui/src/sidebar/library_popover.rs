@@ -796,7 +796,11 @@ fn open_mode_menu(
 /// Render the `"Main"` subview inside `LibraryPopover`.
 fn library_main_view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
-    let now = now_ms();
+    let now = if s.sidebar.store.now_ms > 0 {
+        s.sidebar.store.now_ms
+    } else {
+        now_ms()
+    };
     let q_raw = s.sidebar.library.query.text.trim();
     let q = q_raw.to_lowercase();
     let creating = s.sidebar.library.creating;

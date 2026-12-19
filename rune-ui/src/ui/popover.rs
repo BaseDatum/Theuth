@@ -339,6 +339,7 @@ fn build_popover_layers(
         // Non-modal outside-press dismiss scrim: lets hover pass through and dismisses on click/wheel outside.
         let mut scrim = el()
             .key(format!("{key}/scrim"))
+            .role("popover")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .hover_passes_below()
             .press_focuses_below()

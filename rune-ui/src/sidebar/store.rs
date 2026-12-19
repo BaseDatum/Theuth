@@ -325,6 +325,9 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
 
 /// Prune expired lingering rows and tick relative-time labels; returns `true` when `rows` changed.
 pub fn poll(s: &mut State, now_ms: u64) -> bool {
+    if rune::is_headless() && s.sidebar.store.now_ms > 0 {
+        return false;
+    }
     s.sidebar.store.now_ms = now_ms;
     let pruned = linger::prune_lingering(&mut s.sidebar.store.lingering, now_ms);
     let ticked = if s.sidebar.store.last_tick_ms == 0 {

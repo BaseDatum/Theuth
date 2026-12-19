@@ -468,8 +468,8 @@ fn resize_handle(s: &State, cx: &Cx<State>) -> El {
         .role("separator")
         .orientation(Orientation::Vertical)
         .label("Resize sidebar")
-        .pin(None, Some(0.0), Some(-4.0), Some(0.0))
-        .w(8.0)
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+        .w(6.0)
         .center()
         .focusable(true)
         .hover_group()
@@ -776,13 +776,17 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         top_nav = top_nav.child(desks_el);
     }
 
-    // ── Flexible Scrollable Middle (`grow(1.0).min_h(0.0)`) ──
+    // ── Flexible Scrollable Middle (`SidebarContent`: nav + decks + desks + virtualized chats) ──
     let sessions_wrap = col()
         .key("sidebar/sessions-wrap")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(crate::sidebar::session_list::session_list(s, cx));
+        .child(crate::sidebar::session_list::session_list_with_header(
+            s,
+            cx,
+            Some(top_nav),
+        ));
 
     // ── Pinned Bottom Footer (Settings + version + update dot) ──
     let settings_active = active_stub == Some("settings");
@@ -838,7 +842,6 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .min_h(0.0)
         .child(header)
-        .child(top_nav)
         .child(sessions_wrap);
 
     if let Some(bar) = crate::sidebar::select_bar::select_bar(s, cx) {
@@ -949,7 +952,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
     let inbox_active = active_stub == Some("inbox");
     let mut inbox_icon = el()
         .key("sidebar/rail/inbox/icon")
-        .size(18.0, 18.0)
+        .size(36.0, 36.0)
         .center()
         .child(icons::bird(18.0, icon_col(inbox_active)).group_color(t.foreground));
     if let Some(badge) = attention_badge(s, cx, true) {

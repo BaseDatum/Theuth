@@ -87,15 +87,12 @@ pub fn attention_badge(s: &State, cx: &mut Cx<State>, compact: bool) -> Option<E
     let label = count.to_string();
 
     if compact {
-        // Mirrors `ICON_COUNT` in `Rail.tsx`:
-        // `pointer-events-none absolute -top-1.5 -right-1.5 flex h-3 min-w-3 items-center
-        //  justify-center rounded-full bg-danger px-0.5 text-[10px] leading-none font-semibold
-        //  text-primary-foreground tabular-nums ring-2 ring-sidebar`
-        // Rune's `.border(2.0, ...)` draws inside the box, so `h(16.0)`/`min_w(16.0)` with
-        // `-8.0` offsets preserves the exact 12 pt inner pill + 2 pt outer ring geometry.
+        // Mirrors `ICON_COUNT` in `Rail.tsx`, positioned at the top-right corner of the 36x36
+        // rail button (`(36-18)/2 - 8 = 1pt` inset from button edges) so it stays strictly inside
+        // its parent rect with zero overflow while landing on the exact same pixel over the icon.
         Some(
             el().key("sidebar/rail/attention-badge")
-                .pin(None, Some(-8.0), Some(-8.0), None)
+                .pin(None, Some(1.0), Some(1.0), None)
                 .h(16.0)
                 .min_w(16.0)
                 .px(4.0)

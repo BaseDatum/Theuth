@@ -730,7 +730,6 @@ pub fn dropdown_menu_sub(
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(spacer())
         .child(icons::chevron_right(16.0, t.muted_foreground));
 
     if props.disabled {

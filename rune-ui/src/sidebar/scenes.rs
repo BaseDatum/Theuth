@@ -9,12 +9,16 @@ use std::collections::BTreeMap;
 use crate::app::State;
 use crate::new_chat::pickers::{Lens, MAIN_ID};
 use crate::sidebar::app_sidebar::SIDEBAR_WIDTH_DEFAULT;
+use crate::sidebar::library_popover::UserTerminalItem;
+use crate::sidebar::rail::RailPopoverKind;
+use crate::sidebar::session_menu::SessionMenuTarget;
 use crate::sidebar::store::{LiveActivity, PendingCounts};
 use crate::wire::types::{
     AgentCoverage, AgentInfo, AgentState, AgentStatus, AgentSummary, AttentionItem, AttentionKind,
-    AttentionLane, Budget, ChildCost, CostBucket, CostScope, DeckPin, DeckSummary,
-    DecksRuntimeState, MemoryMode, Money, Project, ProjectStyle, Retention, RosterAgentFile,
-    SessionActivity, SessionActivityState, SessionCost, SessionKind, SessionSummary, TokenTotals,
+    AttentionLane, Binding, Budget, ChildCost, CostBucket, CostScope, DeckPin, DeckSummary,
+    DecksRuntimeState, DocKind, DocSummary, MemoryMode, Money, Project, ProjectStyle, Retention,
+    RosterAgentFile, SessionActivity, SessionActivityState, SessionCost, SessionKind,
+    SessionSummary, TokenTotals,
 };
 
 /// Fixed wall clock for deterministic relative timestamps (`2025-10-15T16:00:00Z`).
@@ -364,10 +368,21 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
             None,
         ),
         make_session(
+            "sess-03b",
+            "Regenerate Lucide icon pack from source",
+            Some("rune-port"),
+            "2025-10-15T15:25:00Z",
+            false,
+            false,
+            false,
+            None,
+            None,
+        ),
+        make_session(
             "sess-04",
             "Surface 2 parity checklist",
             Some("theuth"),
-            "2025-10-15T14:20:00Z",
+            "2025-10-15T10:20:00Z",
             false,
             true,
             false,
@@ -378,7 +393,7 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
             "sess-05",
             "Liquid glass vibrancy tokens",
             Some("rune-port"),
-            "2025-10-15T11:30:00Z",
+            "2025-10-15T09:30:00Z",
             false,
             true,
             false,
@@ -389,7 +404,7 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
             "sess-06",
             "Fix macOS traffic-light header clearance",
             Some("theuth"),
-            "2025-10-15T13:10:00Z",
+            "2025-10-15T11:10:00Z",
             false,
             false,
             false,
@@ -433,7 +448,7 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
             "sess-10",
             "Quick regex for OpenRPC schemas",
             None,
-            "2025-10-15T15:10:00Z",
+            "2025-10-15T11:30:00Z",
             false,
             false,
             false,
@@ -702,6 +717,46 @@ fn seed_sidebar_fixtures(s: &mut State, open: bool, rail_enabled: bool) {
         },
     ];
 
+    // ── Library Docs & Recent Terminals ──
+    s.sidebar.library.docs = vec![
+        DocSummary {
+            binding: Binding::Note,
+            bytes: 4_820,
+            created_ms: (SCENE_NOW_MS - 7_200_000) as i64,
+            id: "doc-note-01".to_owned(),
+            kind: DocKind::Note,
+            project: Some("rune-port".to_owned()),
+            title: "Surface 2 Integration Notes".to_owned(),
+            updated_ms: (SCENE_NOW_MS - 300_000) as i64,
+        },
+        DocSummary {
+            binding: Binding::Whiteboard,
+            bytes: 12_400,
+            created_ms: (SCENE_NOW_MS - 86_400_000) as i64,
+            id: "doc-wb-01".to_owned(),
+            kind: DocKind::Whiteboard,
+            project: Some("theuth".to_owned()),
+            title: "Sidebar Layout & Popover Flows".to_owned(),
+            updated_ms: (SCENE_NOW_MS - 1_800_000) as i64,
+        },
+        DocSummary {
+            binding: Binding::Note,
+            bytes: 2_140,
+            created_ms: (SCENE_NOW_MS - 172_800_000) as i64,
+            id: "doc-note-02".to_owned(),
+            kind: DocKind::Note,
+            project: Some("research".to_owned()),
+            title: "Mineral Palette Contrast Audit".to_owned(),
+            updated_ms: (SCENE_NOW_MS - 18_000_000) as i64,
+        },
+    ];
+    s.sidebar.library.user_terminals = vec![UserTerminalItem {
+        shell: "/bin/zsh".to_owned(),
+        engine: "local".to_owned(),
+        name: "rune-ui build".to_owned(),
+        created_ms: SCENE_NOW_MS - 900_000,
+    }];
+
     // Build virtualized rows so `session_list` renders immediately on frame 1.
     crate::sidebar::store::rebuild_rows(s);
 }
@@ -721,4 +776,42 @@ pub fn scene_sidebar_open_dark(s: &mut State) {
 /// Light-mode desktop scene with the sidebar collapsed into the 56 pt icon rail.
 pub fn scene_sidebar_rail(s: &mut State) {
     seed_sidebar_fixtures(s, false, true);
+}
+
+/// Expanded sidebar with multi-selection active and `SelectBar` visible at the bottom.
+pub fn scene_sidebar_select_bar(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.sidebar.list.selected_ids.insert("sess-04".to_owned());
+    s.sidebar.list.selected_ids.insert("sess-06".to_owned());
+    s.sidebar.list.selected_ids.insert("sess-10".to_owned());
+    s.sidebar.list.anchor_id = Some("sess-04".to_owned());
+}
+
+/// Expanded sidebar with `SessionMenu` context dropdown open for the top active session.
+pub fn scene_sidebar_session_menu(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.sidebar.menu.open_target = Some(SessionMenuTarget {
+        session_id: "sess-01".to_owned(),
+        anchor_key: "sidebar/menu-btn/active:sess-01".to_owned(),
+        pointer_rect: None,
+    });
+}
+
+/// Collapsed 56 pt icon rail with the `Active` section popover open beside the rail.
+pub fn scene_sidebar_rail_popover(s: &mut State) {
+    seed_sidebar_fixtures(s, false, true);
+    s.sidebar.rail.open_popover = Some(RailPopoverKind::Active);
+    s.sidebar.rail.pinned_open = true;
+}
+
+/// Expanded sidebar with the `LibraryPopover` open showing New actions and recent items.
+pub fn scene_sidebar_library(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.sidebar.library.open = true;
+}
+
+/// Expanded sidebar with the `Spaces` (Workspace switcher) popover open.
+pub fn scene_sidebar_spaces(s: &mut State) {
+    seed_sidebar_fixtures(s, true, true);
+    s.sidebar.spaces.popover_open = true;
 }

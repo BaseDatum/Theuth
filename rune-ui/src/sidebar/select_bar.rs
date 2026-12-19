@@ -8,7 +8,7 @@ use rune::{Cx, El, Tx, col, row, text};
 use crate::app::{Route, State, navigate};
 use crate::icons;
 use crate::sidebar::store::{rebuild_rows, refresh_sessions};
-use crate::theme::{text_sm, tok, weight};
+use crate::theme::{text_xs, tok, weight};
 use crate::ui::{
     ButtonProps, ButtonSize, ButtonVariant, DialogFooterProps, DialogProps, button_with,
     dialog_description, dialog_footer, dialog_header, dialog_title, dialog_with,
@@ -169,6 +169,7 @@ pub fn select_bar(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .key(format!("{SELECT_BAR_KEY}/archive"))
             .disabled(busy),
     )
+    .px(8.0)
     .on_press(move |s: &mut State, _tx: &mut Tx| {
         run_bulk_archive(s, target_archived);
     });
@@ -180,6 +181,7 @@ pub fn select_bar(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .key(format!("{SELECT_BAR_KEY}/delete"))
             .disabled(busy),
     )
+    .px(8.0)
     .on_press(|s: &mut State, _tx: &mut Tx| {
         s.sidebar.list.bulk_delete_open = true;
     });
@@ -191,14 +193,14 @@ pub fn select_bar(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .label("Selected chats actions")
             .w_full()
             .h(40.0)
-            .px(10.0)
+            .px(8.0)
             .gap(2.0)
             .items_center()
             .fill(t.sidebar)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.sidebar_border)
             .child(
                 text(format!("{count} selected"))
-                    .font(text_sm(weight::NORMAL))
+                    .font(text_xs(weight::MEDIUM))
                     .color(t.sidebar_foreground)
                     .pl(2.0)
                     .grow(1.0)

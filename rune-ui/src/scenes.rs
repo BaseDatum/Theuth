@@ -26,7 +26,27 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         "sidebar-open-dark",
         crate::sidebar::scenes::scene_sidebar_open_dark,
     ),
+    (
+        "sidebar-select-bar",
+        crate::sidebar::scenes::scene_sidebar_select_bar,
+    ),
+    (
+        "sidebar-session-menu",
+        crate::sidebar::scenes::scene_sidebar_session_menu,
+    ),
     ("sidebar-rail", crate::sidebar::scenes::scene_sidebar_rail),
+    (
+        "sidebar-rail-popover",
+        crate::sidebar::scenes::scene_sidebar_rail_popover,
+    ),
+    (
+        "sidebar-library",
+        crate::sidebar::scenes::scene_sidebar_library,
+    ),
+    (
+        "sidebar-spaces",
+        crate::sidebar::scenes::scene_sidebar_spaces,
+    ),
 ];
 
 /// Default colour polarity for each scene when `--theme` is not passed on the command line.
@@ -42,7 +62,12 @@ pub fn default_theme_for_scene(name: &str) -> Option<&'static str> {
         | "new-chat-offline"
         | "model-menu-open"
         | "sidebar-open"
-        | "sidebar-rail" => Some("light"),
+        | "sidebar-select-bar"
+        | "sidebar-session-menu"
+        | "sidebar-rail"
+        | "sidebar-rail-popover"
+        | "sidebar-library"
+        | "sidebar-spaces" => Some("light"),
         _ => None,
     }
 }

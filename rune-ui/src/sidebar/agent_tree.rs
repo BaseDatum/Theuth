@@ -227,6 +227,10 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
     if s.sidebar.tree.expanded_roots.is_empty() {
         return false;
     }
+    if rune::is_headless() && s.sidebar.store.now_ms > 0 {
+        s.sidebar.tree.now_ms = s.sidebar.store.now_ms;
+        return false;
+    }
 
     let Some(step_ms) = ago_step_ms(s, now_ms) else {
         return false;

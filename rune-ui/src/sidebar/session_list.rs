@@ -507,18 +507,44 @@ fn render_row(s: &State, t: Tok, dark: bool, row_item: &Row) -> El {
 /// `select_bar` footer are mounted once at the sidebar root by `app_sidebar.rs` (avoiding
 /// duplicate keys under `strict_keys(true)`).
 pub fn session_list(s: &State, cx: &mut Cx<State>) -> El {
+    session_list_with_header(s, cx, None)
+}
+
+/// Unified `SidebarContent` scroll container holding an optional leading nav/desks block above the
+/// `"N running elsewhere"` banner and virtualized session rows (`AppSidebar.tsx:530-642`).
+pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Option<El>) -> El {
     let t = *tok(cx);
     let dark = cx.system_dark();
 
-    let mut root = col()
-        .key("sidebar/session-list")
+    let mut scroller = col()
+        .key(SESSION_LIST_SCROLL_KEY)
         .w_full()
         .min_w(0.0)
         .grow(1.0)
-        .min_h(0.0);
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut State, pos: ScrollPos, tx: &mut Tx| {
+            // Only record user-driven scrolling; ignore `ScrollSource::Programmatic`
+            // (emitted by `restore_scroll_for_space`) and `ScrollSource::None` (initial mount).
+            if matches!(
+                pos.source,
+                ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
+            ) {
+                let space_id = current_space_key(s);
+                s.sidebar
+                    .list
+                    .scroll_by_space
+                    .insert(space_id, pos.offset[1].max(0.0));
+            }
+            tx.live_only();
+        });
+
+    if let Some(hdr) = header {
+        scroller = scroller.child(hdr);
+    }
 
     if s.sidebar.store.running_elsewhere > 0 {
-        root = root.child(running_elsewhere_banner(
+        scroller = scroller.child(running_elsewhere_banner(
             s,
             cx,
             t,
@@ -535,7 +561,7 @@ pub fn session_list(s: &State, cx: &mut Cx<State>) -> El {
         empty_view(s, cx, t)
     } else {
         let rows_version = s.sidebar.store.rows_version;
-        let virtual_stack = col()
+        col()
             .key("sidebar/session-list-rows")
             .w_full()
             .min_w(0.0)
@@ -557,34 +583,16 @@ pub fn session_list(s: &State, cx: &mut Cx<State>) -> El {
                     None => el().h(ESTIMATED_ROW_HEIGHT),
                 },
             )
-            .virtual_rows_version(rows_version);
-
-        col()
-            .key(SESSION_LIST_SCROLL_KEY)
-            .w_full()
-            .min_w(0.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .on_scroll_offset_state(|s: &mut State, pos: ScrollPos, tx: &mut Tx| {
-                // Only record user-driven scrolling; ignore `ScrollSource::Programmatic`
-                // (emitted by `restore_scroll_for_space`) and `ScrollSource::None` (initial mount).
-                if matches!(
-                    pos.source,
-                    ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
-                ) {
-                    let space_id = current_space_key(s);
-                    s.sidebar
-                        .list
-                        .scroll_by_space
-                        .insert(space_id, pos.offset[1].max(0.0));
-                }
-                tx.live_only();
-            })
-            .child(virtual_stack)
+            .virtual_rows_version(rows_version)
     };
 
-    root.child(body)
+    col()
+        .key("sidebar/session-list")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .child(scroller.child(body))
 }
 
 /// Restore the remembered scroll position for `space_id` (or `0.0` when unseen).

@@ -747,8 +747,8 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
         .focus_group_axis(FocusGroupAxis::Vertical)
         .focus_group_wrap(true)
         .no_focus_follows()
-        .min_w(192.0) // w-48
-        .max_w(260.0)
+        .min_w(260.0)
+        .max_w(288.0)
         .min_h(0.0)
         .child(scroll);
 
@@ -764,7 +764,7 @@ pub fn session_menu_portal(s: &State, cx: &mut Cx<State>) -> El {
         .side_offset(side_offset)
         .collision_padding(8.0)
         .width(None)
-        .max_width(260.0)
+        .max_width(288.0)
         .padding(0.0)
         .modal(true)
         .a11y_label("Chat options")

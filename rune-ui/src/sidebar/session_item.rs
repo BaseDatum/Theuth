@@ -303,10 +303,16 @@ fn activity_glyph(activity: LiveActivity, t: Tok) -> Option<El> {
         LiveActivity::Idle => return None,
         LiveActivity::Harvesting => (harvest_indicator(14.0, t.status_info_fg), "Harvesting"),
         LiveActivity::Thinking => (thinking_indicator(14.0, t.status_info_fg), "Thinking"),
-        LiveActivity::Reasoning => (icons::brain(14.0, t.status_success_fg), "Reasoning"),
-        LiveActivity::Streaming => (icons::pencil_line(14.0, t.status_success_fg), "Replying"),
+        LiveActivity::Reasoning => (
+            crate::sidebar::indicators::animate_pulse(icons::brain(14.0, t.status_success_fg)),
+            "Reasoning",
+        ),
+        LiveActivity::Streaming => (
+            crate::sidebar::indicators::animate_pulse(icons::pencil_line(14.0, t.status_success_fg)),
+            "Replying",
+        ),
         LiveActivity::Tool => (
-            icons::wrench(14.0, t.status_success_fg),
+            crate::sidebar::indicators::animate_pulse(icons::wrench(14.0, t.status_success_fg)),
             "Running a tool",
         ),
         LiveActivity::Waiting => (
@@ -368,7 +374,7 @@ fn pending_indicators(pending: &PendingCounts, t: Tok) -> Option<El> {
             format!("{} background jobs", pending.jobs)
         };
         strip = strip.child(pending_badge(
-            icons::cog(12.0, t.status_success_fg),
+            icons::cog(12.0, t.status_success_fg).looping(rune::LoopSpec::rotation(3.0)),
             pending.jobs,
             t.status_success_fg,
             tip,
