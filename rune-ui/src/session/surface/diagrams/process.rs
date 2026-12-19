@@ -11,6 +11,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use rune::{Align, Cx, El, LineCap, Path, Shape, col};
 
 use crate::app::State;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 use crate::theme::{Tok, tok, weight};
 
 use super::graph::{
@@ -27,15 +28,25 @@ use super::graph::{
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
-    let t = tok(cx);
-    match kind {
-        "Loop" => render_loop(s, t, props, key),
-        "Layers" => render_layers(s, t, props, key),
-        "Journey" => render_journey(s, t, props, key),
-        "Fishbone" => render_fishbone(s, t, props, key),
-        "Swimlane" => render_swimlane(s, t, props, key),
-        _ => empty_state(&format!("Unsupported process diagram kind: {kind}"), t, key),
-    }
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
+    let active_hash = active_unit(s, key).map(str_hash);
+    rune::memo(
+        format!("{key}/memo"),
+        (kind, props_hash, dark, active_hash),
+        || {
+            let t = tok(cx);
+            let inner = match kind {
+                "Loop" => render_loop(s, t, props, key),
+                "Layers" => render_layers(s, t, props, key),
+                "Journey" => render_journey(s, t, props, key),
+                "Fishbone" => render_fishbone(s, t, props, key),
+                "Swimlane" => render_swimlane(s, t, props, key),
+                _ => empty_state(&format!("Unsupported process diagram kind: {kind}"), t, key),
+            };
+            col().child(inner)
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------

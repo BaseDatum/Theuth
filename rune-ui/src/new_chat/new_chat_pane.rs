@@ -267,55 +267,117 @@ fn create_options(
     let allow_memory = native && s.new_chat.endless_supported;
     let allow_profiles = native;
 
-    let mut opts_row = row()
-        .key("new-chat/options-row")
-        .w_full()
-        .min_h(28.0)
-        .flex_wrap()
-        .items_center()
-        .justify_center()
-        .gap(4.0);
+    let build = |cx: &mut Cx<State>, syncing_note: Option<String>| -> El {
+        let mut opts_row = row()
+            .key("new-chat/options-row")
+            .w_full()
+            .min_h(28.0)
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(4.0);
 
-    if allow_private {
+        if allow_private {
+            opts_row = opts_row
+                .child(private_toggle(s, cx, priv_on))
+                .child(row_sep(cx));
+        }
+
+        if allow_memory {
+            opts_row = opts_row.child(mode_picker(s, cx)).child(row_sep(cx));
+        }
+
         opts_row = opts_row
-            .child(private_toggle(s, cx, priv_on))
-            .child(row_sep(cx));
+            .child(project_picker(s, cx))
+            .child(harness_picker(s, cx))
+            .child(machine_picker(s, cx));
+
+        if allow_profiles {
+            opts_row = opts_row.child(new_chat_profile_menu(s, cx));
+        }
+
+        let mut block = col()
+            .w_full()
+            .max_w(768.0)
+            .px(16.0)
+            .mt(8.0)
+            .child(opts_row);
+
+        if allow_memory {
+            block = block.child(mode_info(s, cx));
+        }
+
+        if let Some(note) = syncing_note {
+            block = block.child(syncing_note_banner(note, cx));
+        }
+
+        if allow_private && priv_on {
+            block = block.child(private_notice_card(s, cx));
+        }
+
+        block
+    };
+
+    if rune::is_headless() {
+        return build(cx, syncing_note).key("new-chat/create-options");
     }
 
-    if allow_memory {
-        opts_row = opts_row.child(mode_picker(s, cx)).child(row_sep(cx));
-    }
+    let any_transient = s.pickers.create_project_open
+        || s.pickers.style_dialog_project.is_some()
+        || s.pickers.browse_open
+        || s.pickers.mode_info_open
+        || s.ui.is_open(crate::new_chat::pickers::PROJECT_MENU_KEY)
+        || s.ui.is_open(crate::new_chat::pickers::HARNESS_MENU_KEY)
+        || s.ui.is_open(crate::new_chat::pickers::NODE_MENU_KEY)
+        || s.ui.is_open(crate::new_chat::pickers::FOLDER_MENU_KEY)
+        || s.ui.is_open(crate::new_chat::pickers::PROFILE_MENU_KEY);
 
-    opts_row = opts_row
-        .child(project_picker(s, cx))
-        .child(harness_picker(s, cx))
-        .child(machine_picker(s, cx));
+    let memo_ver: u64 = if any_transient {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CREATE_OPTS_NONCE: AtomicU64 = AtomicU64::new(1);
+        CREATE_OPTS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0xC8EA_7E09u64.hash(&mut h);
+        cx.system_dark().hash(&mut h);
+        native.hash(&mut h);
+        priv_on.hash(&mut h);
+        allow_private.hash(&mut h);
+        allow_memory.hash(&mut h);
+        allow_profiles.hash(&mut h);
+        syncing_note.hash(&mut h);
+        s.new_chat.opening.hash(&mut h);
+        s.new_chat.private_acknowledged.hash(&mut h);
+        s.pickers.private_acknowledged.hash(&mut h);
+        s.pickers.opening.hash(&mut h);
+        s.pickers.project_override.hash(&mut h);
+        s.pickers.preset_project.hash(&mut h);
+        s.pickers.memory_override.hash(&mut h);
+        s.pickers.harness.hash(&mut h);
+        s.pickers.profiles.hash(&mut h);
+        s.pickers.engine.hash(&mut h);
+        s.pickers.cwd.hash(&mut h);
+        s.pickers.local_engine_mode.hash(&mut h);
+        s.pickers.active_lens_id.hash(&mut h);
+        s.pickers.projects.len().hash(&mut h);
+        s.pickers.projects_loaded.hash(&mut h);
+        s.pickers.project_styles.len().hash(&mut h);
+        s.pickers.acp_entries.len().hash(&mut h);
+        s.pickers.mesh_loaded.hash(&mut h);
+        s.pickers.mesh.as_ref().map(|m| m.peers.len()).hash(&mut h);
+        s.pickers.peer_sync.len().hash(&mut h);
+        s.pickers.capabilities.endless_supported.hash(&mut h);
+        s.pickers.capabilities.log_supported.hash(&mut h);
+        s.pickers.capabilities.private_supported.hash(&mut h);
+        s.pickers.compactor_label().hash(&mut h);
+        s.ui.version().hash(&mut h);
+        h.finish() | (1u64 << 63)
+    };
 
-    if allow_profiles {
-        opts_row = opts_row.child(new_chat_profile_menu(s, cx));
-    }
-
-    let mut block = col()
-        .key("new-chat/create-options")
-        .w_full()
-        .max_w(768.0)
-        .px(16.0)
-        .mt(8.0)
-        .child(opts_row);
-
-    if allow_memory {
-        block = block.child(mode_info(s, cx));
-    }
-
-    if let Some(note) = syncing_note {
-        block = block.child(syncing_note_banner(note, cx));
-    }
-
-    if allow_private && priv_on {
-        block = block.child(private_notice_card(s, cx));
-    }
-
-    block
+    rune::memo("new-chat/create-options", memo_ver, || {
+        build(cx, syncing_note)
+    })
 }
 
 /// Whole new-chat route view (`NewChat` / `NewChatPane` in `NewChatPane.tsx`).
@@ -351,6 +413,32 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
         .new_chat
         .syncing_target_note(sel.engine.as_deref(), priv_on);
 
+    let compact = is_compact(s, cx);
+    let hero = rune::memo(
+        "new-chat/hero",
+        (cx.system_dark(), compact, cx.is_reduced_motion()),
+        || {
+            col()
+                .w_full()
+                .items_center()
+                .child(eclipse_mark(cx, 64.0, 24.0).mb(20.0))
+                .child(
+                    text("Where should we begin?")
+                        .key("new-chat/headline")
+                        .role("heading")
+                        .level(1)
+                        .font(TextStyle::new(28.0, 600.0).lh(36.0))
+                        .color(t.foreground)
+                        .align(Align::Center)
+                        .w_full()
+                        .max_w(768.0)
+                        .px(16.0)
+                        .wrap()
+                        .mb(24.0),
+                )
+        },
+    );
+
     let center_body = col()
         .key("new-chat/body")
         .role("main")
@@ -361,21 +449,7 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
         .justify_center()
         .items_center()
         .pb(96.0)
-        .child(eclipse_mark(cx, 64.0, 24.0).mb(20.0))
-        .child(
-            text("Where should we begin?")
-                .key("new-chat/headline")
-                .role("heading")
-                .level(1)
-                .font(TextStyle::new(28.0, 600.0).lh(36.0))
-                .color(t.foreground)
-                .align(Align::Center)
-                .w_full()
-                .max_w(768.0)
-                .px(16.0)
-                .wrap()
-                .mb(24.0),
-        )
+        .child(hero)
         .child(if is_unavailable {
             unavailable(cx)
         } else {
@@ -397,7 +471,6 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(center_body);
 
     // Mount header overlays at the new-chat root so they escape the 52px header bounds.
-    let compact = is_compact(s, cx);
     if compact {
         let nav = show_nav(s, cx);
         if let Some(pop) = header_menu_popover(s, cx, nav) {

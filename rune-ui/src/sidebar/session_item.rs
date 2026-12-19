@@ -24,7 +24,7 @@ use crate::sidebar::session_menu::{SessionMenuTarget, close_session_menu, open_s
 use crate::sidebar::session_meta_chips::{
     format_relative_last_active, parse_iso_ms, session_meta_chips,
 };
-use crate::sidebar::session_tree::{Row, is_session_running, open_target, row_machine_name};
+use crate::sidebar::session_tree::{Row, is_session_running, row_machine_name};
 use crate::sidebar::store::{LiveActivity, PendingCounts, refresh_sessions};
 use crate::theme::{Tok, font, text_px, text_sm, weight};
 use crate::ui::{control_ring_color, shadow_xs};
@@ -230,47 +230,43 @@ struct SubagentCounts {
 }
 
 fn subagent_counts(s: &State, root_id: &str) -> SubagentCounts {
-    let sessions = &s.sidebar.store.sessions;
-    let mut queue: Vec<&str> = vec![root_id];
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    visited.insert(root_id);
+    let descendants = s.sidebar.store.index.subtree(root_id);
+    if descendants.is_empty() {
+        return SubagentCounts {
+            total: 0,
+            running: 0,
+            waiting_approval: false,
+        };
+    }
 
+    let sessions = &s.sidebar.store.sessions;
     let mut total = 0usize;
     let mut running = 0usize;
     let mut waiting_approval = false;
 
-    let mut head = 0usize;
-    while head < queue.len() {
-        let parent_id = queue[head];
-        head += 1;
-        for cand in sessions {
-            if cand.archived || cand.kind == SessionKind::Advisor {
-                continue;
-            }
-            if cand.parent.as_deref() != Some(parent_id) {
-                continue;
-            }
-            if !visited.insert(cand.id.as_str()) {
-                continue;
-            }
-            total += 1;
-            let obs_state = cand.observed.as_ref().map(|o| o.state);
-            let is_wait = obs_state == Some(ObservedState::RequiresAction)
-                || s.sidebar
-                    .store
-                    .pending
-                    .get(&cand.id)
-                    .is_some_and(|p| p.approvals + p.asks > 0);
-            let is_run = is_wait
-                || obs_state == Some(ObservedState::Running)
-                || is_session_running(cand, &s.sidebar.store.activities, &s.sidebar.store.pending);
-            if is_run {
-                running += 1;
-            }
-            if is_wait {
-                waiting_approval = true;
-            }
-            queue.push(cand.id.as_str());
+    for child_id in descendants {
+        let Some(cand) = s.sidebar.store.index.get(child_id, sessions) else {
+            continue;
+        };
+        if cand.archived || cand.kind == SessionKind::Advisor {
+            continue;
+        }
+        total += 1;
+        let obs_state = cand.observed.as_ref().map(|o| o.state);
+        let is_wait = obs_state == Some(ObservedState::RequiresAction)
+            || s.sidebar
+                .store
+                .pending
+                .get(&cand.id)
+                .is_some_and(|p| p.approvals + p.asks > 0);
+        let is_run = is_wait
+            || obs_state == Some(ObservedState::Running)
+            || is_session_running(cand, &s.sidebar.store.activities, &s.sidebar.store.pending);
+        if is_run {
+            running += 1;
+        }
+        if is_wait {
+            waiting_approval = true;
         }
     }
 
@@ -572,7 +568,12 @@ pub fn session_item_row(
 ) -> El {
     let row_key = row_key_for(session_id, in_active);
 
-    let Some(sess) = s.sidebar.store.sessions.iter().find(|x| x.id == session_id) else {
+    let Some(sess) = s
+        .sidebar
+        .store
+        .index
+        .get(session_id, &s.sidebar.store.sessions)
+    else {
         return el().key(format!("sidebar/row/{row_key}")).w_full().h(0.0);
     };
 
@@ -784,7 +785,7 @@ pub fn session_item_row(
             if !s.sidebar.list.selected_ids.is_empty() {
                 apply_selection(s, &sid_press, false, true);
             } else {
-                let target = open_target(&sid_press, &s.sidebar.store.sessions).to_owned();
+                let target = s.sidebar.store.index.open_target(&sid_press).to_owned();
                 navigate(s, Route::Session(target), tx);
             }
         })

@@ -4,17 +4,20 @@
 //! every model whenever the query is non-empty, Favorites group first, inline effort chips under
 //! the active model row, star toggle (`Alt+Enter` or star button), and `QuietModelTrigger`.
 
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row,
-    spacer, text, text_input,
+    Color, Cursor, Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col,
+    el, row, spacer, text, text_input,
 };
 
 use crate::app::State;
 use crate::icons;
-use crate::theme::tok;
+use crate::theme::{Tok, tok};
 use crate::wire::types::ModelInfo;
 
 use super::ModelPickerState;
@@ -658,8 +661,10 @@ pub fn model_picker(s: &State, cx: &mut Cx<State>, props: ModelPickerProps) -> E
         )
     };
 
+    let use_virtual = !rune::is_headless() && view.rows.len() > 16;
     let mut list_body = col().w_full();
 
+    if !use_virtual {
     // Loading / error feedback when catalog has not arrived yet.
     if props.loading && props.models.is_empty() {
         list_body = list_body.child(
@@ -1213,6 +1218,903 @@ pub fn model_picker(s: &State, cx: &mut Cx<State>, props: ModelPickerProps) -> E
             }
             list_body = list_body.child(grp);
         }
+    }
+    }
+
+    if use_virtual {
+        #[allow(dead_code)]
+        enum FlatItem {
+            Heading {
+                key: String,
+                label: String,
+            },
+            Favorite {
+                key: String,
+                value: String,
+                model: ModelInfo,
+                current: bool,
+                highlighted: bool,
+            },
+            Current {
+                key: String,
+                value: String,
+                id: String,
+                name: String,
+                provider: Option<String>,
+                has_efforts: bool,
+            },
+            NoneRow {
+                key: String,
+                label: String,
+                current: bool,
+            },
+            Back {
+                key: String,
+            },
+            Provider {
+                key: String,
+                value: String,
+                id: String,
+                count: usize,
+                current: bool,
+                highlighted: bool,
+            },
+            Model {
+                key: String,
+                value: String,
+                model: ModelInfo,
+                current: bool,
+                favorite: bool,
+                highlighted: bool,
+            },
+            SearchModel {
+                key: String,
+                value: String,
+                model: ModelInfo,
+                current: bool,
+                favorite: bool,
+                highlighted: bool,
+            },
+            Chips {
+                key: String,
+                slot_key: String,
+            },
+            Empty {
+                key: String,
+            },
+        }
+
+        impl FlatItem {
+            fn key(&self) -> &str {
+                match self {
+                    Self::Heading { key, .. }
+                    | Self::Favorite { key, .. }
+                    | Self::Current { key, .. }
+                    | Self::NoneRow { key, .. }
+                    | Self::Back { key }
+                    | Self::Provider { key, .. }
+                    | Self::Model { key, .. }
+                    | Self::SearchModel { key, .. }
+                    | Self::Chips { key, .. }
+                    | Self::Empty { key } => key.as_str(),
+                }
+            }
+        }
+
+        let has_chips = props
+            .effort
+            .as_ref()
+            .is_some_and(|e| !e.levels.is_empty() && !awaiting);
+        let mut flat: Vec<FlatItem> = Vec::with_capacity(view.rows.len() + 4);
+        let mut v_cursor = 0usize;
+
+        // 1. Favorites (Providers mode)
+        if view.mode == PickerMode::Providers {
+            let favs: Vec<&Row> = view
+                .rows
+                .iter()
+                .filter(|r| matches!(r, Row::Favorite { .. }))
+                .collect();
+            if !favs.is_empty() {
+                flat.push(FlatItem::Heading {
+                    key: format!("{prefix}/hdr-favorites"),
+                    label: "Favorites".to_owned(),
+                });
+                for r in favs {
+                    if let Row::Favorite {
+                        value,
+                        model,
+                        current,
+                    } = r
+                    {
+                        let is_hi = v_cursor == clamped_hi;
+                        v_cursor += 1;
+                        flat.push(FlatItem::Favorite {
+                            key: format!("{prefix}/row-{value}"),
+                            value: value.clone(),
+                            model: model.clone(),
+                            current: *current,
+                            highlighted: is_hi,
+                        });
+                        if *current && has_chips {
+                            flat.push(FlatItem::Chips {
+                                key: format!("{prefix}/chips-row-{value}"),
+                                slot_key: value.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Lead rows
+        for r in &view.rows {
+            match r {
+                Row::Current {
+                    value,
+                    id,
+                    name,
+                    provider,
+                } => {
+                    let has_eff = props
+                        .models
+                        .iter()
+                        .find(|m| m.id == *id)
+                        .is_some_and(|m| !m.efforts.is_empty());
+                    flat.push(FlatItem::Current {
+                        key: format!("{prefix}/lead-{value}"),
+                        value: value.clone(),
+                        id: id.clone(),
+                        name: name.clone(),
+                        provider: provider.clone(),
+                        has_efforts: has_eff,
+                    });
+                    if has_chips {
+                        flat.push(FlatItem::Chips {
+                            key: format!("{prefix}/chips-row-{value}"),
+                            slot_key: value.clone(),
+                        });
+                    }
+                }
+                Row::NoneRow { label, current } => {
+                    flat.push(FlatItem::NoneRow {
+                        key: format!("{prefix}/lead-none"),
+                        label: label.clone(),
+                        current: *current,
+                    });
+                    if *current && has_chips {
+                        flat.push(FlatItem::Chips {
+                            key: format!("{prefix}/chips-row-none"),
+                            slot_key: "none".to_owned(),
+                        });
+                    }
+                }
+                Row::Back => {
+                    flat.push(FlatItem::Back {
+                        key: format!("{prefix}/lead-back"),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Main group
+        match view.mode {
+            PickerMode::Providers => {
+                let provs: Vec<&Row> = view
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r, Row::Provider { .. }))
+                    .collect();
+                if !provs.is_empty() {
+                    flat.push(FlatItem::Heading {
+                        key: format!("{prefix}/hdr-providers"),
+                        label: "Providers".to_owned(),
+                    });
+                    for r in provs {
+                        if let Row::Provider {
+                            value,
+                            id,
+                            count,
+                            current,
+                        } = r
+                        {
+                            let is_hi = v_cursor == clamped_hi;
+                            v_cursor += 1;
+                            flat.push(FlatItem::Provider {
+                                key: format!("{prefix}/row-{value}"),
+                                value: value.clone(),
+                                id: id.clone(),
+                                count: *count,
+                                current: *current,
+                                highlighted: is_hi,
+                            });
+                        }
+                    }
+                }
+            }
+            PickerMode::Models => {
+                let model_rows: Vec<&Row> = view
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r, Row::Model { .. }))
+                    .collect();
+                if !model_rows.is_empty() {
+                    let prov_id = view.provider.as_deref().unwrap_or("");
+                    flat.push(FlatItem::Heading {
+                        key: format!("{prefix}/hdr-models-{prov_id}"),
+                        label: format!(
+                            "{} · {} models",
+                            builtin_provider_label(prov_id),
+                            model_rows.len()
+                        ),
+                    });
+                    for r in model_rows {
+                        if let Row::Model {
+                            value,
+                            model,
+                            current,
+                            favorite,
+                        } = r
+                        {
+                            let is_hi = v_cursor == clamped_hi;
+                            v_cursor += 1;
+                            flat.push(FlatItem::Model {
+                                key: format!("{prefix}/row-{value}"),
+                                value: value.clone(),
+                                model: model.clone(),
+                                current: *current,
+                                favorite: *favorite,
+                                highlighted: is_hi,
+                            });
+                            if *current && has_chips {
+                                flat.push(FlatItem::Chips {
+                                    key: format!("{prefix}/chips-row-{value}"),
+                                    slot_key: value.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            PickerMode::Search => {
+                for r in &view.rows {
+                    match r {
+                        Row::Model {
+                            value,
+                            model,
+                            current,
+                            favorite,
+                        } => {
+                            let is_hi = v_cursor == clamped_hi;
+                            v_cursor += 1;
+                            flat.push(FlatItem::SearchModel {
+                                key: format!("{prefix}/search-{value}"),
+                                value: value.clone(),
+                                model: model.clone(),
+                                current: *current,
+                                favorite: *favorite,
+                                highlighted: is_hi,
+                            });
+                        }
+                        Row::Empty => {
+                            flat.push(FlatItem::Empty {
+                                key: format!("{prefix}/search-empty"),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let mut vh = DefaultHasher::new();
+        std::mem::discriminant(&view.mode).hash(&mut vh);
+        view.provider.hash(&mut vh);
+        query_str.hash(&mut vh);
+        props.model.hash(&mut vh);
+        clamped_hi.hash(&mut vh);
+        cx.system_dark().hash(&mut vh);
+        props.favorites.len().hash(&mut vh);
+        for f in &props.favorites {
+            f.hash(&mut vh);
+        }
+        if let Some(eff) = &props.effort {
+            eff.current.hash(&mut vh);
+            eff.levels.len().hash(&mut vh);
+        }
+        flat.len().hash(&mut vh);
+        let v_ver = vh.finish();
+
+        let flat_rc = Rc::new(flat);
+        let flat_for_key = Rc::clone(&flat_rc);
+        let flat_for_build = Rc::clone(&flat_rc);
+        let local_provs_rc = Rc::new(local_provs);
+        let prefix_rc = Rc::new(prefix.clone());
+        let none_val_rc = Rc::new(
+            props
+                .none
+                .as_ref()
+                .map(|(v, _)| v.clone())
+                .unwrap_or_else(|| "none".to_owned()),
+        );
+        let effort_rc: Option<Rc<EffortProps>> = props.effort.map(Rc::new);
+        let on_sel_rc = props.on_select.clone();
+        let on_cls_rc = props.on_close.clone();
+        let lens_rc = props.picker_lens.clone();
+        let on_fav_rc = props.on_toggle_favorite.clone();
+        let row_count = flat_rc.len();
+
+        let make_local_tag = |t: &Tok| -> El {
+            row()
+                .items_center()
+                .px(4.0)
+                .radius(t.radius - 4.0)
+                .border(1.0, t.fg_tertiary.alpha(0.4))
+                .child(
+                    text("local")
+                        .font(TextStyle::new(10.0, 400.0).lh(16.0))
+                        .color(t.fg_secondary),
+                )
+        };
+
+        let virtual_list = col()
+            .key(format!("{prefix}/virtual-rows"))
+            .w_full()
+            .min_w(0.0)
+            .padding(4.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows::<State>(
+                row_count,
+                32.0,
+                move |_s: &State, i: usize| {
+                    flat_for_key
+                        .get(i)
+                        .map(|it| Cow::Owned(it.key().to_owned()))
+                        .unwrap_or_else(|| Cow::Owned(format!("mp-oob-{i}")))
+                },
+                move |_s: &State, i: usize| {
+                    let Some(item) = flat_for_build.get(i) else {
+                        return el().h(32.0);
+                    };
+                    let make_star = |id: &str, is_fav: bool, suffix: &str| -> Option<El> {
+                        let on_fav = on_fav_rc.as_ref()?.clone();
+                        let id_owned = id.to_owned();
+                        Some(
+                            el().key(format!("{}/star-{suffix}-{id}", prefix_rc))
+                                .role("button")
+                                .label(if is_fav {
+                                    "Remove from favorites"
+                                } else {
+                                    "Add to favorites"
+                                })
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Pointer)
+                                .padding(4.0)
+                                .radius(t.radius - 4.0)
+                                .hover_fill(t.foreground.alpha(0.10))
+                                .press_fill(t.foreground.alpha(0.15))
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_fav(s, id_owned.clone(), tx);
+                                })
+                                .child(icons::star(
+                                    16.0,
+                                    if is_fav {
+                                        t.foreground
+                                    } else {
+                                        t.muted_foreground
+                                    },
+                                )),
+                        )
+                    };
+                    match item {
+                        FlatItem::Heading { key, label } => row()
+                            .key(key.clone())
+                            .w_full()
+                            .px(8.0)
+                            .py(6.0)
+                            .child(
+                                text(label.clone())
+                                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                                    .color(t.muted_foreground),
+                            ),
+                        FlatItem::Favorite {
+                            key,
+                            model,
+                            current,
+                            highlighted,
+                            ..
+                        } => {
+                            let on_sel = on_sel_rc.clone();
+                            let on_cls = on_cls_rc.clone();
+                            let lens = lens_rc.clone();
+                            let mid = model.id.clone();
+                            let has_eff = !model.efforts.is_empty();
+                            let ctx_lbl = context_label(model.context);
+                            let meta = if ctx_lbl.is_empty() {
+                                model.provider.clone()
+                            } else {
+                                format!("{} · {ctx_lbl}", model.provider)
+                            };
+                            let mut item_row = row()
+                                .key(key.clone())
+                                .role("option")
+                                .focusable(true)
+                                .press_on_return()
+                                .focus_selected(*current)
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .fill(if *highlighted { t.accent } else { Color::TRANSPARENT })
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_sel(s, mid.clone(), tx);
+                                    if has_eff {
+                                        (lens)(s).chosen = Some(mid.clone());
+                                    } else {
+                                        on_cls(s, tx);
+                                    }
+                                })
+                                .child(
+                                    text(model.name.clone())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if model.local {
+                                item_row = item_row.child(make_local_tag(&t));
+                            }
+                            item_row = item_row.child(
+                                text(meta)
+                                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                    .color(t.fg_tertiary),
+                            );
+                            if *current {
+                                item_row = item_row.child(icons::check(16.0, t.fg_primary));
+                            }
+                            if let Some(star_el) = make_star(&model.id, true, "fav") {
+                                item_row = item_row.child(star_el);
+                            }
+                            item_row
+                        }
+                        FlatItem::Current {
+                            key,
+                            id,
+                            name,
+                            provider,
+                            has_efforts,
+                            ..
+                        } => {
+                            let on_sel = on_sel_rc.clone();
+                            let on_cls = on_cls_rc.clone();
+                            let lens = lens_rc.clone();
+                            let mid = id.clone();
+                            let has_eff = *has_efforts;
+                            let mut btn = row()
+                                .key(key.clone())
+                                .role("button")
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_sel(s, mid.clone(), tx);
+                                    if has_eff {
+                                        (lens)(s).chosen = Some(mid.clone());
+                                    } else {
+                                        on_cls(s, tx);
+                                    }
+                                })
+                                .child(
+                                    text(name.clone())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if let Some(prov) = provider {
+                                if local_provs_rc.contains(prov) {
+                                    btn = btn.child(make_local_tag(&t));
+                                }
+                                btn = btn.child(
+                                    text(prov.clone())
+                                        .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                        .color(t.fg_tertiary),
+                                );
+                            }
+                            btn.child(icons::check(16.0, t.fg_primary))
+                        }
+                        FlatItem::NoneRow {
+                            key,
+                            label,
+                            current,
+                        } => {
+                            let on_sel = on_sel_rc.clone();
+                            let on_cls = on_cls_rc.clone();
+                            let nv = (*none_val_rc).clone();
+                            let mut btn = row()
+                                .key(key.clone())
+                                .role("button")
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_sel(s, nv.clone(), tx);
+                                    on_cls(s, tx);
+                                })
+                                .child(
+                                    text(label.clone())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if *current {
+                                btn = btn.child(icons::check(16.0, t.fg_primary));
+                            }
+                            btn
+                        }
+                        FlatItem::Back { key } => {
+                            let lens = lens_rc.clone();
+                            row()
+                                .key(key.clone())
+                                .role("button")
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                                    let ps = (lens)(s);
+                                    ps.provider = None;
+                                    ps.highlighted = 0;
+                                })
+                                .child(icons::chevron_left(16.0, t.muted_foreground))
+                                .child(
+                                    text("All providers")
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary),
+                                )
+                        }
+                        FlatItem::Provider {
+                            key,
+                            id,
+                            count,
+                            current,
+                            highlighted,
+                            ..
+                        } => {
+                            let lens = lens_rc.clone();
+                            let pid = id.clone();
+                            let mut item_row = row()
+                                .key(key.clone())
+                                .role("option")
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .fill(if *highlighted { t.accent } else { Color::TRANSPARENT })
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                                    let ps = (lens)(s);
+                                    ps.provider = Some(pid.clone());
+                                    ps.highlighted = 0;
+                                })
+                                .child(
+                                    text(builtin_provider_label(id).to_owned())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if local_provs_rc.contains(id) {
+                                item_row = item_row.child(make_local_tag(&t));
+                            }
+                            item_row = item_row.child(
+                                text(format!("{count} models"))
+                                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                    .color(t.fg_tertiary),
+                            );
+                            if *current {
+                                item_row = item_row.child(icons::check(16.0, t.fg_primary));
+                            }
+                            item_row.child(icons::chevron_right(
+                                16.0,
+                                t.muted_foreground.alpha(0.7),
+                            ))
+                        }
+                        FlatItem::Model {
+                            key,
+                            model,
+                            current,
+                            favorite,
+                            highlighted,
+                            ..
+                        } => {
+                            let on_sel = on_sel_rc.clone();
+                            let on_cls = on_cls_rc.clone();
+                            let lens = lens_rc.clone();
+                            let mid = model.id.clone();
+                            let has_eff = !model.efforts.is_empty();
+                            let mut parts = Vec::new();
+                            let cl = context_label(model.context);
+                            if !cl.is_empty() {
+                                parts.push(cl);
+                            }
+                            if model.image {
+                                parts.push("vision".to_owned());
+                            }
+                            let meta = parts.join(" · ");
+                            let mut item_row = row()
+                                .key(key.clone())
+                                .role("option")
+                                .focusable(true)
+                                .press_on_return()
+                                .focus_selected(*current)
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .fill(if *highlighted { t.accent } else { Color::TRANSPARENT })
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_sel(s, mid.clone(), tx);
+                                    if has_eff {
+                                        (lens)(s).chosen = Some(mid.clone());
+                                    } else {
+                                        on_cls(s, tx);
+                                    }
+                                })
+                                .child(
+                                    text(model.name.clone())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if model.local {
+                                item_row = item_row.child(make_local_tag(&t));
+                            }
+                            if !meta.is_empty() {
+                                item_row = item_row.child(
+                                    text(meta)
+                                        .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                        .color(t.fg_tertiary),
+                                );
+                            }
+                            if *current {
+                                item_row = item_row.child(icons::check(16.0, t.fg_primary));
+                            }
+                            if let Some(star_el) = make_star(&model.id, *favorite, "model") {
+                                item_row = item_row.child(star_el);
+                            }
+                            item_row
+                        }
+                        FlatItem::SearchModel {
+                            key,
+                            model,
+                            current,
+                            favorite,
+                            highlighted,
+                            ..
+                        } => {
+                            let on_sel = on_sel_rc.clone();
+                            let on_cls = on_cls_rc.clone();
+                            let lens = lens_rc.clone();
+                            let mid = model.id.clone();
+                            let has_eff = !model.efforts.is_empty();
+                            let mut item_row = row()
+                                .key(key.clone())
+                                .role("option")
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Default)
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(8.0)
+                                .py(6.0)
+                                .radius(t.radius - 4.0)
+                                .fill(if *highlighted { t.accent } else { Color::TRANSPARENT })
+                                .hover_fill(t.accent)
+                                .press_fill(t.accent)
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    on_sel(s, mid.clone(), tx);
+                                    if has_eff {
+                                        (lens)(s).chosen = Some(mid.clone());
+                                    } else {
+                                        on_cls(s, tx);
+                                    }
+                                })
+                                .child(
+                                    text(model.name.clone())
+                                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                        .color(t.fg_primary)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                );
+                            if model.local {
+                                item_row = item_row.child(make_local_tag(&t));
+                            }
+                            item_row = item_row.child(
+                                text(model.provider.clone())
+                                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                    .color(t.fg_tertiary),
+                            );
+                            if *current {
+                                item_row = item_row.child(icons::check(16.0, t.fg_primary));
+                            }
+                            if let Some(star_el) = make_star(&model.id, *favorite, "search") {
+                                item_row = item_row.child(star_el);
+                            }
+                            item_row
+                        }
+                        FlatItem::Chips { key, slot_key } => {
+                            let Some(effort) = effort_rc.as_ref() else {
+                                return el().key(key.clone());
+                            };
+                            let mut levels: Vec<Option<String>> = Vec::new();
+                            if !effort.required {
+                                levels.push(None);
+                            }
+                            for l in &effort.levels {
+                                levels.push(Some(l.clone()));
+                            }
+                            let mut group = row()
+                                .key(format!("{}/chips-{slot_key}", prefix_rc))
+                                .role("group")
+                                .label("Effort")
+                                .w_full()
+                                .flex_wrap()
+                                .gap(4.0)
+                                .pt(2.0)
+                                .pr(8.0)
+                                .pb(6.0)
+                                .pl(16.0);
+                            for lvl in levels {
+                                let on = match &lvl {
+                                    None => effort.current.as_deref().is_none_or(str::is_empty),
+                                    Some(l) => effort.current.as_deref() == Some(l.as_str()),
+                                };
+                                let chip_val = match &lvl {
+                                    None => "effort-default".to_owned(),
+                                    Some(l) => format!("effort:{l}"),
+                                };
+                                let chip_label = match &lvl {
+                                    None => "Default".to_owned(),
+                                    Some(l) => effort
+                                        .labels
+                                        .get(l)
+                                        .cloned()
+                                        .unwrap_or_else(|| l.clone()),
+                                };
+                                let on_sel = effort.on_select.clone();
+                                let on_cls = on_cls_rc.clone();
+                                let lvl_cb = lvl.clone();
+                                let mut chip = row()
+                                    .key(format!("{}/chip-{slot_key}-{chip_val}", prefix_rc))
+                                    .role("button")
+                                    .focusable(true)
+                                    .press_on_return()
+                                    .checked(on)
+                                    .cursor(Cursor::Pointer)
+                                    .h(28.0)
+                                    .items_center()
+                                    .gap(4.0)
+                                    .px(10.0)
+                                    .radius(999.0)
+                                    .border(1.0, if on { t.foreground } else { t.border })
+                                    .fill(if on {
+                                        t.foreground
+                                    } else {
+                                        Color::TRANSPARENT
+                                    })
+                                    .hover_fill(if on {
+                                        t.foreground.alpha(0.85)
+                                    } else {
+                                        t.accent
+                                    })
+                                    .press_fill(if on {
+                                        t.foreground.alpha(0.85)
+                                    } else {
+                                        t.accent
+                                    })
+                                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                                        on_sel(s, lvl_cb.clone(), tx);
+                                        on_cls(s, tx);
+                                    });
+                                if on {
+                                    chip = chip.child(icons::check(14.0, t.background));
+                                }
+                                chip = chip.child(
+                                    text(chip_label)
+                                        .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                        .color(if on { t.background } else { t.fg_primary }),
+                                );
+                                group = group.child(chip);
+                            }
+                            group
+                        }
+                        FlatItem::Empty { key } => row()
+                            .key(key.clone())
+                            .w_full()
+                            .py(24.0)
+                            .justify_center()
+                            .child(
+                                text("No model matches.")
+                                    .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                                    .color(t.fg_tertiary),
+                            ),
+                    }
+                },
+            )
+            .virtual_rows_version(v_ver)
+            .virtual_overscan(0.25, 0.25);
+
+        let scroll_list = col()
+            .key(format!("{prefix}/list"))
+            .w_full()
+            .h(props.max_list_height)
+            .min_h(0.0)
+            .shrink()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(virtual_list);
+
+        return col()
+            .key(format!("{prefix}/command"))
+            .w_full()
+            .min_h(0.0)
+            .shrink()
+            .radius(t.radius - 2.0)
+            .fill(t.popover)
+            .child(search_input)
+            .child(scroll_list);
     }
 
     let scroll_list = col()

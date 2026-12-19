@@ -19,9 +19,8 @@
 #![allow(dead_code)]
 
 use rune::{
-    Align, Color, Cursor, Cx, El, LineCap, LineJoin, LoopSpec, ScrollSpec, Shape, ShapeGradient,
-    Side, Spring, SpringPair, StrokeStyle, TextStyle, Transition, Tx, canvas, col, el, row,
-    spacer, text,
+    Align, Cursor, Cx, El, LoopSpec, ScrollSpec, Side, Spring, SpringPair, TextStyle, Transition,
+    Tx, canvas, canvas_live, col, el, row, spacer, text,
 };
 
 use crate::app::State;
@@ -32,7 +31,7 @@ use crate::status::model::{
     EventsChipTone, SPARK_H, SharePillTone, dot_of, event_rate, events_chip_model,
     format_display_label, format_last_delivery, format_rate, is_active_share, is_awaiting_approval,
     is_down, live_state, pill_time_left, share_host_path, share_pill_model, share_source_kind,
-    shorten_endpoint_path, spark_paths, total_rejected,
+    shorten_endpoint_path, total_rejected,
 };
 use crate::status::parts::{
     act_notice, close_notice, engine_name, icon_close_button, kind_tag, needs_you_badge,
@@ -50,11 +49,14 @@ pub const STATUS_BAR_HEIGHT: f32 = 22.0;
 
 /// Render the global 22 px bottom `StatusBar` and its portaled popovers.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok(cx);
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+
     let now = now_ms();
     let (win_w, _) = cx.window_size();
     let narrow = win_w < 900.0;
-
     let eff = live_state(s.conn, s.status.last_rx_ms, now);
     let down = is_down(eff);
     let updating = store::is_updating();
@@ -62,102 +64,196 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rate = event_rate(&s.status.buckets);
     let needs = needs_you_count(s);
     let dot = dot_of(eff, needs, rate);
-    let name = engine_name(s);
-
-    // Background tint: 8% danger when down, 18% share_amber when paused, else sidebar surface.
-    let bar_bg = if down {
-        t.sidebar.mix(t.status_danger_fg, 0.08)
-    } else if paused {
-        t.sidebar.mix(t.share_amber, 0.18)
-    } else {
-        t.sidebar
-    };
-
-    // --- Left section: StatusDot + engine name + Sep + WorkspaceChip + Sep ---
-    let (engine_label, engine_color) = if down {
-        (format!("{name} disconnected"), t.danger)
-    } else if updating && eff != ConnState::Open {
-        (format!("{name} updating"), t.fg_tertiary)
-    } else if eff == ConnState::Connecting {
-        (format!("{name} connecting…"), t.fg_tertiary)
-    } else {
-        (name, t.fg_secondary)
-    };
-
-    let left = row()
-        .key("status/left")
-        .items_center()
-        .gap(6.0)
-        .shrink_by(0.0)
-        .child(status_dot(cx, dot, false))
-        .child(
-            text(engine_label)
-                .font(status_text_style(weight::MEDIUM))
-                .color(engine_color)
-                .max_w(192.0)
-                .truncate()
-                .unselectable(),
-        )
-        .child(sep(cx))
-        .child(workspace_chip::view(s, cx))
-        .child(sep(cx));
-
-    // --- Center section: Reconnect strip OR animated NoticeSlot (click opens NoticeHistory) ---
-    let center = render_center_slot(s, cx, down);
-
-    // --- Right section: DesktopViewing, PublicShare, Events, Queued, NeedsYou, PauseAll, Sep, Unread, Sparkline + ev/s ---
-    let mut right_children: Vec<El> = Vec::with_capacity(11);
-
-    if let Some(dv) = render_desktop_viewing_pill(s, cx) {
-        right_children.push(dv);
-    }
-    if let Some(ps) = render_public_share_pill(s, cx, now) {
-        right_children.push(ps);
-    }
-    if let Some(ev) = render_events_chip(s, cx, now) {
-        right_children.push(ev);
-    }
-    if let Some(q) = queued_chip(s, cx, narrow) {
-        right_children.push(q);
-    }
-    if let Some(ny) = needs_you_badge(s, cx) {
-        right_children.push(ny);
-    }
-    if let Some(pa) = pause_all::view_opt(s, cx, narrow) {
-        right_children.push(pa);
-    }
-
-    right_children.push(sep(cx));
-
     let unread_errs = store::unread_error_count(s);
-    if unread_errs > 0 {
-        right_children.push(render_unread_errors_badge(cx, unread_errs));
+    let blipping = store::is_events_blipping(s);
+
+    // Keep LiveShape / LiveText synced even on memo hits so live rate & sparkline stay fresh.
+    if !rune::is_headless() {
+        let t = tok(cx);
+        let w = store::spark_width(s);
+        let spark_color = if down {
+            t.danger.alpha(0.75)
+        } else if rate > 0.0 {
+            t.fg_secondary
+        } else {
+            t.fg_tertiary.alpha(0.65)
+        };
+        store::sync_sparkline_live(s, w, spark_color);
+        store::sync_rate_live(rate);
     }
 
-    right_children.push(render_sparkline_and_rate(s, cx, down, rate));
+    let any_popover_open = s.status.active_popover.is_some()
+        || s.ui.is_open(store::POPOVER_DESKTOP_VIEWING)
+        || s.ui.is_open(store::POPOVER_PUBLIC_SHARES)
+        || s.ui.is_open(store::POPOVER_EVENTS);
 
-    let right = row()
-        .key("status/right")
-        .items_center()
-        .gap(6.0)
-        .shrink_by(0.0)
-        .children(right_children);
+    let version: u64 = if rune::is_headless() || down || any_popover_open {
+        BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0u8.hash(&mut h);
+        cx.system_dark().hash(&mut h);
+        cx.system_reduced_motion().hash(&mut h);
+        narrow.hash(&mut h);
+        std::mem::discriminant(&eff).hash(&mut h);
+        updating.hash(&mut h);
+        paused.hash(&mut h);
+        s.status.pause_all.hash(&mut h);
+        std::mem::discriminant(&dot.tone).hash(&mut h);
+        dot.pulse.hash(&mut h);
+        (rate > 0.0).hash(&mut h);
+        store::spark_width(s).to_bits().hash(&mut h);
+        needs.hash(&mut h);
+        unread_errs.hash(&mut h);
+        blipping.hash(&mut h);
+        s.composer.outbox.held.len().hash(&mut h);
+        s.sidebar.store.running_elsewhere.hash(&mut h);
+        s.sidebar.spaces.popover_open.hash(&mut h);
+        s.sidebar.spaces.switcher_open.hash(&mut h);
+        s.pickers.mesh.as_ref().map(|m| m.self_name.as_str()).hash(&mut h);
+        s.pickers.active_lens_id.hash(&mut h);
+        s.pickers.lenses.len().hash(&mut h);
+        for l in &s.pickers.lenses {
+            l.id.hash(&mut h);
+            l.name.hash(&mut h);
+            l.color.hash(&mut h);
+            l.archived.hash(&mut h);
+        }
+        if let Some(n) = &s.status.current_notice {
+            true.hash(&mut h);
+            n.id.hash(&mut h);
+            std::mem::discriminant(&n.kind).hash(&mut h);
+            n.text.hash(&mut h);
+            n.detail.hash(&mut h);
+            n.action_label.hash(&mut h);
+            n.cancel_label.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        if let Some(n) = &s.status.held_notice {
+            true.hash(&mut h);
+            n.id.hash(&mut h);
+            n.text.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        store::notice_enter_seq().hash(&mut h);
+        if let Some(dv) = &s.status.desktop_viewing {
+            true.hash(&mut h);
+            dv.session_id.hash(&mut h);
+            dv.label.hash(&mut h);
+            dv.interactive.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        s.status.active_public_shares.hash(&mut h);
+        let ps_snap = store::public_shares_snapshot();
+        ps_snap.shares.len().hash(&mut h);
+        ps_snap.edge_pending.hash(&mut h);
+        let ev_snap = store::events_status_snapshot();
+        ev_snap.receiver.is_some().hash(&mut h);
+        ev_snap.endpoints.len().hash(&mut h);
+        // Ensure memo hash is strictly distinct from the low BYPASS_NONCE range.
+        h.finish() | (1u64 << 63)
+    };
 
-    row()
-        .key(notice_history::BAR_ANCHOR_KEY)
-        .role("status")
-        .label("Status bar")
-        .w_full()
-        .h(STATUS_BAR_HEIGHT)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .fill(bar_bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .child(left)
-        .child(center)
-        .child(right)
-        .child(notice_history::view(s, cx))
+    rune::memo(notice_history::BAR_ANCHOR_KEY, version, || {
+        let t = tok(cx);
+        let name = engine_name(s);
+
+        // Background tint: 8% danger when down, 18% share_amber when paused, else sidebar surface.
+        let bar_bg = if down {
+            t.sidebar.mix(t.status_danger_fg, 0.08)
+        } else if paused {
+            t.sidebar.mix(t.share_amber, 0.18)
+        } else {
+            t.sidebar
+        };
+
+        // --- Left section: StatusDot + engine name + Sep + WorkspaceChip + Sep ---
+        let (engine_label, engine_color) = if down {
+            (format!("{name} disconnected"), t.danger)
+        } else if updating && eff != ConnState::Open {
+            (format!("{name} updating"), t.fg_tertiary)
+        } else if eff == ConnState::Connecting {
+            (format!("{name} connecting…"), t.fg_tertiary)
+        } else {
+            (name, t.fg_secondary)
+        };
+
+        let left = row()
+            .key("status/left")
+            .items_center()
+            .gap(6.0)
+            .shrink_by(0.0)
+            .child(status_dot(cx, dot, false))
+            .child(
+                text(engine_label)
+                    .font(status_text_style(weight::MEDIUM))
+                    .color(engine_color)
+                    .max_w(192.0)
+                    .truncate()
+                    .unselectable(),
+            )
+            .child(sep(cx))
+            .child(workspace_chip::view(s, cx))
+            .child(sep(cx));
+
+        // --- Center section: Reconnect strip OR animated NoticeSlot (click opens NoticeHistory) ---
+        let center = render_center_slot(s, cx, down);
+
+        // --- Right section: DesktopViewing, PublicShare, Events, Queued, NeedsYou, PauseAll, Sep, Unread, Sparkline + ev/s ---
+        let mut right_children: Vec<El> = Vec::with_capacity(11);
+
+        if let Some(dv) = render_desktop_viewing_pill(s, cx) {
+            right_children.push(dv);
+        }
+        if let Some(ps) = render_public_share_pill(s, cx, now) {
+            right_children.push(ps);
+        }
+        if let Some(ev) = render_events_chip(s, cx, now) {
+            right_children.push(ev);
+        }
+        if let Some(q) = queued_chip(s, cx, narrow) {
+            right_children.push(q);
+        }
+        if let Some(ny) = needs_you_badge(s, cx) {
+            right_children.push(ny);
+        }
+        if let Some(pa) = pause_all::view_opt(s, cx, narrow) {
+            right_children.push(pa);
+        }
+
+        right_children.push(sep(cx));
+
+        if unread_errs > 0 {
+            right_children.push(render_unread_errors_badge(cx, unread_errs));
+        }
+
+        right_children.push(render_sparkline_and_rate(s, cx, down, rate));
+
+        let right = row()
+            .key("status/right")
+            .items_center()
+            .gap(6.0)
+            .shrink_by(0.0)
+            .children(right_children);
+
+        row()
+            .role("status")
+            .label("Status bar")
+            .w_full()
+            .h(STATUS_BAR_HEIGHT)
+            .px(10.0)
+            .gap(8.0)
+            .items_center()
+            .fill(bar_bg)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+            .child(left)
+            .child(center)
+            .child(right)
+            .child(notice_history::view(s, cx))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -390,39 +486,24 @@ fn render_sparkline_and_rate(s: &State, cx: &Cx<State>, down: bool, rate: f32) -
         t.fg_tertiary.alpha(0.65)
     };
 
-    let (line_d, area_d) = spark_paths(
-        &s.status.buckets,
-        w,
-        h,
-        s.status.spark_snap_dir,
-        s.status.spark_snap_age_s,
-    );
-
-    let area_grad = ShapeGradient::linear(
-        [0.0, 0.0],
-        [0.0, h],
-        [
-            (0.0, spark_color.alpha(0.26)),
-            (1.0, spark_color.alpha(0.0)),
-        ],
-    );
-    let stroke_style = StrokeStyle::new()
-        .with_cap(LineCap::Round)
-        .with_join(LineJoin::Round);
-
-    let shape = Shape::new()
-        .view_box(w, h)
-        .fill_svg_gradient(&area_d, area_grad)
-        .stroke_svg_styled(&line_d, 1.0, &stroke_style, spark_color);
-
-    let spark_canvas = canvas(shape)
-        .key("status/sparkline")
-        .size(w, h)
-        .shrink_by(0.0)
-        .a11y_hidden();
+    let spark_canvas = if rune::is_headless() {
+        canvas(store::build_sparkline_shape(s, w, spark_color))
+            .key("status/sparkline")
+            .size(w, h)
+            .shrink_by(0.0)
+            .a11y_hidden()
+    } else {
+        store::sync_sparkline_live(s, w, spark_color);
+        canvas_live(store::sparkline_live_shape())
+            .key("status/sparkline")
+            .size(w, h)
+            .live_width(store::sparkline_live_width())
+            .shrink_by(0.0)
+            .a11y_hidden()
+    };
 
     let rate_text = format!("{} ev/s", format_rate(rate));
-    let rate_el = text(rate_text)
+    let mut rate_el = text(rate_text)
         .key("status/rate")
         .font(status_mono_style(weight::NORMAL))
         .font_features([(*b"tnum", 1)])
@@ -430,6 +511,10 @@ fn render_sparkline_and_rate(s: &State, cx: &Cx<State>, down: bool, rate: f32) -
         .min_w(42.0)
         .shrink_by(0.0)
         .unselectable();
+    if !rune::is_headless() {
+        store::sync_rate_live(rate);
+        rate_el = rate_el.live_text(store::rate_live_text());
+    }
 
     row()
         .key("status/rate-group")
@@ -502,65 +587,70 @@ fn render_desktop_viewing_pill(s: &State, cx: &Cx<State>) -> Option<El> {
                 .unselectable(),
         );
 
-    let displays_text = if snap.displays.is_empty() {
-        "Primary display".to_string()
-    } else {
-        snap.displays
-            .iter()
-            .map(|d| format_display_label(d))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let content = if open {
+        let displays_text = if snap.displays.is_empty() {
+            "Primary display".to_string()
+        } else {
+            snap.displays
+                .iter()
+                .map(|d| format_display_label(d))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
 
-    let mut body: Vec<El> = Vec::with_capacity(5);
-    body.push(
-        text("Desktop is being viewed")
-            .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-            .color(t.popover_foreground)
-            .w_full()
-            .wrap(),
-    );
-    body.push(popover_meta_row(
-        cx,
-        "Active viewers",
-        snap.active_viewers.to_string(),
-    ));
-    body.push(popover_meta_row(cx, "Displays", displays_text));
-    if let Some(err) = &snap.error {
-        body.push(popover_error_banner(cx, err));
-    }
-    body.push(
-        row()
-            .w_full()
-            .pt(4.0)
-            .items_center()
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.stopping {
-                        "Stopping…".to_string()
-                    } else {
-                        "Stop viewing".to_string()
+        let mut body: Vec<El> = Vec::with_capacity(5);
+        body.push(
+            text("Desktop is being viewed")
+                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                .color(t.popover_foreground)
+                .w_full()
+                .wrap(),
+        );
+        body.push(popover_meta_row(
+            cx,
+            "Active viewers",
+            snap.active_viewers.to_string(),
+        ));
+        body.push(popover_meta_row(cx, "Displays", displays_text));
+        if let Some(err) = &snap.error {
+            body.push(popover_error_banner(cx, err));
+        }
+        body.push(
+            row()
+                .w_full()
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.stopping {
+                            "Stopping…".to_string()
+                        } else {
+                            "Stop viewing".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.stopping)
+                            .key("status/desktop-viewing-stop"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::desktop_viewing_stop(s);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.stopping)
-                        .key("status/desktop-viewing-stop"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::desktop_viewing_stop(s);
-                }),
-            ),
-    );
+                ),
+        );
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_DESKTOP_VIEWING,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -660,230 +750,236 @@ fn render_public_share_pill(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
                 .unselectable(),
         );
 
-    let active_shares: Vec<&Share> = snap
-        .shares
-        .iter()
-        .filter(|sh| is_active_share(sh))
-        .collect();
+    let content = if open {
+        let active_shares: Vec<&Share> = snap
+            .shares
+            .iter()
+            .filter(|sh| is_active_share(sh))
+            .collect();
 
-    let mut body: Vec<El> = Vec::with_capacity(active_shares.len() + 4);
+        let mut body: Vec<El> = Vec::with_capacity(active_shares.len() + 4);
 
-    // Header
-    body.push(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text(if model.count > 0 {
-                    format!("Public shares ({})", model.count)
-                } else {
-                    "Public shares".to_string()
-                })
-                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-                .color(t.popover_foreground)
-                .unselectable(),
-            )
-            .child(spacer())
-            .child(if model.count > 0 {
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.stopping_all {
-                        "Stopping…".to_string()
-                    } else {
-                        "Stop all".to_string()
-                    }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.stopping_all)
-                        .key("status/shares-stop-all"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::share_stop_all(s);
-                })
-            } else {
-                el().size(0.0, 0.0).a11y_hidden()
-            }),
-    );
-
-    if let Some(pending) = snap.edge_pending.as_deref().filter(|p| !p.is_empty()) {
+        // Header
         body.push(
-            col()
+            row()
                 .w_full()
-                .px(8.0)
-                .py(6.0)
-                .radius(5.0)
-                .fill(t.warning_bg)
-                .border(1.0, t.status_warning_fg.alpha(0.35))
+                .items_center()
+                .gap(8.0)
                 .child(
-                    text(format!("Edge stop pending: {pending}"))
-                        .font(TextStyle::new(11.0, weight::NORMAL).lh(15.0).family(font::SANS))
-                        .color(t.status_warning_fg)
-                        .w_full()
-                        .wrap(),
-                ),
+                    text(if model.count > 0 {
+                        format!("Public shares ({})", model.count)
+                    } else {
+                        "Public shares".to_string()
+                    })
+                    .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                    .color(t.popover_foreground)
+                    .unselectable(),
+                )
+                .child(spacer())
+                .child(if model.count > 0 {
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.stopping_all {
+                            "Stopping…".to_string()
+                        } else {
+                            "Stop all".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.stopping_all)
+                            .key("status/shares-stop-all"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::share_stop_all(s);
+                    })
+                } else {
+                    el().size(0.0, 0.0).a11y_hidden()
+                }),
         );
-    }
 
-    if let Some(err) = &snap.last_error {
-        body.push(popover_error_banner(cx, err));
-    }
-
-    if active_shares.is_empty() {
-        if model.count > 0 {
+        if let Some(pending) = snap.edge_pending.as_deref().filter(|p| !p.is_empty()) {
             body.push(
-                text(format!(
-                    "{} active public {} running on this engine.",
-                    model.count,
-                    if model.count == 1 { "share" } else { "shares" }
-                ))
-                .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
-                .color(t.muted_foreground)
-                .w_full()
-                .wrap(),
-            );
-        }
-    } else {
-        let mut share_rows: Vec<El> = Vec::with_capacity(active_shares.len());
-        for sh in active_shares {
-            let counters = snap.traffic.get(&sh.id).copied().unwrap_or_default();
-            let stopping = snap.stopping_id.as_deref() == Some(sh.id.as_str()) || snap.stopping_all;
-            let url_copy = sh.url.clone();
-            let stop_id = sh.id.clone();
-
-            let state_label = match sh.state {
-                ShareState::Live => "live",
-                ShareState::Pending => "pending",
-                ShareState::Offline => "offline",
-                ShareState::Stopped => "stopped",
-            };
-            let access_label = match sh.access {
-                Access::Password => "password",
-                Access::Public => "public",
-            };
-            let mut meta = format!(
-                "{} · {} · {}",
-                share_source_kind(&sh.source),
-                access_label,
-                state_label
-            );
-            if counters.requests > 0 {
-                meta.push_str(&format!(
-                    " · {} req / {} vis",
-                    counters.requests, counters.visitors
-                ));
-            }
-            if let Some(exp) = sh.expires_ms {
-                meta.push_str(&format!(" · {}", pill_time_left(exp, now)));
-            }
-
-            share_rows.push(
-                row()
-                    .key(format!("status/share-row/{}", sh.id))
+                col()
                     .w_full()
-                    .min_w(0.0)
+                    .px(8.0)
                     .py(6.0)
-                    .gap(8.0)
-                    .items_center()
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                    .radius(5.0)
+                    .fill(t.warning_bg)
+                    .border(1.0, t.status_warning_fg.alpha(0.35))
                     .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(share_host_path(sh))
-                                    .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::MONO))
-                                    .color(t.popover_foreground)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(meta)
-                                    .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
-                                    .font_features([(*b"tnum", 1)])
-                                    .color(t.muted_foreground)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text("Copy".to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .key(format!("status/share-copy/{}", sh.id)),
-                        )
-                        .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            tx.copy(url_copy.clone());
-                        }),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text(if stopping { "…" } else { "Stop" }.to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Outline)
-                                .size(ButtonSize::Xs)
-                                .disabled(stopping)
-                                .key(format!("status/share-stop/{}", sh.id)),
-                        )
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            store::share_stop_one(s, stop_id.clone());
-                        }),
+                        text(format!("Edge stop pending: {pending}"))
+                            .font(TextStyle::new(11.0, weight::NORMAL).lh(15.0).family(font::SANS))
+                            .color(t.status_warning_fg)
+                            .w_full()
+                            .wrap(),
                     ),
             );
         }
-        body.push(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .max_h(220.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .children(share_rows),
-        );
-    }
 
-    // Footer link: "Manage in Settings" (`PublicSharePill.tsx`)
-    body.push(
-        row()
-            .w_full()
-            .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-            .justify_end()
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text("Manage in Settings".to_string()),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .key("status/shares-manage-settings"),
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    store::close_all_status_popovers(s);
-                    // TODO(surface): route directly to Settings > Public share once Surface 4 lands
-                    crate::panes::open_tile(
-                        s,
-                        crate::panes::TileKind::Settings,
-                        String::new(),
-                        Some("settings:public-share".to_string()),
-                        "Settings".to_string(),
-                        serde_json::json!({ "section": "public-share", "path": "/settings/public-share" }),
-                        None,
-                        tx,
-                    );
-                }),
-            ),
-    );
+        if let Some(err) = &snap.last_error {
+            body.push(popover_error_banner(cx, err));
+        }
+
+        if active_shares.is_empty() {
+            if model.count > 0 {
+                body.push(
+                    text(format!(
+                        "{} active public {} running on this engine.",
+                        model.count,
+                        if model.count == 1 { "share" } else { "shares" }
+                    ))
+                    .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
+                    .color(t.muted_foreground)
+                    .w_full()
+                    .wrap(),
+                );
+            }
+        } else {
+            let mut share_rows: Vec<El> = Vec::with_capacity(active_shares.len());
+            for sh in active_shares {
+                let counters = snap.traffic.get(&sh.id).copied().unwrap_or_default();
+                let stopping = snap.stopping_id.as_deref() == Some(sh.id.as_str()) || snap.stopping_all;
+                let url_copy = sh.url.clone();
+                let stop_id = sh.id.clone();
+
+                let state_label = match sh.state {
+                    ShareState::Live => "live",
+                    ShareState::Pending => "pending",
+                    ShareState::Offline => "offline",
+                    ShareState::Stopped => "stopped",
+                };
+                let access_label = match sh.access {
+                    Access::Password => "password",
+                    Access::Public => "public",
+                };
+                let mut meta = format!(
+                    "{} · {} · {}",
+                    share_source_kind(&sh.source),
+                    access_label,
+                    state_label
+                );
+                if counters.requests > 0 {
+                    meta.push_str(&format!(
+                        " · {} req / {} vis",
+                        counters.requests, counters.visitors
+                    ));
+                }
+                if let Some(exp) = sh.expires_ms {
+                    meta.push_str(&format!(" · {}", pill_time_left(exp, now)));
+                }
+
+                share_rows.push(
+                    row()
+                        .key(format!("status/share-row/{}", sh.id))
+                        .w_full()
+                        .min_w(0.0)
+                        .py(6.0)
+                        .gap(8.0)
+                        .items_center()
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(
+                                    text(share_host_path(sh))
+                                        .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::MONO))
+                                        .color(t.popover_foreground)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(meta)
+                                        .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
+                                        .font_features([(*b"tnum", 1)])
+                                        .color(t.muted_foreground)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text("Copy".to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Xs)
+                                    .key(format!("status/share-copy/{}", sh.id)),
+                            )
+                            .on_press(move |_s: &mut State, tx: &mut Tx| {
+                                tx.copy(url_copy.clone());
+                            }),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text(if stopping { "…" } else { "Stop" }.to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Outline)
+                                    .size(ButtonSize::Xs)
+                                    .disabled(stopping)
+                                    .key(format!("status/share-stop/{}", sh.id)),
+                            )
+                            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                                store::share_stop_one(s, stop_id.clone());
+                            }),
+                        ),
+                );
+            }
+            body.push(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .max_h(220.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .children(share_rows),
+            );
+        }
+
+        // Footer link: "Manage in Settings" (`PublicSharePill.tsx`)
+        body.push(
+            row()
+                .w_full()
+                .pt(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .justify_end()
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text("Manage in Settings".to_string()),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .key("status/shares-manage-settings"),
+                    )
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        store::close_all_status_popovers(s);
+                        // TODO(surface): route directly to Settings > Public share once Surface 4 lands
+                        crate::panes::open_tile(
+                            s,
+                            crate::panes::TileKind::Settings,
+                            String::new(),
+                            Some("settings:public-share".to_string()),
+                            "Settings".to_string(),
+                            serde_json::json!({ "section": "public-share", "path": "/settings/public-share" }),
+                            None,
+                            tx,
+                        );
+                    }),
+                ),
+        );
+
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_PUBLIC_SHARES,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -995,208 +1091,214 @@ fn render_events_chip(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
         trigger = trigger.outline(1.5, 0.5, fg.alpha(0.55));
     }
 
-    let mut body: Vec<El> = Vec::with_capacity(snap.endpoints.len() + 6);
-    body.push(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text("Webhook receiver")
-                    .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-                    .color(t.popover_foreground)
-                    .unselectable(),
-            )
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.turning_off {
-                        "Turning off…".to_string()
-                    } else {
-                        "Turn off".to_string()
-                    }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.turning_off)
-                        .key("status/events-disable"),
+    let content = if open {
+        let mut body: Vec<El> = Vec::with_capacity(snap.endpoints.len() + 6);
+        body.push(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text("Webhook receiver")
+                        .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                        .color(t.popover_foreground)
+                        .unselectable(),
                 )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::events_disable_receiver(s);
-                }),
-            ),
-    );
-
-    if let Some(rx) = &snap.receiver {
-        if !rx.url.is_empty() {
-            let url_copy = rx.url.clone();
-            body.push(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(6.0)
-                    .items_center()
-                    .radius(4.0)
-                    .fill(t.layer_2)
-                    .child(
-                        text(rx.url.clone())
-                            .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
-                            .color(t.popover_foreground)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text("Copy".to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .key("status/events-copy-url"),
-                        )
-                        .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            tx.copy(url_copy.clone());
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.turning_off {
+                            "Turning off…".to_string()
+                        } else {
+                            "Turn off".to_string()
                         }),
-                    ),
-            );
-        }
-        body.push(popover_meta_row(cx, "Status", rx.state.clone()));
-    }
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.turning_off)
+                            .key("status/events-disable"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::events_disable_receiver(s);
+                    }),
+                ),
+        );
 
-    body.push(popover_meta_row(
-        cx,
-        "Accepted",
-        model.total_accepted.to_string(),
-    ));
-    if model.total_rejected > 0 {
+        if let Some(rx) = &snap.receiver {
+            if !rx.url.is_empty() {
+                let url_copy = rx.url.clone();
+                body.push(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .px(8.0)
+                        .py(5.0)
+                        .gap(6.0)
+                        .items_center()
+                        .radius(4.0)
+                        .fill(t.layer_2)
+                        .child(
+                            text(rx.url.clone())
+                                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
+                                .color(t.popover_foreground)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text("Copy".to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Xs)
+                                    .key("status/events-copy-url"),
+                            )
+                            .on_press(move |_s: &mut State, tx: &mut Tx| {
+                                tx.copy(url_copy.clone());
+                            }),
+                        ),
+                );
+            }
+            body.push(popover_meta_row(cx, "Status", rx.state.clone()));
+        }
+
         body.push(popover_meta_row(
             cx,
-            "Rejected",
-            model.total_rejected.to_string(),
+            "Accepted",
+            model.total_accepted.to_string(),
         ));
-    }
+        if model.total_rejected > 0 {
+            body.push(popover_meta_row(
+                cx,
+                "Rejected",
+                model.total_rejected.to_string(),
+            ));
+        }
 
-    if let Some(err) = snap.disable_error.as_deref().or(snap.error.as_deref()) {
-        body.push(popover_error_banner(cx, err));
-    }
+        if let Some(err) = snap.disable_error.as_deref().or(snap.error.as_deref()) {
+            body.push(popover_error_banner(cx, err));
+        }
 
-    if !snap.endpoints.is_empty() {
-        let mut ep_rows: Vec<El> = Vec::with_capacity(snap.endpoints.len());
-        for ep in &snap.endpoints {
-            let awaiting = is_awaiting_approval(ep);
-            let rej = total_rejected(ep);
-            let status_txt = match ep.approval {
-                ApprovalStatus::Approved if ep.enabled => "active",
-                ApprovalStatus::Approved => "disabled",
-                ApprovalStatus::Pending => "pending approval",
-                ApprovalStatus::Changed => "changed · re-approve",
-                ApprovalStatus::Invalid => "invalid",
-            };
-            let mut sub = format!(
-                "{} · {} · last {}",
-                shorten_endpoint_path(ep),
-                status_txt,
-                format_last_delivery(ep.counters.last_ms, now)
-            );
-            if rej > 0 {
-                sub.push_str(&format!(" · {rej} rejected"));
+        if !snap.endpoints.is_empty() {
+            let mut ep_rows: Vec<El> = Vec::with_capacity(snap.endpoints.len());
+            for ep in &snap.endpoints {
+                let awaiting = is_awaiting_approval(ep);
+                let rej = total_rejected(ep);
+                let status_txt = match ep.approval {
+                    ApprovalStatus::Approved if ep.enabled => "active",
+                    ApprovalStatus::Approved => "disabled",
+                    ApprovalStatus::Pending => "pending approval",
+                    ApprovalStatus::Changed => "changed · re-approve",
+                    ApprovalStatus::Invalid => "invalid",
+                };
+                let mut sub = format!(
+                    "{} · {} · last {}",
+                    shorten_endpoint_path(ep),
+                    status_txt,
+                    format_last_delivery(ep.counters.last_ms, now)
+                );
+                if rej > 0 {
+                    sub.push_str(&format!(" · {rej} rejected"));
+                }
+
+                ep_rows.push(
+                    col()
+                        .key(format!("status/ep-row/{}", ep.name))
+                        .w_full()
+                        .min_w(0.0)
+                        .py(5.0)
+                        .gap(2.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .child(
+                            row()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .items_center()
+                                .child(
+                                    text(ep.name.clone())
+                                        .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::SANS))
+                                        .color(if awaiting {
+                                            t.status_warning_fg
+                                        } else {
+                                            t.popover_foreground
+                                        })
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(ep.counters.accepted.to_string())
+                                        .font(status_mono_style(weight::NORMAL))
+                                        .font_features([(*b"tnum", 1)])
+                                        .color(t.muted_foreground)
+                                        .shrink_by(0.0),
+                                ),
+                        )
+                        .child(
+                            text(sub)
+                                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
+                                .color(t.muted_foreground)
+                                .truncate(),
+                        ),
+                );
             }
-
-            ep_rows.push(
+            body.push(
                 col()
-                    .key(format!("status/ep-row/{}", ep.name))
                     .w_full()
                     .min_w(0.0)
-                    .py(5.0)
-                    .gap(2.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-                    .child(
-                        row()
-                            .w_full()
-                            .min_w(0.0)
-                            .gap(6.0)
-                            .items_center()
-                            .child(
-                                text(ep.name.clone())
-                                    .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::SANS))
-                                    .color(if awaiting {
-                                        t.status_warning_fg
-                                    } else {
-                                        t.popover_foreground
-                                    })
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(ep.counters.accepted.to_string())
-                                    .font(status_mono_style(weight::NORMAL))
-                                    .font_features([(*b"tnum", 1)])
-                                    .color(t.muted_foreground)
-                                    .shrink_by(0.0),
-                            ),
-                    )
-                    .child(
-                        text(sub)
-                            .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
-                            .color(t.muted_foreground)
-                            .truncate(),
-                    ),
+                    .max_h(200.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .children(ep_rows),
             );
         }
-        body.push(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .max_h(200.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .children(ep_rows),
-        );
-    }
 
-    // Footer link: "Manage in Settings" (`EventsChip.tsx`)
-    body.push(
-        row()
-            .w_full()
-            .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-            .justify_end()
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text("Manage in Settings".to_string()),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .key("status/events-manage-settings"),
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    store::close_all_status_popovers(s);
-                    // TODO(surface): route directly to Settings > Events once Surface 4 lands
-                    crate::panes::open_tile(
-                        s,
-                        crate::panes::TileKind::Settings,
-                        String::new(),
-                        Some("settings:events".to_string()),
-                        "Settings".to_string(),
-                        serde_json::json!({ "section": "events", "path": "/settings/events" }),
-                        None,
-                        tx,
-                    );
-                }),
-            ),
-    );
+        // Footer link: "Manage in Settings" (`EventsChip.tsx`)
+        body.push(
+            row()
+                .w_full()
+                .pt(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .justify_end()
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text("Manage in Settings".to_string()),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .key("status/events-manage-settings"),
+                    )
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        store::close_all_status_popovers(s);
+                        // TODO(surface): route directly to Settings > Events once Surface 4 lands
+                        crate::panes::open_tile(
+                            s,
+                            crate::panes::TileKind::Settings,
+                            String::new(),
+                            Some("settings:events".to_string()),
+                            "Settings".to_string(),
+                            serde_json::json!({ "section": "events", "path": "/settings/events" }),
+                            None,
+                            tx,
+                        );
+                    }),
+                ),
+        );
+
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_EVENTS,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)

@@ -80,6 +80,7 @@ fn read_job_tail(session_id: &str, job_id: &str, watch_running: bool) -> (String
 /// Tails `job_log` RPC for expanded running job cards every 2 s. Zero frames when idle.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.conn != crate::rpc::ConnState::Open {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_JOB_TAIL);
         return false;
     }
     let mut to_fetch: Vec<(String, String, u64)> = Vec::new();
@@ -104,11 +105,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.rpc.call::<JobLog>(
             (sid, jid, Some(offset), Some(65_536)),
             move |_s, res, tx2| {
+                let mut visible_change = false;
                 if let Ok(mut g) = job_tail_cache().lock() {
                     if let Some(st) = g.get_mut(&(sid_cb, jid_cb)) {
                         st.inflight = false;
                         if let Ok(page) = res {
                             if !page.text.is_empty() {
+                                visible_change = true;
                                 st.text.push_str(&page.text);
                                 // Cap retained tail at 256 KiB.
                                 if st.text.len() > 262_144 {
@@ -121,16 +124,28 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                                 }
                             }
                             st.offset = page.end;
-                            st.total_bytes = page.total_bytes;
+                            if st.total_bytes != page.total_bytes {
+                                st.total_bytes = page.total_bytes;
+                                visible_change = true;
+                            }
                         }
                     }
                 }
-                tx2.instant();
+                if visible_change {
+                    tx2.instant();
+                } else {
+                    tx2.live_only();
+                }
             },
         );
     }
     if any_active {
-        tx.wake_at(now + 2.0);
+        tx.wake_after_key(
+            crate::bg::wake_keys::SESSION_JOB_TAIL,
+            std::time::Duration::from_secs(2),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_JOB_TAIL);
     }
     false
 }

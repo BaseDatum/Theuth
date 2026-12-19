@@ -10,6 +10,7 @@ use rune::{Cursor, Cx, El, LineCap, Path, Shape, Tx, col, el, row, text};
 use serde::Deserialize;
 
 use crate::app::State;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 use crate::theme::{text_px, weight};
 
 use super::{
@@ -20,12 +21,22 @@ use super::{
 };
 
 pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
-    let pal = DiagramPalette::from_cx(cx);
-    match kind {
-        "Heatmap" => render_heatmap(s, props, key, &pal),
-        "Quadrant" => render_quadrant(s, props, key, &pal),
-        other => empty_diagram(key, None, &format!("Unknown matrix diagram: {other}"), &pal),
-    }
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
+    let sel_hash = selected_unit(s, key).map(str_hash);
+    rune::memo(
+        format!("{key}/memo"),
+        (kind, props_hash, dark, sel_hash),
+        || {
+            let pal = DiagramPalette::from_cx(cx);
+            let inner = match kind {
+                "Heatmap" => render_heatmap(s, props, key, &pal),
+                "Quadrant" => render_quadrant(s, props, key, &pal),
+                other => empty_diagram(key, None, &format!("Unknown matrix diagram: {other}"), &pal),
+            };
+            col().w_full().min_w(0.0).child(inner)
+        },
+    )
 }
 
 // ===========================================================================

@@ -250,9 +250,9 @@ fn view_watching_badge(
     let parent_name = parent_id.and_then(|pid| {
         s.sidebar
             .store
-            .sessions
-            .iter()
-            .find(|r| r.id == pid)
+            .index
+            .get(pid, &s.sidebar.store.sessions)
+            .or_else(|| s.sidebar.store.sessions.iter().find(|r| r.id == pid))
             .map(|r| {
                 if r.title.trim().is_empty() {
                     "Untitled chat".to_owned()
@@ -621,8 +621,8 @@ pub fn view(
     } else {
         12.0
     };
-    let pad_right = if compact { 8.0 } else { 12.0 };
-    let gap = if compact { 4.0 } else { 8.0 };
+    let pad_right: f32 = if compact { 8.0 } else { 12.0 };
+    let gap: f32 = if compact { 4.0 } else { 8.0 };
 
     let key_prefix = format!("session/header/{pane_leaf}/{session_id}");
     let header_key = format!("{key_prefix}/bar");
@@ -631,9 +631,15 @@ pub fn view(
     let row_summary = s
         .sidebar
         .store
-        .sessions
-        .iter()
-        .find(|x| x.id == session_id);
+        .index
+        .get(session_id, &s.sidebar.store.sessions)
+        .or_else(|| {
+            s.sidebar
+                .store
+                .sessions
+                .iter()
+                .find(|x| x.id == session_id)
+        });
 
     let title = header_title(slice.map(|sl| sl.title.as_str()), row_summary);
     let project = slice
@@ -687,8 +693,86 @@ pub fn view(
 
     let inline_editing = !read_only && header_menu::is_header_inline_renaming(session_id, pane_leaf);
 
+    // Memoize the 52 px session header across unrelated commits (scrolling, other-pane activity,
+    // background RPC traffic). Bypass whenever inline-renaming, any sheet/menu/dialog is open, or
+    // in headless snapshots.
+    let should_host_sheets = first
+        || s.panes
+            .focused
+            .as_deref()
+            .is_none_or(|focused| focused == pane_leaf);
+    let has_open_sheet = s
+        .session
+        .open_sheet
+        .as_ref()
+        .is_some_and(|(sid, _)| sid == session_id);
+    let any_transient = rune::is_headless()
+        || inline_editing
+        || has_open_sheet
+        || s.sidebar.menu.open_target.is_some()
+        || s.ui.is_open(&loadout::restart_dialog_key(session_id))
+        || s.ui
+            .is_open(&header_menu::compact_menu_key(session_id, pane_leaf))
+        || s.ui.is_open(&format!("presence-popover:{session_id}"));
+
+    let memo_ver: u64 = if any_transient {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static HEADER_BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+        HEADER_BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0x5E55_4EADu64.hash(&mut h);
+        dark.hash(&mut h);
+        compact.hash(&mut h);
+        nav.hash(&mut h);
+        pad_left.to_bits().hash(&mut h);
+        pad_right.to_bits().hash(&mut h);
+        gap.to_bits().hash(&mut h);
+        multi_pane.hash(&mut h);
+        first.hash(&mut h);
+        read_only.hash(&mut h);
+        popped.hash(&mut h);
+        should_host_sheets.hash(&mut h);
+        s.new_chat.can_popout.hash(&mut h);
+        s.new_chat.search_supported.hash(&mut h);
+        s.new_chat.sidebar_open.hash(&mut h);
+        s.new_chat.sidebar_rail.hash(&mut h);
+        s.ui.version().hash(&mut h);
+        title.hash(&mut h);
+        project.hash(&mut h);
+        if let Some(proj) = project {
+            if let Some(st) = s.pickers.project_styles.get(proj) {
+                st.color.hash(&mut h);
+                st.icon.hash(&mut h);
+            }
+        }
+        mode.hash(&mut h);
+        agent.hash(&mut h);
+        is_watching.hash(&mut h);
+        parent_id.hash(&mut h);
+        remote_owner.hash(&mut h);
+        shared_guests.hash(&mut h);
+        search_open.hash(&mut h);
+        pending_count.hash(&mut h);
+        memory_panel::badge_sig(s, session_id).hash(&mut h);
+        loadout::chip_sig(session_id).hash(&mut h);
+        peers::presence_sig(s, session_id).hash(&mut h);
+        if let Some(st) = s.status.streams.get(session_id) {
+            st.streams.len().hash(&mut h);
+            st.open_stream_id.hash(&mut h);
+            for stream in &st.streams {
+                stream.stream_id.hash(&mut h);
+                stream.status.hash(&mut h);
+                stream.unread.hash(&mut h);
+                stream.label.hash(&mut h);
+            }
+        }
+        h.finish() | (1u64 << 63)
+    };
+
+    rune::memo(header_key.clone(), memo_ver, || {
     let mut bar = row()
-        .key(header_key.clone())
         .role("banner")
         .w_full()
         .min_w(0.0)
@@ -1128,15 +1212,10 @@ pub fn view(
     }
 
     // 11. Mount active sheet/dialog hosts for this session once (on focused pane or `first`).
-    let should_host_sheets = first
-        || s.panes
-            .focused
-            .as_deref()
-            .is_none_or(|focused| focused == pane_leaf);
-
     if should_host_sheets {
         bar = bar.child(view_header_sheets(s, cx, session_id));
     }
 
     bar
+    })
 }

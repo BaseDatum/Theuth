@@ -6,13 +6,15 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, Phase, PointerEvent, Shape, Tx,
-    canvas_with, col, el, row, spacer, text,
+    Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, LiveRev, Phase, PointerEvent, Shape, Tx,
+    canvas_with_live, col, el, row, text,
 };
 use rune_kit::media_viewer::{
-    AspectRatio, MediaRect, ViewerCamera, ViewerMode, WipeOrientation, compute_viewer_layout,
+    AspectRatio, ViewerCamera, ViewerMode, WipeOrientation, compute_viewer_layout,
     hit_test_wipe_handle, screen_to_wipe_position, zoom_camera_at,
 };
 use serde_json::Value;
@@ -20,7 +22,7 @@ use serde_json::Value;
 use crate::app::State;
 use crate::icons;
 use crate::session::{CardCtx, Entry, EntryKind, media_annotations, media_image};
-use crate::theme::{Tok, radius, text_px, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{radius, text_px, text_xs, text_xs_mono, tok, weight};
 
 // ---------------------------------------------------------------------------
 // Per-card compare state
@@ -38,6 +40,8 @@ pub(crate) struct CompareCardState {
     pub handle_hovered: bool,
     pub camera: ViewerCamera,
     pub seeded: bool,
+    live_hover: Arc<AtomicBool>,
+    chrome_rev: LiveRev,
 }
 
 impl Default for CompareCardState {
@@ -49,6 +53,8 @@ impl Default for CompareCardState {
             handle_hovered: false,
             camera: ViewerCamera::default(),
             seeded: false,
+            live_hover: Arc::new(AtomicBool::new(false)),
+            chrome_rev: LiveRev::new(),
         }
     }
 }
@@ -67,7 +73,7 @@ fn with_compare_mut<R>(key: &str, f: impl FnOnce(&mut CompareCardState) -> R) ->
 }
 
 fn snapshot_compare(key: &str) -> CompareCardState {
-    COMPARE_STORE.with(|store| store.borrow().get(key).cloned().unwrap_or_default())
+    with_compare_mut(key, |st| st.clone())
 }
 
 fn seed_compare_once(key: &str, entry: &Entry) {
@@ -561,83 +567,85 @@ fn view_compare_stage(
             .child(after_surface),
         );
 
-    // Crisp 2px divider line & subtle shadow halo drawn via `canvas_with`
+    // Crisp 2px divider line & subtle shadow halo drawn via `canvas_with_live`
     let wipe_pos = st.position;
     let orientation = st.orientation;
-    let active_handle = st.dragging || st.handle_hovered;
+    let dragging = st.dragging;
+    let live_hover = st.live_hover.clone();
     let handle_bg = t.bg_elevated;
     let handle_fg = t.fg_primary;
     let shadow_col = t.bg_page.alpha(0.65);
 
-    let divider_canvas = canvas_with(move |size: [f32; 2], _scale: f32| {
-        let [w, h] = size;
-        if w <= 1.0 || h <= 1.0 {
-            return Shape::new();
-        }
-        let dyn_layout = compute_viewer_layout(
-            [w, h],
-            aspect,
-            ViewerMode::SplitWipe,
-            ViewerCamera::default(),
-            wipe_pos,
-            orientation,
-            0.0,
-        );
-        let mut sh = Shape::new();
-        if let Some((a, b)) = dyn_layout.wipe_divider {
-            // Soft outer halo + crisp 2px accent line
-            sh = sh.line(a, b, 4.0, LineCap::Butt, shadow_col);
-            sh = sh.line(a, b, if active_handle { 2.5 } else { 2.0 }, LineCap::Butt, accent);
-        }
-        if let Some([hx, hy]) = dyn_layout.wipe_handle {
-            let r = if active_handle { 18.0 } else { 17.0 };
-            let outer = circle_pts([hx, hy], r + 1.5, 28);
-            sh = sh.fill(outer, shadow_col);
-            let disk = circle_pts([hx, hy], r, 28);
-            sh = sh.fill(disk.clone(), handle_bg);
-            sh = sh.stroke_with(disk, true, 2.0, LineCap::Round, accent);
+    let divider_canvas =
+        canvas_with_live(&st.chrome_rev, move |size: [f32; 2], _scale: f32, mut sh: Shape| {
+            let [w, h] = size;
+            if w <= 1.0 || h <= 1.0 {
+                return sh;
+            }
+            let active_handle = dragging || live_hover.load(Ordering::Relaxed);
+            let dyn_layout = compute_viewer_layout(
+                [w, h],
+                aspect,
+                ViewerMode::SplitWipe,
+                ViewerCamera::default(),
+                wipe_pos,
+                orientation,
+                0.0,
+            );
+            if let Some((a, b)) = dyn_layout.wipe_divider {
+                // Soft outer halo + crisp 2px accent line
+                sh = sh.line(a, b, 4.0, LineCap::Butt, shadow_col);
+                sh = sh.line(a, b, if active_handle { 2.5 } else { 2.0 }, LineCap::Butt, accent);
+            }
+            if let Some([hx, hy]) = dyn_layout.wipe_handle {
+                let r = if active_handle { 18.0 } else { 17.0 };
+                let outer = circle_pts([hx, hy], r + 1.5, 28);
+                sh = sh.fill(outer, shadow_col);
+                let disk = circle_pts([hx, hy], r, 28);
+                sh = sh.fill(disk.clone(), handle_bg);
+                sh = sh.stroke_with(disk, true, 2.0, LineCap::Round, accent);
 
-            // Directional chevrons inside the 34x34 circular grab handle
-            match orientation {
-                WipeOrientation::Vertical => {
-                    sh = sh.stroke_with(
-                        vec![[hx - 3.0, hy - 5.0], [hx - 8.0, hy], [hx - 3.0, hy + 5.0]],
-                        false,
-                        1.75,
-                        LineCap::Round,
-                        handle_fg,
-                    );
-                    sh = sh.stroke_with(
-                        vec![[hx + 3.0, hy - 5.0], [hx + 8.0, hy], [hx + 3.0, hy + 5.0]],
-                        false,
-                        1.75,
-                        LineCap::Round,
-                        handle_fg,
-                    );
-                }
-                WipeOrientation::Horizontal => {
-                    sh = sh.stroke_with(
-                        vec![[hx - 5.0, hy - 3.0], [hx, hy - 8.0], [hx + 5.0, hy - 3.0]],
-                        false,
-                        1.75,
-                        LineCap::Round,
-                        handle_fg,
-                    );
-                    sh = sh.stroke_with(
-                        vec![[hx - 5.0, hy + 3.0], [hx, hy + 8.0], [hx + 5.0, hy + 3.0]],
-                        false,
-                        1.75,
-                        LineCap::Round,
-                        handle_fg,
-                    );
+                // Directional chevrons inside the 34x34 circular grab handle
+                match orientation {
+                    WipeOrientation::Vertical => {
+                        sh = sh.stroke_with(
+                            vec![[hx - 3.0, hy - 5.0], [hx - 8.0, hy], [hx - 3.0, hy + 5.0]],
+                            false,
+                            1.75,
+                            LineCap::Round,
+                            handle_fg,
+                        );
+                        sh = sh.stroke_with(
+                            vec![[hx + 3.0, hy - 5.0], [hx + 8.0, hy], [hx + 3.0, hy + 5.0]],
+                            false,
+                            1.75,
+                            LineCap::Round,
+                            handle_fg,
+                        );
+                    }
+                    WipeOrientation::Horizontal => {
+                        sh = sh.stroke_with(
+                            vec![[hx - 5.0, hy - 3.0], [hx, hy - 8.0], [hx + 5.0, hy - 3.0]],
+                            false,
+                            1.75,
+                            LineCap::Round,
+                            handle_fg,
+                        );
+                        sh = sh.stroke_with(
+                            vec![[hx - 5.0, hy + 3.0], [hx, hy + 8.0], [hx + 5.0, hy + 3.0]],
+                            false,
+                            1.75,
+                            LineCap::Round,
+                            handle_fg,
+                        );
+                    }
                 }
             }
-        }
-        sh
-    })
-    .key(format!("{key}/wipe-chrome"))
-    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-    .paint_order(50);
+            sh
+        })
+        .key(format!("{key}/wipe-chrome"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .paint_order(50);
 
     // Corner A/B badges
     let badge_a = el()
@@ -694,11 +702,6 @@ fn view_compare_stage(
 
     let stage_cursor = if annotating {
         Cursor::Crosshair
-    } else if st.dragging || st.handle_hovered {
-        match st.orientation {
-            WipeOrientation::Vertical => Cursor::ResizeEw,
-            WipeOrientation::Horizontal => Cursor::ResizeNs,
-        }
     } else {
         match st.orientation {
             WipeOrientation::Vertical => Cursor::ResizeEw,
@@ -767,10 +770,11 @@ fn view_compare_stage(
     if !annotating {
         stage = stage
             .on_pointer_move_local(move |_s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+                tx.live_only();
                 if ev.w <= 1.0 || ev.h <= 1.0 {
                     return;
                 }
-                let changed = with_compare_mut(&k_move, |c| {
+                with_compare_mut(&k_move, |c| {
                     let dyn_layout = compute_viewer_layout(
                         [ev.w, ev.h],
                         aspect,
@@ -783,26 +787,31 @@ fn view_compare_stage(
                     let hit = hit_test_wipe_handle([ev.x, ev.y], &dyn_layout, WIPE_HIT_SLOP);
                     if hit != c.handle_hovered {
                         c.handle_hovered = hit;
-                        true
-                    } else {
-                        false
+                        c.live_hover.store(hit, Ordering::Relaxed);
+                        c.chrome_rev.bump();
                     }
                 });
-                if changed {
-                    tx.instant();
-                }
             })
             .on_hover_change(move |_s: &mut State, hovered: bool, tx: &mut Tx| {
+                tx.live_only();
                 if !hovered {
-                    with_compare_mut(&k_leave, |c| c.handle_hovered = false);
-                    tx.instant();
+                    with_compare_mut(&k_leave, |c| {
+                        if c.handle_hovered {
+                            c.handle_hovered = false;
+                            c.live_hover.store(false, Ordering::Relaxed);
+                            c.chrome_rev.bump();
+                        }
+                    });
                 }
             })
             .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
                 if drag.w <= 1.0 || drag.h <= 1.0 {
+                    tx.live_only();
                     return;
                 }
-                with_compare_mut(&k_drag, |c| {
+                let changed = with_compare_mut(&k_drag, |c| {
+                    let prev_dragging = c.dragging;
+                    let prev_pos = c.position;
                     let dyn_layout = compute_viewer_layout(
                         [drag.w, drag.h],
                         aspect,
@@ -834,8 +843,13 @@ fn view_compare_stage(
                             c.dragging = false;
                         }
                     }
+                    c.dragging != prev_dragging || (c.position - prev_pos).abs() >= 1e-4
                 });
-                tx.instant();
+                if changed {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
             });
     }
 

@@ -113,15 +113,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_drag(|s: &mut State, drag: &mut Drag, tx: &mut Tx| match drag.phase {
             Phase::Down => {
                 store::ws_swipe_start();
+                tx.live_only();
             }
             Phase::Move => {
                 let step = store::ws_swipe_check(drag.dx, drag.dy);
                 if step != 0 {
                     step_workspace(s, step, tx);
+                } else {
+                    tx.live_only();
                 }
             }
             Phase::Up => {
                 let _ = store::ws_swipe_consumed();
+                tx.live_only();
             }
         })
         .on_press(|s: &mut State, _tx: &mut Tx| {
@@ -132,7 +136,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
         .children(chip_children);
 
-    let content = build_switcher_content(s, cx, &active, &active_list, &archived_list);
+    let content = if open {
+        build_switcher_content(s, cx, &active, &active_list, &archived_list)
+    } else {
+        el()
+    };
 
     popover_with(
         cx,

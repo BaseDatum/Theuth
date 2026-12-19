@@ -85,7 +85,12 @@ fn row_key(row_item: &Row) -> &str {
 /// - When 1 session is running elsewhere, clicking opens it directly across spaces.
 /// - When >1 sessions are running elsewhere, clicking opens a `w-64` dropdown listing each session.
 fn running_elsewhere_banner(s: &State, cx: &mut Cx<State>, t: Tok, count: usize) -> El {
-    let items = running_elsewhere_sessions(s);
+    let open = count != 1 && s.sidebar.list.elsewhere_menu_open;
+    let items = if open {
+        running_elsewhere_sessions(s)
+    } else {
+        Vec::new()
+    };
     let shown_count = items.len().max(count);
     let label = format!("{shown_count} running elsewhere");
 
@@ -114,16 +119,20 @@ fn running_elsewhere_banner(s: &State, cx: &mut Cx<State>, t: Tok, count: usize)
                 .truncate(),
         );
 
-    let control = if items.len() == 1 {
-        let only = items[0];
-        let nav_id = only.id.clone();
-        let nav_proj = only.project.clone();
-        base_pill.on_press(move |s: &mut State, tx: &mut Tx| {
+    let control = if count == 1 {
+        base_pill.on_press(|s: &mut State, tx: &mut Tx| {
             s.sidebar.list.elsewhere_menu_open = false;
-            open_session_across_lenses(s, nav_id.clone(), nav_proj.clone(), tx);
+            let target = running_elsewhere_sessions(s)
+                .into_iter()
+                .next()
+                .map(|only| (only.id.clone(), only.project.clone()));
+            if let Some((nav_id, nav_proj)) = target {
+                open_session_across_lenses(s, nav_id, nav_proj, tx);
+            } else {
+                switch_space(s, MAIN_ID, tx);
+            }
         })
     } else {
-        let open = s.sidebar.list.elsewhere_menu_open;
         let trigger = base_pill.on_press(|s: &mut State, _tx: &mut Tx| {
             s.sidebar.list.elsewhere_menu_open = !s.sidebar.list.elsewhere_menu_open;
         });
@@ -133,48 +142,13 @@ fn running_elsewhere_banner(s: &State, cx: &mut Cx<State>, t: Tok, count: usize)
             .w_full()
             .gap(1.0);
 
-        if items.is_empty() {
-            list = list.child(
-                row()
-                    .key("sidebar/running-elsewhere-menu/main")
-                    .role("menuitem")
-                    .label("Switch to Main space")
-                    .w_full()
-                    .h(30.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(6.0)
-                    .fill(Color::TRANSPARENT)
-                    .hover_fill(t.accent)
-                    .cursor(Cursor::Pointer)
-                    .focusable(true)
-                    .press_on_return()
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        s.sidebar.list.elsewhere_menu_open = false;
-                        switch_space(s, MAIN_ID, tx);
-                    })
-                    .child(
-                        text("Switch to Main space")
-                            .font(text_xs(weight::NORMAL))
-                            .color(t.foreground),
-                    ),
-            );
-        } else {
-            for sess in &items {
-                let title = if sess.title.trim().is_empty() {
-                    "Untitled chat".to_owned()
-                } else {
-                    sess.title.trim().to_owned()
-                };
-                let proj_label = sess.project.as_deref().unwrap_or("Unfiled").to_owned();
-                let nav_id = sess.id.clone();
-                let nav_proj = sess.project.clone();
+        if open {
+            if items.is_empty() {
                 list = list.child(
                     row()
-                        .key(format!("sidebar/running-elsewhere-menu/{}", sess.id))
+                        .key("sidebar/running-elsewhere-menu/main")
                         .role("menuitem")
-                        .label(title.clone())
+                        .label("Switch to Main space")
                         .w_full()
                         .h(30.0)
                         .px(8.0)
@@ -183,29 +157,66 @@ fn running_elsewhere_banner(s: &State, cx: &mut Cx<State>, t: Tok, count: usize)
                         .radius(6.0)
                         .fill(Color::TRANSPARENT)
                         .hover_fill(t.accent)
-                        .press_fill(t.accent.alpha(0.85))
                         .cursor(Cursor::Pointer)
                         .focusable(true)
                         .press_on_return()
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                        .on_press(|s: &mut State, tx: &mut Tx| {
                             s.sidebar.list.elsewhere_menu_open = false;
-                            open_session_across_lenses(s, nav_id.clone(), nav_proj.clone(), tx);
+                            switch_space(s, MAIN_ID, tx);
                         })
-                        .child(indicators::pulse_dot(6.0, t.status_success_fg))
                         .child(
-                            text(title)
+                            text("Switch to Main space")
                                 .font(text_xs(weight::NORMAL))
-                                .color(t.popover_foreground)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate(),
-                        )
-                        .child(
-                            text(proj_label)
-                                .font(text_px(10.0, 14.0, weight::NORMAL))
-                                .color(t.fg_tertiary),
+                                .color(t.foreground),
                         ),
                 );
+            } else {
+                for sess in &items {
+                    let title = if sess.title.trim().is_empty() {
+                        "Untitled chat".to_owned()
+                    } else {
+                        sess.title.trim().to_owned()
+                    };
+                    let proj_label = sess.project.as_deref().unwrap_or("Unfiled").to_owned();
+                    let nav_id = sess.id.clone();
+                    let nav_proj = sess.project.clone();
+                    list = list.child(
+                        row()
+                            .key(format!("sidebar/running-elsewhere-menu/{}", sess.id))
+                            .role("menuitem")
+                            .label(title.clone())
+                            .w_full()
+                            .h(30.0)
+                            .px(8.0)
+                            .gap(8.0)
+                            .items_center()
+                            .radius(6.0)
+                            .fill(Color::TRANSPARENT)
+                            .hover_fill(t.accent)
+                            .press_fill(t.accent.alpha(0.85))
+                            .cursor(Cursor::Pointer)
+                            .focusable(true)
+                            .press_on_return()
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                s.sidebar.list.elsewhere_menu_open = false;
+                                open_session_across_lenses(s, nav_id.clone(), nav_proj.clone(), tx);
+                            })
+                            .child(indicators::pulse_dot(6.0, t.status_success_fg))
+                            .child(
+                                text(title)
+                                    .font(text_xs(weight::NORMAL))
+                                    .color(t.popover_foreground)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(proj_label)
+                                    .font(text_px(10.0, 14.0, weight::NORMAL))
+                                    .color(t.fg_tertiary),
+                            ),
+                    );
+                }
             }
         }
 
@@ -530,11 +541,18 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
                 pos.source,
                 ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
             ) {
-                let space_id = current_space_key(s);
-                s.sidebar
-                    .list
-                    .scroll_by_space
-                    .insert(space_id, pos.offset[1].max(0.0));
+                let y = pos.offset[1].max(0.0);
+                let space_id = if s.pickers.active_lens_id.is_empty() {
+                    MAIN_ID
+                } else {
+                    s.pickers.active_lens_id.as_str()
+                };
+                if let Some(slot) = s.sidebar.list.scroll_by_space.get_mut(space_id) {
+                    *slot = y;
+                } else {
+                    let key = space_id.to_owned();
+                    s.sidebar.list.scroll_by_space.insert(key, y);
+                }
             }
             tx.live_only();
         });
@@ -561,6 +579,27 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
         empty_view(s, cx, t)
     } else {
         let rows_version = s.sidebar.store.rows_version;
+        let active_route_id = match &s.route {
+            crate::app::Route::Session(id) => Some(id.as_str()),
+            crate::app::Route::NewChat => None,
+        };
+        let mut sel_hash = 0u64;
+        for id in &s.sidebar.list.selected_ids {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(id, &mut h);
+            sel_hash ^= std::hash::Hasher::finish(&h);
+        }
+        let v_ver = (
+            rows_version,
+            s.sidebar.store.activities_version,
+            active_route_id,
+            dark,
+            cx.system_reduced_motion(),
+            s.sidebar.list.selected_ids.len(),
+            sel_hash,
+            s.sidebar.item.editing_id.as_deref(),
+            s.sidebar.item.edit_title.text.as_str(),
+        );
         col()
             .key("sidebar/session-list-rows")
             .w_full()
@@ -583,7 +622,8 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
                     None => el().h(ESTIMATED_ROW_HEIGHT),
                 },
             )
-            .virtual_rows_version(rows_version)
+            .virtual_rows_version(v_ver)
+            .virtual_overscan(0.15, 0.15)
     };
 
     col()

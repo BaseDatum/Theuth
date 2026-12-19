@@ -11,6 +11,7 @@
 //! - `approval_shield` / `approval_shield_view` (shield icon + approvals radio popover + always-ask)
 
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Duration;
 
 use rune::{
     Align, Color, Cursor, Cx, El, LineCap, Shadow, Shape, Side, TextStyle, Tx, canvas, col, el,
@@ -579,9 +580,16 @@ fn clear_row(
         row_el = row_el.on_press(move |s: &mut State, tx: &mut Tx| {
             if s.meta.context_clear_armed {
                 s.meta.disarm_clear();
+                s.meta.context_clear_wake_armed = false;
+                tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
                 on_clear(s, tx);
             } else {
                 s.meta.arm_clear();
+                s.meta.context_clear_wake_armed = true;
+                tx.wake_after_key(
+                    crate::bg::wake_keys::COMPOSER_META_CLEAR,
+                    Duration::from_millis(CLEAR_CONFIRM_MS),
+                );
             }
         });
     }
@@ -805,6 +813,8 @@ pub fn context_popover_body(
                 .press_fill(t.foreground.alpha(0.09))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.meta.disarm_clear();
+                    s.meta.context_clear_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
                     act(s, ContextAction::TrimNow, tx);
                 });
         } else {
@@ -854,6 +864,8 @@ pub fn context_popover_body(
                 .press_fill(t.foreground.alpha(0.09))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.meta.disarm_clear();
+                    s.meta.context_clear_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
                     act(s, ContextAction::OpenPanel, tx);
                 });
         } else {
@@ -968,15 +980,22 @@ pub fn context_popover_body(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.foreground.alpha(0.06))
                 .press_fill(t.foreground.alpha(0.09))
-                .on_hover_change(move |s: &mut State, hovered: bool, _tx: &mut Tx| {
+                .hover_delays(Duration::from_millis(80), Duration::from_millis(60))
+                .on_hover_change(move |s: &mut State, hovered: bool, tx: &mut Tx| {
+                    let prev = s.meta.context_compact_hint;
                     if hovered {
                         s.meta.context_compact_hint = Some(pick);
                     } else if s.meta.context_compact_hint == Some(pick) {
                         s.meta.context_compact_hint = None;
                     }
+                    if s.meta.context_compact_hint == prev {
+                        tx.live_only();
+                    }
                 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.meta.disarm_clear();
+                    s.meta.context_clear_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
                     act(s, ContextAction::Compact(pick), tx);
                 });
         } else {
@@ -1043,6 +1062,8 @@ pub fn context_popover_body(
             .press_fill(t.foreground.alpha(0.09))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.meta.disarm_clear();
+                s.meta.context_clear_wake_armed = false;
+                tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
                 act(s, ContextAction::Shake, tx);
             });
     } else {
@@ -1203,15 +1224,23 @@ pub fn context_button(s: &State, cx: &mut Cx<State>) -> El {
             has_session: session.is_some(),
             open: s.meta.context_menu_open,
         },
-        |s: &mut State, next: bool, _tx: &mut Tx| {
+        |s: &mut State, next: bool, tx: &mut Tx| {
             if next {
                 s.meta.context_menu_open = true;
             } else {
                 s.meta.close_context_menu();
+                if s.meta.context_clear_wake_armed {
+                    s.meta.context_clear_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
+                }
             }
         },
-        move |s: &mut State, action: ContextAction, _tx: &mut Tx| {
+        move |s: &mut State, action: ContextAction, tx: &mut Tx| {
             s.meta.close_context_menu();
+            if s.meta.context_clear_wake_armed {
+                s.meta.context_clear_wake_armed = false;
+                tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
+            }
             let Some(sid) = sid_for_act.clone() else {
                 return;
             };

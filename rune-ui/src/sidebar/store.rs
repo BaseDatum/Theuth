@@ -4,12 +4,13 @@
 //! Owned by the `sidebar-store` lane.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use rune::Tx;
 
 use crate::app::{Route, State};
-use crate::sidebar::linger::{self, LINGER_MS};
-use crate::sidebar::session_tree::{self, Row};
+use crate::sidebar::linger;
+use crate::sidebar::session_tree::{self, Row, SessionIndex};
 use crate::wire::Event;
 use crate::wire::methods::{AttentionList, ListLiveCounts, ListSessions};
 use crate::wire::types::{
@@ -62,10 +63,23 @@ pub struct StoreState {
     /// Running chats outside the active Space lens ("N running elsewhere").
     pub running_elsewhere: usize,
     pub now_ms: u64,
+    /// Precomputed `O(N)` session index (built off-thread on `ListSessions`; `CONTRACT.md § P.3.3`).
+    pub index: SessionIndex,
+    /// Cached active root chat ids (updated in `rebuild_rows`; read in `O(1)` by `rail.rs` & `sidebar/mod.rs`).
+    pub active_roots: BTreeSet<String>,
+    /// Uncollapsed `build_rows` snapshot for `rail.rs` (zero `session_tree` work in `view`).
+    pub rail_rows: Vec<Row>,
+    pub rail_elsewhere: usize,
+    /// Monotonic counter bumped whenever `activities` changes (even without a full `rebuild_rows`).
+    pub(crate) activities_version: u64,
 
-    // Private bookkeeping (request fencing, periodic ticks, configurable linger, and idempotent pending-id sets).
+    // Private bookkeeping (request fencing, index staleness, periodic ticks, configurable linger, and idempotent pending-id sets).
     has_loaded: bool,
     last_tick_ms: u64,
+    sessions_gen: u64,
+    indexed_gen: u64,
+    indexed_archived_count: usize,
+    next_linger_expiry_ms: Option<u64>,
     linger_hours_override: Option<f64>,
     sessions_req_seq: u64,
     live_counts_req_seq: u64,
@@ -108,7 +122,8 @@ pub fn start(s: &mut State) {
     refresh_attention(s);
 }
 
-/// Fetch `list_sessions` and rebuild the flattened sidebar row list.
+/// Fetch `list_sessions`, build [`SessionIndex`] on the `theuth-rpc` worker thread, and rebuild
+/// the flattened sidebar row list on the UI thread.
 pub fn refresh_sessions(s: &mut State) {
     let seq = s.sidebar.store.sessions_req_seq.wrapping_add(1);
     s.sidebar.store.sessions_req_seq = seq;
@@ -117,52 +132,68 @@ pub fn refresh_sessions(s: &mut State) {
     }
     s.sidebar.store.error = None;
 
-    s.rpc.call::<ListSessions>((), move |s, res, _tx| {
-        if s.sidebar.store.sessions_req_seq != seq {
-            return;
-        }
-        match res {
-            Ok(list) => {
-                let present: BTreeSet<&str> = list.iter().map(|x| x.id.as_str()).collect();
-                s.sidebar
-                    .store
-                    .activities
-                    .retain(|id, _| present.contains(id.as_str()));
-                s.sidebar
-                    .store
-                    .unread
-                    .retain(|id| present.contains(id.as_str()));
-                s.sidebar
-                    .store
-                    .lingering
-                    .retain(|id, _| present.contains(id.as_str()));
-                s.sidebar
-                    .store
-                    .harvesting
-                    .retain(|id| present.contains(id.as_str()));
-                s.sidebar
-                    .list
-                    .selected_ids
-                    .retain(|id| present.contains(id.as_str()));
-                if let Some(anchor) = s.sidebar.list.anchor_id.as_deref() {
-                    if !present.contains(anchor) {
+    s.rpc.call_map::<ListSessions, _>(
+        (),
+        |list| {
+            let index = SessionIndex::build(&list);
+            let archived_count = list.iter().filter(|x| x.archived).count();
+            (list, index, archived_count)
+        },
+        move |s, res, tx| {
+            if s.sidebar.store.sessions_req_seq != seq {
+                return;
+            }
+            match res {
+                Ok((list, index, archived_count)) => {
+                    s.sidebar
+                        .store
+                        .activities
+                        .retain(|id, _| index.contains_id(id));
+                    s.sidebar.store.unread.retain(|id| index.contains_id(id));
+                    s.sidebar
+                        .store
+                        .lingering
+                        .retain(|id, _| index.contains_id(id));
+                    s.sidebar
+                        .store
+                        .harvesting
+                        .retain(|id| index.contains_id(id));
+                    s.sidebar
+                        .list
+                        .selected_ids
+                        .retain(|id| index.contains_id(id));
+                    if let Some(anchor) = s.sidebar.list.anchor_id.as_deref()
+                        && !index.contains_id(anchor)
+                    {
                         s.sidebar.list.anchor_id = None;
                     }
-                }
-                drop(present);
 
-                s.sidebar.store.sessions = list;
-                s.sidebar.store.has_loaded = true;
-                s.sidebar.store.loading = false;
-                s.sidebar.store.error = None;
-                rebuild_rows(s);
+                    s.sidebar.store.sessions = list;
+                    s.sidebar.store.index = index;
+                    s.sidebar.store.sessions_gen = s.sidebar.store.sessions_gen.wrapping_add(1);
+                    s.sidebar.store.indexed_gen = s.sidebar.store.sessions_gen;
+                    s.sidebar.store.indexed_archived_count = archived_count;
+                    s.sidebar.store.has_loaded = true;
+                    s.sidebar.store.loading = false;
+                    s.sidebar.store.error = None;
+                    rebuild_rows(s);
+                    let now_ms = current_now_ms(s);
+                    if let Some(delay_ms) = next_wake_ms(s, now_ms) {
+                        tx.wake_after_key(
+                            crate::bg::wake_keys::SIDEBAR_LINGER,
+                            Duration::from_millis(delay_ms),
+                        );
+                    } else {
+                        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LINGER);
+                    }
+                }
+                Err(err) => {
+                    s.sidebar.store.loading = false;
+                    s.sidebar.store.error = Some(err.to_string());
+                }
             }
-            Err(err) => {
-                s.sidebar.store.loading = false;
-                s.sidebar.store.error = Some(err.to_string());
-            }
-        }
-    });
+        },
+    );
 }
 
 /// Fetch `list_live_counts` (jobs, PTYs, reminders per session).
@@ -330,16 +361,22 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
     }
     s.sidebar.store.now_ms = now_ms;
     let pruned = linger::prune_lingering(&mut s.sidebar.store.lingering, now_ms);
+    let effective_expired = s
+        .sidebar
+        .store
+        .next_linger_expiry_ms
+        .is_some_and(|exp| exp <= now_ms);
     let ticked = if s.sidebar.store.last_tick_ms == 0 {
         s.sidebar.store.last_tick_ms = now_ms;
         false
     } else if now_ms.saturating_sub(s.sidebar.store.last_tick_ms) >= RELATIVE_TIME_TICK_MS {
         s.sidebar.store.last_tick_ms = now_ms;
-        true
+        !s.sidebar.store.rows.is_empty()
+            && (s.sidebar.shell.open || s.sidebar.shell.rail_enabled)
     } else {
         false
     };
-    if pruned || ticked {
+    if pruned || effective_expired || ticked {
         rebuild_rows(s);
         true
     } else {
@@ -347,43 +384,136 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
     }
 }
 
-/// Recompute `s.sidebar.store.rows`, `running_elsewhere`, and bump `rows_version`.
+/// Delay (ms) until the next `store::poll` linger expiry or relative-time tick, or `None` when
+/// idle (consumed by `sidebar::poll` to arm/cancel `bg::wake_keys::SIDEBAR_LINGER`).
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if rune::is_headless() {
+        return None;
+    }
+    let earliest_watched = s.sidebar.store.lingering.values().copied().min();
+    let earliest_linger = match (earliest_watched, s.sidebar.store.next_linger_expiry_ms) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let linger_delay = earliest_linger.map(|exp| exp.saturating_sub(now_ms).max(1));
+
+    let tick_delay = if !s.sidebar.store.rows.is_empty()
+        && (s.sidebar.shell.open || s.sidebar.shell.rail_enabled)
+    {
+        if s.sidebar.store.last_tick_ms == 0 {
+            Some(RELATIVE_TIME_TICK_MS)
+        } else {
+            let elapsed = now_ms.saturating_sub(s.sidebar.store.last_tick_ms);
+            Some(RELATIVE_TIME_TICK_MS.saturating_sub(elapsed).max(1))
+        }
+    } else {
+        None
+    };
+
+    match (linger_delay, tick_delay) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `O(1)` fast-path index freshness check for event handlers.
+fn ensure_index_fast(store: &mut StoreState) {
+    if store.sessions_gen != store.indexed_gen || store.index.len() != store.sessions.len() {
+        store.index = SessionIndex::build(&store.sessions);
+        store.indexed_gen = store.sessions_gen;
+        store.indexed_archived_count = store.sessions.iter().filter(|x| x.archived).count();
+    }
+}
+
+/// Full staleness check in `rebuild_rows` that also catches direct external `sessions` mutations
+/// (e.g. headless scene fixtures, `select_bar` bulk deletes, or `session_menu` archive toggles).
+fn ensure_index_full(store: &mut StoreState) {
+    let n = store.sessions.len();
+    let boundary_mismatch = n > 0
+        && (!store.index.contains_id(&store.sessions[0].id)
+            || !store.index.contains_id(&store.sessions[n - 1].id));
+    let archived_count = store.sessions.iter().filter(|x| x.archived).count();
+    if store.sessions_gen != store.indexed_gen
+        || store.index.len() != n
+        || store.indexed_archived_count != archived_count
+        || boundary_mismatch
+    {
+        store.index = SessionIndex::build(&store.sessions);
+        store.indexed_gen = store.sessions_gen;
+        store.indexed_archived_count = archived_count;
+    }
+}
+
+/// Recompute `s.sidebar.store.rows`, `running_elsewhere`, `active_roots`, `rail_rows`,
+/// `rail_elsewhere`, and bump `rows_version`.
 pub fn rebuild_rows(s: &mut State) {
+    ensure_index_full(&mut s.sidebar.store);
+
     let active_lens = crate::sidebar::workspaces::active_lens(s);
     let now_ms = current_now_ms(s);
-    let active_ids = session_tree::active_roots(
+    let active_ids = session_tree::active_roots_with_index(
         &s.sidebar.store.sessions,
+        &s.sidebar.store.index,
         &s.sidebar.store.activities,
         &s.sidebar.store.pending,
     );
     let effective_lingering = effective_lingering_map(
         &s.sidebar.store.sessions,
+        &s.sidebar.store.index,
         &active_ids,
         &s.sidebar.store.lingering,
         now_ms,
         s.sidebar.store.linger_window_ms(),
     );
-    let (rows, running_elsewhere) = session_tree::build_rows(
+    let next_linger_expiry_ms = effective_lingering.values().copied().min();
+    let (rows, running_elsewhere) = session_tree::build_rows_with_index(
         &s.sidebar.store.sessions,
+        &s.sidebar.store.index,
         &s.pickers.projects,
-        &active_lens,
-        &s.sidebar.list.collapsed_projects,
-        s.sidebar.list.archived_open,
-        &s.sidebar.tree.expanded_roots,
         &active_ids,
         &effective_lingering,
+        &active_lens,
+        &s.sidebar.list.collapsed_projects,
+        &s.sidebar.tree.expanded_roots,
+        s.sidebar.list.archived_open,
         now_ms,
     );
+    let (rail_rows, rail_elsewhere) = if s.sidebar.list.collapsed_projects.is_empty()
+        && s.sidebar.tree.expanded_roots.is_empty()
+        && !s.sidebar.list.archived_open
+        && effective_lingering == s.sidebar.store.lingering
+    {
+        (rows.clone(), running_elsewhere)
+    } else {
+        let empty_set = BTreeSet::new();
+        session_tree::build_rows_with_index(
+            &s.sidebar.store.sessions,
+            &s.sidebar.store.index,
+            &s.pickers.projects,
+            &active_ids,
+            &s.sidebar.store.lingering,
+            &active_lens,
+            &empty_set,
+            &empty_set,
+            false,
+            now_ms,
+        )
+    };
+    s.sidebar.store.active_roots = active_ids;
     s.sidebar.store.rows = rows;
     s.sidebar.store.running_elsewhere = running_elsewhere;
+    s.sidebar.store.rail_rows = rail_rows;
+    s.sidebar.store.rail_elsewhere = rail_elsewhere;
+    s.sidebar.store.next_linger_expiry_ms = next_linger_expiry_ms;
     s.sidebar.store.rows_version = s.sidebar.store.rows_version.wrapping_add(1);
 }
 
 /// Merge client-watched `lingering` expiries with persisted `SessionSummary.finished_at`
 /// timestamps (across each root and its subagent descendants) within `window_ms`
-/// (`lingeringRoots` in `SessionList.tsx`).
+/// (`lingeringRoots` in `SessionList.tsx`), using `O(1)` [`SessionIndex::root_of`] lookups.
 fn effective_lingering_map(
     sessions: &[SessionSummary],
+    index: &SessionIndex,
     active_ids: &BTreeSet<String>,
     watched: &BTreeMap<String, u64>,
     now_ms: u64,
@@ -395,7 +525,7 @@ fn effective_lingering_map(
     let mut out = watched.clone();
     out.retain(|id, expires| !active_ids.contains(id) && *expires > now_ms);
 
-    // Map each session's `finished_at` up to its root chat, keeping the latest expiry.
+    // Map each session's `finished_at` up to its root chat in O(1), keeping the latest expiry.
     for sess in sessions {
         let Some(iso) = sess.finished_at.as_deref() else {
             continue;
@@ -410,7 +540,7 @@ fn effective_lingering_map(
         if now_ms < fin_u64 || now_ms.saturating_sub(fin_u64) >= window_ms {
             continue;
         }
-        let root = session_tree::root_of(&sess.id, sessions);
+        let root = index.root_of(&sess.id);
         if active_ids.contains(root) {
             continue;
         }
@@ -429,15 +559,9 @@ fn effective_lingering_map(
 fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
     match ev {
         AgentEvent::TurnStarted { session, .. } | AgentEvent::TurnResumed { session, .. } => {
-            let root = session_tree::root_of(session, &s.sidebar.store.sessions).to_owned();
-            s.sidebar
-                .store
-                .activities
-                .insert(session.clone(), LiveActivity::Thinking);
-            s.sidebar.store.lingering.remove(session);
-            s.sidebar.store.lingering.remove(&root);
-            set_running(&mut s.sidebar.store.sessions, session, true);
-            rebuild_rows(s);
+            if transition_live_activity(s, session, LiveActivity::Thinking) {
+                rebuild_rows(s);
+            }
         }
         AgentEvent::ReasoningDelta { session, .. } => {
             if transition_live_activity(s, session, LiveActivity::Reasoning) {
@@ -461,7 +585,15 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     .store
                     .activities
                     .insert(session.clone(), LiveActivity::Thinking);
-                rebuild_rows(s);
+                s.sidebar.store.activities_version =
+                    s.sidebar.store.activities_version.wrapping_add(1);
+                // Switching Tool -> Thinking keeps the session active in the exact same row slot;
+                // only rebuild if it somehow wasn't in `active_roots` yet.
+                ensure_index_fast(&mut s.sidebar.store);
+                let root = s.sidebar.store.index.root_of(session);
+                if !s.sidebar.store.active_roots.contains(root) {
+                    rebuild_rows(s);
+                }
             }
         }
         AgentEvent::Compacting { session, .. } => {
@@ -471,6 +603,8 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     .store
                     .activities
                     .insert(session.clone(), LiveActivity::Thinking);
+                s.sidebar.store.activities_version =
+                    s.sidebar.store.activities_version.wrapping_add(1);
                 rebuild_rows(s);
             }
         }
@@ -482,6 +616,8 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     .store
                     .activities
                     .insert(session.clone(), LiveActivity::Harvesting);
+                s.sidebar.store.activities_version =
+                    s.sidebar.store.activities_version.wrapping_add(1);
                 rebuild_rows(s);
             }
         }
@@ -492,13 +628,15 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     .store
                     .activities
                     .insert(session.clone(), LiveActivity::Idle);
+                s.sidebar.store.activities_version =
+                    s.sidebar.store.activities_version.wrapping_add(1);
                 rebuild_rows(s);
             }
         }
         AgentEvent::TurnFinished { session, .. }
         | AgentEvent::TurnSuspended { session, .. }
         | AgentEvent::Error { session, .. } => {
-            set_running(&mut s.sidebar.store.sessions, session, false);
+            set_running(&mut s.sidebar.store, session, false);
             let next_act = if s.sidebar.store.harvesting.contains(session) {
                 LiveActivity::Harvesting
             } else {
@@ -509,7 +647,8 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                 .activities
                 .insert(session.clone(), next_act);
 
-            let root = session_tree::root_of(session, &s.sidebar.store.sessions).to_owned();
+            ensure_index_fast(&mut s.sidebar.store);
+            let root = s.sidebar.store.index.root_of(session).to_owned();
             let now = current_now_ms(s);
             let window = s.sidebar.store.linger_window_ms();
             if window > 0 {
@@ -530,36 +669,34 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
             title,
             tags,
         } => {
-            if let Some(sess) = s
-                .sidebar
-                .store
-                .sessions
-                .iter_mut()
-                .find(|x| x.id == *session)
-            {
+            if let Some(sess) = find_session_mut(&mut s.sidebar.store, session) {
+                let study_changed = sess.title.starts_with("autoresearch-")
+                    != title.starts_with("autoresearch-");
                 sess.title = title.clone();
                 sess.tags = tags.clone();
+                if study_changed {
+                    s.sidebar.store.sessions_gen = s.sidebar.store.sessions_gen.wrapping_add(1);
+                }
                 rebuild_rows(s);
             }
         }
         AgentEvent::SessionMetadataChanged { session, project } => {
-            let affected: BTreeSet<String> = s
+            ensure_index_fast(&mut s.sidebar.store);
+            let affected: Vec<usize> = s
                 .sidebar
                 .store
                 .sessions
                 .iter()
-                .filter(|x| {
+                .enumerate()
+                .filter(|(_, x)| {
                     x.id == *session
-                        || session_tree::root_of(&x.id, &s.sidebar.store.sessions)
-                            == session.as_str()
+                        || s.sidebar.store.index.root_of(&x.id) == session.as_str()
                 })
-                .map(|x| x.id.clone())
+                .map(|(idx, _)| idx)
                 .collect();
             if !affected.is_empty() {
-                for sess in &mut s.sidebar.store.sessions {
-                    if affected.contains(&sess.id) {
-                        sess.project = project.clone();
-                    }
+                for idx in affected {
+                    s.sidebar.store.sessions[idx].project = project.clone();
                 }
                 rebuild_rows(s);
             }
@@ -571,13 +708,7 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
             epoch,
             ..
         } => {
-            if let Some(sess) = s
-                .sidebar
-                .store
-                .sessions
-                .iter_mut()
-                .find(|x| x.id == *session)
-            {
+            if let Some(sess) = find_session_mut(&mut s.sidebar.store, session) {
                 sess.owner = owner.clone();
                 sess.here = *here;
                 sess.epoch = *epoch;
@@ -587,12 +718,26 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
         AgentEvent::SessionActivityChanged {
             session, activity, ..
         } => {
-            let root = session_tree::root_of(session, &s.sidebar.store.sessions).to_owned();
+            ensure_index_fast(&mut s.sidebar.store);
+            let root = s.sidebar.store.index.root_of(session).to_owned();
+            let prev_act = s.sidebar.store.activities.get(session).copied();
+            let was_running = s
+                .sidebar
+                .store
+                .index
+                .get(session, &s.sidebar.store.sessions)
+                .is_some_and(|x| x.running);
+            let was_lingering = s.sidebar.store.lingering.contains_key(session)
+                || s.sidebar.store.lingering.contains_key(&root);
+            let was_active_root = s.sidebar.store.active_roots.contains(&root);
+            let next_running;
+            let mut next_act = prev_act;
             match activity {
                 SessionActivityState::Running => {
-                    set_running(&mut s.sidebar.store.sessions, session, true);
-                    let cur = s.sidebar.store.activities.get(session).copied();
-                    if matches!(cur, None | Some(LiveActivity::Idle | LiveActivity::Waiting)) {
+                    next_running = true;
+                    set_running(&mut s.sidebar.store, session, true);
+                    if matches!(prev_act, None | Some(LiveActivity::Idle | LiveActivity::Waiting)) {
+                        next_act = Some(LiveActivity::Thinking);
                         s.sidebar
                             .store
                             .activities
@@ -602,7 +747,9 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     s.sidebar.store.lingering.remove(&root);
                 }
                 SessionActivityState::Waiting => {
-                    set_running(&mut s.sidebar.store.sessions, session, false);
+                    next_running = false;
+                    set_running(&mut s.sidebar.store, session, false);
+                    next_act = Some(LiveActivity::Waiting);
                     s.sidebar
                         .store
                         .activities
@@ -611,22 +758,37 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
                     s.sidebar.store.lingering.remove(&root);
                 }
                 SessionActivityState::Idle => {
-                    set_running(&mut s.sidebar.store.sessions, session, false);
-                    let next_act = if s.sidebar.store.harvesting.contains(session) {
+                    next_running = false;
+                    set_running(&mut s.sidebar.store, session, false);
+                    let act = if s.sidebar.store.harvesting.contains(session) {
                         LiveActivity::Harvesting
                     } else {
                         LiveActivity::Idle
                     };
-                    s.sidebar
-                        .store
-                        .activities
-                        .insert(session.clone(), next_act);
+                    next_act = Some(act);
+                    s.sidebar.store.activities.insert(session.clone(), act);
                 }
             }
-            rebuild_rows(s);
+            if next_act != prev_act {
+                s.sidebar.store.activities_version =
+                    s.sidebar.store.activities_version.wrapping_add(1);
+            }
+            let now_is_active = next_running
+                || next_act.is_some_and(|a| a != LiveActivity::Idle);
+            let structural = was_running != next_running
+                || was_lingering
+                || (now_is_active != was_active_root)
+                || (prev_act == Some(LiveActivity::Idle)) != (next_act == Some(LiveActivity::Idle));
+            if structural {
+                rebuild_rows(s);
+            }
         }
         AgentEvent::SessionDeleted { session } => {
+            let before = s.sidebar.store.sessions.len();
             s.sidebar.store.sessions.retain(|x| x.id != *session);
+            if s.sidebar.store.sessions.len() != before {
+                s.sidebar.store.sessions_gen = s.sidebar.store.sessions_gen.wrapping_add(1);
+            }
             s.sidebar.list.selected_ids.remove(session);
             if s.sidebar.list.anchor_id.as_deref() == Some(session.as_str()) {
                 s.sidebar.list.anchor_id = None;
@@ -659,13 +821,7 @@ fn handle_agent_event(s: &mut State, ev: &AgentEvent) {
             observed,
             ..
         } => {
-            if let Some(sess) = s
-                .sidebar
-                .store
-                .sessions
-                .iter_mut()
-                .find(|x| x.id == *child)
-            {
+            if let Some(sess) = find_session_mut(&mut s.sidebar.store, child) {
                 sess.observed = Some(observed.clone());
                 if let Some(m) = model {
                     sess.model = m.clone();
@@ -749,42 +905,56 @@ fn handle_reminder_event(s: &mut State, ev: &ReminderEvent) {
 }
 
 fn transition_live_activity(s: &mut State, session: &str, next: LiveActivity) -> bool {
+    ensure_index_fast(&mut s.sidebar.store);
     let prev_act = s.sidebar.store.activities.get(session).copied();
     let was_running = s
         .sidebar
         .store
-        .sessions
-        .iter()
-        .find(|x| x.id.as_str() == session)
+        .index
+        .get(session, &s.sidebar.store.sessions)
         .is_some_and(|x| x.running);
-    let root = if s.sidebar.store.lingering.is_empty() {
-        None
-    } else {
-        Some(session_tree::root_of(session, &s.sidebar.store.sessions).to_owned())
-    };
+    let root = s.sidebar.store.index.root_of(session).to_owned();
     let was_lingering = s.sidebar.store.lingering.contains_key(session)
-        || root
-            .as_deref()
-            .is_some_and(|r| s.sidebar.store.lingering.contains_key(r));
+        || s.sidebar.store.lingering.contains_key(&root);
+    let already_active_root = s.sidebar.store.active_roots.contains(&root);
 
-    if prev_act == Some(next) && was_running && !was_lingering {
+    if prev_act == Some(next) && was_running && !was_lingering && already_active_root {
         return false;
     }
 
-    s.sidebar
-        .store
-        .activities
-        .insert(session.to_owned(), next);
-    s.sidebar.store.lingering.remove(session);
-    if let Some(r) = root {
-        s.sidebar.store.lingering.remove(&r);
+    if prev_act != Some(next) {
+        s.sidebar
+            .store
+            .activities
+            .insert(session.to_owned(), next);
+        s.sidebar.store.activities_version =
+            s.sidebar.store.activities_version.wrapping_add(1);
     }
-    set_running(&mut s.sidebar.store.sessions, session, true);
+
+    // If the session was already active and non-lingering, swapping between non-idle sub-states
+    // (Thinking <-> Reasoning <-> Streaming <-> Tool) does not change `rows` or `active_roots`.
+    if was_running
+        && !was_lingering
+        && already_active_root
+        && prev_act.is_some_and(|a| a != LiveActivity::Idle)
+    {
+        return false;
+    }
+
+    s.sidebar.store.lingering.remove(session);
+    s.sidebar.store.lingering.remove(&root);
+    set_running(&mut s.sidebar.store, session, true);
     true
 }
 
-fn set_running(sessions: &mut [SessionSummary], session: &str, running: bool) {
-    if let Some(sess) = sessions.iter_mut().find(|x| x.id.as_str() == session) {
+fn find_session_mut<'a>(store: &'a mut StoreState, id: &str) -> Option<&'a mut SessionSummary> {
+    ensure_index_fast(store);
+    let idx = store.index.index_of(id)?;
+    store.sessions.get_mut(idx).filter(|s| s.id.as_str() == id)
+}
+
+fn set_running(store: &mut StoreState, session: &str, running: bool) {
+    if let Some(sess) = find_session_mut(store, session) {
         sess.running = running;
     }
 }
@@ -843,5 +1013,130 @@ fn current_now_ms(s: &State) -> u64 {
         s.sidebar.store.now_ms
     } else {
         crate::composer_meta::money::now_ms()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::types::{MemoryMode, Retention, SessionKind};
+    use std::time::Instant;
+
+    fn synth_sessions(n: usize) -> Vec<SessionSummary> {
+        (0..n)
+            .map(|i| {
+                let is_child = i % 5 == 4 && i > 0;
+                let parent = if is_child {
+                    Some(format!("sess-{:05}", i - 1))
+                } else {
+                    None
+                };
+                let project = match i % 6 {
+                    0 => Some("theuth".to_owned()),
+                    1 => Some("rune".to_owned()),
+                    2 => Some("work".to_owned()),
+                    3 => Some("infra".to_owned()),
+                    _ => None,
+                };
+                SessionSummary {
+                    agent: None,
+                    archived: i >= n - 200,
+                    context_size: Some(200_000),
+                    created_at: "2026-04-01T12:00:00Z".to_owned(),
+                    cwd: None,
+                    desk: None,
+                    effort: Some("medium".to_owned()),
+                    environments: Vec::new(),
+                    epoch: 1,
+                    finished_at: None,
+                    harness_model: None,
+                    here: true,
+                    id: format!("sess-{i:05}"),
+                    kind: SessionKind::Chat,
+                    memory: MemoryMode::Epochs,
+                    mesh_id: None,
+                    model: "anthropic/claude-sonnet-4-6".to_owned(),
+                    name: None,
+                    notebook: None,
+                    observed: None,
+                    owner: String::new(),
+                    parent,
+                    pinned: i < 3,
+                    project,
+                    remote_engine: None,
+                    remote_parent: None,
+                    remote_parent_engine: None,
+                    remote_session: None,
+                    retention: Retention::Durable,
+                    running: i < 2,
+                    stream_fork_seq: None,
+                    stream_of: None,
+                    tags: Vec::new(),
+                    title: format!("Session #{i}"),
+                    updated_at: "2026-04-10T12:00:00Z".to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn list_sessions_4874_ui_apply_and_activity_transition_fast() {
+        let list = synth_sessions(4_874);
+        // Built off-thread inside `Rpc::call_map` worker.
+        let index = SessionIndex::build(&list);
+        let archived_count = list.iter().filter(|x| x.archived).count();
+
+        let mut s = State::default();
+        s.sidebar.store.now_ms = 1_775_822_400_000;
+
+        // Time the UI-thread apply path (retain + assign prebuilt index + rebuild_rows).
+        let t0 = Instant::now();
+        s.sidebar.store.sessions = list;
+        s.sidebar.store.index = index;
+        s.sidebar.store.sessions_gen = s.sidebar.store.sessions_gen.wrapping_add(1);
+        s.sidebar.store.indexed_gen = s.sidebar.store.sessions_gen;
+        s.sidebar.store.indexed_archived_count = archived_count;
+        rebuild_rows(&mut s);
+        let apply_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "list_sessions_4874_ui_apply: apply_ms={apply_ms:.2} rows={} rail_rows={}",
+            s.sidebar.store.rows.len(),
+            s.sidebar.store.rail_rows.len()
+        );
+        assert!(
+            !s.sidebar.store.rows.is_empty(),
+            "expected non-empty sidebar rows"
+        );
+        // Debug build on a busy machine is still well below the old 2,283 ms regression.
+        assert!(
+            apply_ms < 250.0,
+            "4,874-session UI apply took {apply_ms:.2} ms (expected well below 250 ms in debug)"
+        );
+
+        // Verify non-structural live activity swaps (Thinking -> Tool -> Reasoning -> Streaming)
+        // on an already-running session update `activities` & `activities_version` without
+        // rebuilding rows (`rows_version` stays constant).
+        let rows_v0 = s.sidebar.store.rows_version;
+        let act_v0 = s.sidebar.store.activities_version;
+        s.sidebar
+            .store
+            .activities
+            .insert("sess-00000".to_owned(), LiveActivity::Thinking);
+        handle_agent_event(
+            &mut s,
+            &AgentEvent::ToolCallStarted {
+                session: "sess-00000".to_owned(),
+                turn: "t1".to_owned(),
+                call_id: "c1".to_owned(),
+                name: "read_file".to_owned(),
+                args: serde_json::Value::Null,
+            },
+        );
+        assert_eq!(s.sidebar.store.rows_version, rows_v0);
+        assert!(s.sidebar.store.activities_version > act_v0);
+        assert_eq!(
+            s.sidebar.store.activities.get("sess-00000"),
+            Some(&LiveActivity::Tool)
+        );
     }
 }

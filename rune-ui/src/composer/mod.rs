@@ -129,6 +129,10 @@ pub struct ComposerState {
     pub can_dictate: bool,
     /// Last observed connection state for outbox reconnect drain.
     last_conn: Option<ConnState>,
+    /// Whether `COMPOSER_STOP_HOLD` keyed wake is currently armed.
+    pub(crate) stop_hold_wake_armed: bool,
+    /// Whether `COMPOSER_SEND_ANIM` keyed wake is currently armed.
+    pub(crate) send_anim_wake_armed: bool,
 }
 
 impl Default for ComposerState {
@@ -165,6 +169,8 @@ impl Default for ComposerState {
             voice: VoiceHoldState::default(),
             can_dictate: true,
             last_conn: None,
+            stop_hold_wake_armed: false,
+            send_anim_wake_armed: false,
         }
     }
 }
@@ -243,6 +249,10 @@ pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
                 s.composer.stop_gesture.reset();
                 s.composer.stop_hold = HoldPhase::Idle;
                 s.composer.stop_hold_menu_open = false;
+                if s.composer.stop_hold_wake_armed {
+                    s.composer.stop_hold_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_STOP_HOLD);
+                }
                 tx.instant();
             }
             AgentEvent::InputQueued {
@@ -326,6 +336,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(v) = verb {
             changed = true;
+            s.composer.stop_hold_wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_STOP_HOLD);
             if let Route::Session(sid) = s.route.clone() {
                 let scope = match v {
                     StopVerb::Root => CancelScope::Root,
@@ -341,18 +353,37 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 );
             }
         } else if s.composer.stop_gesture.is_held() {
-            tx.wake_after(Duration::from_millis(50));
+            s.composer.stop_hold_wake_armed = true;
+            tx.wake_after_key(
+                crate::bg::wake_keys::COMPOSER_STOP_HOLD,
+                Duration::from_millis(50),
+            );
+        } else {
+            s.composer.stop_hold_wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_STOP_HOLD);
         }
+    } else if s.composer.stop_hold_wake_armed {
+        s.composer.stop_hold_wake_armed = false;
+        tx.cancel_wake(crate::bg::wake_keys::COMPOSER_STOP_HOLD);
     }
 
     // 3. 1.4 s SendMark send-animation expiry.
     if let Some(until) = s.composer.send_playing_until {
         if now >= until {
             s.composer.send_playing_until = None;
+            s.composer.send_anim_wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_SEND_ANIM);
             changed = true;
         } else {
-            tx.wake_after(Duration::from_secs_f64((until - now).max(0.05)));
+            s.composer.send_anim_wake_armed = true;
+            tx.wake_after_key(
+                crate::bg::wake_keys::COMPOSER_SEND_ANIM,
+                Duration::from_secs_f64((until - now).max(0.05)),
+            );
         }
+    } else if s.composer.send_anim_wake_armed {
+        s.composer.send_anim_wake_armed = false;
+        tx.cancel_wake(crate::bg::wake_keys::COMPOSER_SEND_ANIM);
     }
 
     // 4. Voice-hold visual timer / cancel auto-reset.

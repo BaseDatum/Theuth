@@ -535,7 +535,12 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if prev != sec {
             changed = true;
         }
-        tx.wake_at(now + 1.0);
+        tx.wake_after_key(
+            crate::bg::wake_keys::SESSION_APPROVALS,
+            std::time::Duration::from_secs(1),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_APPROVALS);
     }
 
     changed

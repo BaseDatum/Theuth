@@ -496,28 +496,47 @@ fn apply_prepended_page(s: &mut State, session_id: &str, loaded: Loaded) {
 pub fn rebuild_rows(s: &mut State, session_id: &str, bump_prefix: bool) {
     let now_ms = crate::composer_meta::money::now_ms();
 
-    // Collect direct/descendant child sessions & their display names from sidebar state.
+    // Collect direct/descendant child sessions & their display names from sidebar index in O(k).
     let mut child_names: BTreeMap<String, String> = BTreeMap::new();
     let mut subtree_ids: BTreeSet<String> = BTreeSet::new();
     subtree_ids.insert(session_id.to_owned());
 
-    // Multi-pass fixed point over `s.sidebar.store.sessions` to capture nested subagents.
-    loop {
-        let before = subtree_ids.len();
-        for sum in &s.sidebar.store.sessions {
-            if let Some(parent) = sum.parent.as_deref() {
-                if subtree_ids.contains(parent) && subtree_ids.insert(sum.id.clone()) {
-                    let label = sum
-                        .name
-                        .clone()
-                        .or_else(|| (!sum.title.is_empty()).then(|| sum.title.clone()))
-                        .unwrap_or_else(|| sum.id.chars().take(8).collect());
-                    child_names.insert(sum.id.clone(), label);
-                }
+    if s.sidebar.store.index.len() == s.sidebar.store.sessions.len() {
+        for desc_id in s.sidebar.store.index.all_descendants(session_id) {
+            if subtree_ids.insert(desc_id.to_owned())
+                && let Some(sum) = s
+                    .sidebar
+                    .store
+                    .index
+                    .get(desc_id, &s.sidebar.store.sessions)
+            {
+                let label = sum
+                    .name
+                    .clone()
+                    .or_else(|| (!sum.title.is_empty()).then(|| sum.title.clone()))
+                    .unwrap_or_else(|| sum.id.chars().take(8).collect());
+                child_names.insert(sum.id.clone(), label);
             }
         }
-        if subtree_ids.len() == before {
-            break;
+    } else {
+        // Fallback when scenes populate `sessions` directly without rebuilding the index.
+        loop {
+            let before = subtree_ids.len();
+            for sum in &s.sidebar.store.sessions {
+                if let Some(parent) = sum.parent.as_deref() {
+                    if subtree_ids.contains(parent) && subtree_ids.insert(sum.id.clone()) {
+                        let label = sum
+                            .name
+                            .clone()
+                            .or_else(|| (!sum.title.is_empty()).then(|| sum.title.clone()))
+                            .unwrap_or_else(|| sum.id.chars().take(8).collect());
+                        child_names.insert(sum.id.clone(), label);
+                    }
+                }
+            }
+            if subtree_ids.len() == before {
+                break;
+            }
         }
     }
 

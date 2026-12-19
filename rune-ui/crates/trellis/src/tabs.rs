@@ -2,6 +2,9 @@
 //! navigation mirroring `@danfessler/trellis` `workspace.ts` + `style.css` 1:1.
 //! Owned by lane `trellis-tabs`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rune::{
     Color, Cursor, Cx, Drag, El, HasPopup, Icon, Key, KeyEvent, Orientation, Phase, PointerPress,
     TextStyle, Tx, el, icon, row, text,
@@ -170,10 +173,8 @@ pub(crate) fn build_view_render_ctx(
     }
 }
 
-pub(crate) fn workspace_root_origin<S: 'static>(cx: &Cx<S>) -> (f64, f64) {
-    cx.window_layout("trellis/root")
-        .map(|r| (f64::from(r[0]), f64::from(r[1])))
-        .unwrap_or((0.0, 0.0))
+pub(crate) fn workspace_root_origin(ws: &Workspace) -> (f64, f64) {
+    ws.root_origin
 }
 
 fn to_local_point(window_pt: [f32; 2], root_origin: (f64, f64)) -> Point {
@@ -274,18 +275,8 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
     let hover_anim = motion::to_rune_hover_anim(reduced);
     let is_overlay = mode == BarMode::Overlay;
     let is_panel_focused = ws.focused_panel.as_deref() == Some(panel.id.as_str());
-    let root_origin = workspace_root_origin(cx);
 
     let tablist_key = format!("trellis/panel/{}/tablist", panel.id);
-    let tablist_layout = cx.window_layout(&tablist_key);
-    let tab_layouts: Vec<(String, Option<[f32; 4]>)> = panel
-        .views
-        .iter()
-        .map(|vid| {
-            let k = format!("trellis/panel/{}/tab/{vid}", panel.id);
-            (vid.clone(), cx.window_layout(&k))
-        })
-        .collect();
 
     // Precompute customized panel menu entries once so right-click and `⋯` button both respect
     // `ViewRenderer::customize_panel_menu` without capturing `&R` in `'static` closures.
@@ -324,9 +315,9 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
     let accessories_key = format!("trellis/panel/{}/accessories", panel.id);
     let menu_btn_key = format!("trellis/panel/{}/menu-btn", panel.id);
     let overlay_end_inset = if is_overlay {
-        let acc_w = cx.window_layout(&accessories_key).map_or(0.0, |r| r[2]);
+        let acc_w = cx.layout_size(&accessories_key).map_or(0.0, |s| s[0]);
         let btn_w = if show_menu_btn {
-            cx.window_layout(&menu_btn_key).map_or(20.0, |r| r[2])
+            cx.layout_size(&menu_btn_key).map_or(20.0, |s| s[0])
         } else {
             0.0
         };
@@ -422,9 +413,10 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
 
         // Click on tab body selects & focuses (unless clicks suppressed after drag)
         let press_vid = vid.clone();
-        hit_row = hit_row.on_press(move |s: &mut S, _tx: &mut Tx| {
+        hit_row = hit_row.on_press(move |s: &mut S, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             if ws.dragger.suppress_clicks(ws.last_tick_ms) {
+                tx.live_only();
                 return;
             }
             ws.select(&press_vid);
@@ -433,9 +425,10 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
 
         // Double-click tab body toggles frame maximize
         let dbl_panel_id = panel.id.clone();
-        hit_row = hit_row.on_double_press(move |s: &mut S, _tx: &mut Tx| {
+        hit_row = hit_row.on_double_press(move |s: &mut S, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             if ws.dragger.suppress_clicks(ws.last_tick_ms) {
+                tx.live_only();
                 return;
             }
             ws.toggle_frame(&dbl_panel_id);
@@ -445,31 +438,72 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
         let drag_panel_id = panel.id.clone();
         let drag_vid = vid.clone();
         let multi_tab = panel.views.len() > 1;
-        let sort_layouts = tab_layouts.clone();
-        hit_row = hit_row.on_drag(move |s: &mut S, d: &mut Drag, _tx: &mut Tx| {
+        hit_row = hit_row.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             let now_ms = d.time * 1000.0;
             ws.last_tick_ms = now_ms;
-            let local = to_local_point(d.window_point(), root_origin);
+            let local = to_local_point(d.window_point(), ws.root_origin);
             match d.phase {
                 Phase::Down => {
-                    let sort = if multi_tab {
-                        build_tab_sort_state(
-                            tablist_layout,
-                            &sort_layouts,
-                            root_origin,
-                            &drag_vid,
-                            local,
-                        )
-                    } else {
-                        None
-                    };
                     let view_arg = if multi_tab {
                         Some(drag_vid.as_str())
                     } else {
                         None
                     };
-                    dnd::begin_drag(ws, &drag_panel_id, view_arg, local, sort, now_ms);
+                    dnd::begin_drag(ws, &drag_panel_id, view_arg, local, None, now_ms);
+                    if multi_tab {
+                        let view_ids: Vec<String> = ws
+                            .find_panel(&drag_panel_id)
+                            .map(|p| p.views.clone())
+                            .unwrap_or_default();
+                        let tab_count = view_ids.len();
+                        if tab_count > 1 {
+                            let tablist_k = format!("trellis/panel/{drag_panel_id}/tablist");
+                            let acc = Rc::new(RefCell::new((
+                                None::<[f32; 4]>,
+                                Vec::<(String, Option<[f32; 4]>)>::with_capacity(tab_count),
+                            )));
+                            let acc_list = Rc::clone(&acc);
+                            tx.read_layout(
+                                tablist_k,
+                                move |_s: &mut S, rect, cb_tx: &mut Tx| {
+                                    acc_list.borrow_mut().0 = rect;
+                                    cb_tx.live_only();
+                                },
+                            );
+                            for (i, vid_i) in view_ids.into_iter().enumerate() {
+                                let tab_k = format!("trellis/panel/{drag_panel_id}/tab/{vid_i}");
+                                let acc_i = Rc::clone(&acc);
+                                let is_last = i + 1 == tab_count;
+                                let target_vid = drag_vid.clone();
+                                tx.read_layout(
+                                    tab_k,
+                                    move |s: &mut S, rect, cb_tx: &mut Tx| {
+                                        let mut guard = acc_i.borrow_mut();
+                                        guard.1.push((vid_i, rect));
+                                        if is_last {
+                                            let ws = (access.get_mut)(s);
+                                            let sort = build_tab_sort_state(
+                                                guard.0,
+                                                &guard.1,
+                                                ws.root_origin,
+                                                &target_vid,
+                                                local,
+                                            );
+                                            if let Some(sess) = ws.dragger.session.as_mut() {
+                                                if sess.pending_tab.as_deref()
+                                                    == Some(target_vid.as_str())
+                                                {
+                                                    sess.tab_sort = sort;
+                                                }
+                                            }
+                                        }
+                                        cb_tx.live_only();
+                                    },
+                                );
+                            }
+                        }
+                    }
                 }
                 Phase::Move => {
                     dnd::move_drag(ws, local, now_ms);
@@ -652,7 +686,7 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
         let ctx_entries = customized_menu.clone();
         tab_el = tab_el.on_secondary_press(move |s: &mut S, p: PointerPress, _tx: &mut Tx| {
             let ws = (access.get_mut)(s);
-            let local = to_local_point([p.x, p.y], root_origin);
+            let local = to_local_point([p.x, p.y], ws.root_origin);
             menu::open_menu_with_entries(
                 ws,
                 ctx_panel_id.clone(),
@@ -710,9 +744,10 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .on_double_press(move |s: &mut S, _tx: &mut Tx| {
+        .on_double_press(move |s: &mut S, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             if ws.dragger.suppress_clicks(ws.last_tick_ms) {
+                tx.live_only();
                 return;
             }
             ws.toggle_frame(&spacer_dbl_id);
@@ -721,7 +756,7 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
             let ws = (access.get_mut)(s);
             let now_ms = d.time * 1000.0;
             ws.last_tick_ms = now_ms;
-            let local = to_local_point(d.window_point(), root_origin);
+            let local = to_local_point(d.window_point(), ws.root_origin);
             match d.phase {
                 Phase::Down => {
                     dnd::begin_drag(ws, &spacer_panel_id, None, local, None, now_ms);
@@ -749,7 +784,7 @@ pub fn view_tabbar<S: 'static, R: ViewRenderer<S>>(
         })
         .on_secondary_press(move |s: &mut S, p: PointerPress, _tx: &mut Tx| {
             let ws = (access.get_mut)(s);
-            let local = to_local_point([p.x, p.y], root_origin);
+            let local = to_local_point([p.x, p.y], ws.root_origin);
             menu::open_menu_with_entries(
                 ws,
                 spacer_menu_id.clone(),

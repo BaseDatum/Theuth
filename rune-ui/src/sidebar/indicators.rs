@@ -4,40 +4,167 @@
 //! All live motion runs cleanly inside `El::virtual_rows` (where `&mut Cx` is unavailable):
 //! - `pulse_dot`, `harvest_indicator`, and `pty_icon` use Rune's native `LoopSpec` / `Sequence`
 //!   (GPU-composited on Rune's render clock, automatically pausing under Reduce Motion).
-//! - `thinking_indicator` computes the exact boolean-difference crescent path `Moon \ Shadow`
-//!   from a shared frame clock updated by `sidebar::poll` only while a thinking row is visible
-//!   (and holds the calm `+1.2` crescent rest pose in headless mode for deterministic snapshots).
+//! - `thinking_indicator` binds a color-keyed shared `rune::LiveShape` (`canvas_live`) updated in
+//!   place at 30 fps by `tick_thinking_live(now_ms)` from `sidebar::poll` with zero view commits
+//!   or layout passes (and holds the calm `+1.2` crescent rest pose in headless mode).
 //!
 //! Owned by the `sidebar-item` lane.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use rune::{
-    Beat, Color, Easing, El, FillRule, LineCap, LineJoin, LoopSpec, Sequence, Shape, StrokeStyle,
-    canvas, el,
+    Beat, Color, Easing, El, FillRule, LineCap, LineJoin, LiveShape, LoopSpec, Sequence, Shape,
+    StrokeStyle, canvas, canvas_live, el,
 };
 
-/// Shared frame clock (ms since epoch / monotonic base) ticked by `sidebar::poll` ONLY while a
-/// thinking indicator is visible in a non-headless window. `0` holds the calm rest pose (`+1.2`).
-static ANIM_CLOCK_MS: AtomicU64 = AtomicU64::new(0);
+/// Target frame interval (ms) for the 30 fps `.theta-glyph-eclipse` animation.
+pub(crate) const THETA_FRAME_MS: u64 = 33;
 
-/// Update the shared frame clock driving `thinking_indicator` eclipse motion.
-pub(crate) fn set_anim_ms(ms: u64) {
-    ANIM_CLOCK_MS.store(ms, Ordering::Relaxed);
+/// Hard cap on distinct indicator colors cached in `THINKING_SHAPES` so theme toggles never leak.
+const THINKING_CACHE_CAP: usize = 16;
+
+struct ThinkingShapeEntry {
+    color: Color,
+    live: LiveShape,
+    last_used: u64,
 }
 
-/// Read the current frame clock value (`0` in headless mode or when idle).
-pub(crate) fn anim_ms() -> u64 {
-    if rune::is_headless() {
-        0
+thread_local! {
+    /// Color-keyed `LiveShape` cache (`pack_rgba8(color) -> entry`) shared across all mounted
+    /// `thinking_indicator` instances.
+    static THINKING_SHAPES: RefCell<HashMap<u32, ThinkingShapeEntry>> = RefCell::new(HashMap::new());
+    /// Monotonic touch counter for LRU eviction when the cache reaches [`THINKING_CACHE_CAP`].
+    static THINKING_USE_SEQ: Cell<u64> = const { Cell::new(0) };
+    /// Timestamp (ms) of the most recent 30 fps `tick_thinking_live` update (`0` = rest pose).
+    static THINKING_LAST_TICK_MS: Cell<u64> = const { Cell::new(0) };
+    /// Last applied eclipse `dx` so flat hold plateaus (`0.46..0.70`, `0.94..1.00`) avoid
+    /// redundant SVG re-tessellation and redraw triggers.
+    static THINKING_LAST_DX: Cell<f32> = const { Cell::new(f32::NAN) };
+    /// System reduced-motion flag mirrored from `Cx::system_reduced_motion()` in `sidebar::view`.
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.with(|c| c.set(reduced));
+}
+
+pub(crate) fn is_reduced_motion() -> bool {
+    REDUCED_MOTION.with(Cell::get)
+}
+
+#[inline]
+fn pack_rgba8(c: Color) -> u32 {
+    let ch = |v: f32| -> u32 { (v.clamp(0.0, 1.0) * 255.0).round() as u32 };
+    (ch(c.r) << 24) | (ch(c.g) << 16) | (ch(c.b) << 8) | ch(c.a)
+}
+
+fn build_thinking_shape_into(shape: Shape, moon_svg: &str, rule: FillRule, color: Color) -> Shape {
+    let pen_color = color.alpha(color.a * 0.55);
+    shape
+        .view_box(24.0, 24.0)
+        .fill_svg_with(moon_svg, rule, color)
+        .fill_svg(GLYPH_BAR_SVG, pen_color)
+}
+
+fn thinking_live_shape(color: Color) -> LiveShape {
+    let key = pack_rgba8(color);
+    let seq = THINKING_USE_SEQ.with(|c| {
+        let next = c.get().wrapping_add(1);
+        c.set(next);
+        next
+    });
+
+    THINKING_SHAPES.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(entry) = map.get_mut(&key) {
+            entry.last_used = seq;
+            return entry.live.clone();
+        }
+
+        if map.len() >= THINKING_CACHE_CAP
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(&k, _)| k)
+        {
+            map.remove(&oldest_key);
+        }
+
+        let initial_dx = if rune::is_headless() {
+            1.2
+        } else {
+            let ms = THINKING_LAST_TICK_MS.with(Cell::get);
+            theta_eclipse_dx(ms)
+        };
+        let (moon_svg, rule) = theta_eclipse_moon_path(initial_dx);
+        let shape = build_thinking_shape_into(Shape::new(), &moon_svg, rule, color);
+        let live = LiveShape::new(shape);
+        map.insert(
+            key,
+            ThinkingShapeEntry {
+                color,
+                live: live.clone(),
+                last_used: seq,
+            },
+        );
+        live
+    })
+}
+
+/// Advance all cached `thinking_indicator` [`LiveShape`] handles in place at 30 fps (every 33 ms)
+/// with zero view commits or layout passes. No-op in headless mode (`dx = 1.2`).
+pub(crate) fn tick_thinking_live(now_ms: u64) {
+    if rune::is_headless() || is_reduced_motion() {
+        return;
+    }
+    let prev = THINKING_LAST_TICK_MS.with(Cell::get);
+    if prev != 0 && now_ms.saturating_sub(prev) < THETA_FRAME_MS {
+        return;
+    }
+    THINKING_LAST_TICK_MS.with(|c| c.set(now_ms));
+
+    let dx = theta_eclipse_dx(now_ms);
+    let prev_dx = THINKING_LAST_DX.with(Cell::get);
+    if !prev_dx.is_nan() && (dx - prev_dx).abs() < 0.02 {
+        return;
+    }
+
+    THINKING_SHAPES.with(|cache| {
+        let map = cache.borrow();
+        if map.is_empty() {
+            return;
+        }
+        THINKING_LAST_DX.with(|c| c.set(dx));
+        let (moon_svg, rule) = theta_eclipse_moon_path(dx);
+        for entry in map.values() {
+            let color = entry.color;
+            entry
+                .live
+                .update(|shape| build_thinking_shape_into(shape, &moon_svg, rule, color));
+        }
+    });
+}
+
+/// Remaining milliseconds (`1..=33`) until the next 30 fps Theta eclipse tick.
+pub(crate) fn next_thinking_tick_ms(now_ms: u64) -> u64 {
+    let prev = THINKING_LAST_TICK_MS.with(Cell::get);
+    if prev == 0 {
+        THETA_FRAME_MS
     } else {
-        ANIM_CLOCK_MS.load(Ordering::Relaxed)
+        THETA_FRAME_MS
+            .saturating_sub(now_ms.saturating_sub(prev))
+            .max(1)
     }
 }
 
 /// Apply Tailwind's `animate-pulse` (2 s opacity wave `1.0 -> 0.45 -> 1.0`) to any element.
 pub(crate) fn animate_pulse(node: El) -> El {
-    node.looping(LoopSpec::opacity(2.0, 0.0, 0.45, 1.0))
+    if is_reduced_motion() {
+        node
+    } else {
+        node.looping(LoopSpec::opacity(2.0, 0.0, 0.45, 1.0))
+    }
 }
 
 /// Reed-pen bar for `ThetaGlyph` (`GLYPH_BAR` in `Mark.tsx`, rendered at 0.55 alpha).
@@ -195,21 +322,13 @@ fn theta_eclipse_moon_path(dx: f32) -> (String, FillRule) {
 }
 
 /// Thinking/reasoning glyph (`ThetaGlyph` with 3 s `.theta-glyph-eclipse` animation in a fixed
-/// `size × size` box).
+/// `size × size` box), backed by a color-keyed [`LiveShape`] updated in place at 30 fps.
 pub fn thinking_indicator(size: f32, color: Color) -> El {
-    let dx = theta_eclipse_dx(anim_ms());
-    let (moon_svg, rule) = theta_eclipse_moon_path(dx);
-    let pen_color = color.alpha(color.a * 0.55);
-
-    let shape = Shape::new()
-        .view_box(24.0, 24.0)
-        .fill_svg_with(&moon_svg, rule, color)
-        .fill_svg(GLYPH_BAR_SVG, pen_color);
-
+    let live = thinking_live_shape(color);
     el().size(size, size)
         .center()
         .a11y_hidden()
-        .child(canvas(shape).size(size, size).a11y_hidden())
+        .child(canvas_live(&live).size(size, size).a11y_hidden())
 }
 
 /// Knowledge harvest in-flight glyph (`Eclipse` crescent orbiting inside halo ring in a fixed
@@ -223,10 +342,12 @@ pub fn harvest_indicator(size: f32, color: Color) -> El {
         .view_box(24.0, 24.0)
         .fill_svg_with(ECLIPSE_CRESCENT_SVG, FillRule::EvenOdd, color);
 
-    let crescent = canvas(crescent_shape)
+    let mut crescent = canvas(crescent_shape)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .a11y_hidden()
-        .looping(LoopSpec::rotation(1.2));
+        .a11y_hidden();
+    if !is_reduced_motion() {
+        crescent = crescent.looping(LoopSpec::rotation(1.2));
+    }
 
     el().size(size, size)
         .a11y_hidden()
@@ -245,8 +366,8 @@ pub fn pty_icon(live: bool, size: f32, color: Color) -> El {
         .with_cap(LineCap::Round)
         .with_join(LineJoin::Round);
 
-    if !live {
-        let cursor_color = color.alpha(color.a * 0.65);
+    if !live || is_reduced_motion() {
+        let cursor_color = if live { color } else { color.alpha(color.a * 0.65) };
         let shape = Shape::new()
             .view_box(24.0, 24.0)
             .stroke_svg_styled(PTY_FRAME_SVG, 2.0, &stroke, color)

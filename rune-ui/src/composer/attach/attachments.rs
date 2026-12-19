@@ -95,13 +95,34 @@ pub struct LightboxItem {
     pub target_id: Option<String>,
 }
 
+fn spawn_lightbox_decode(path: String) {
+    let match_path = path.clone();
+    crate::bg::spawn_then_if(
+        "theuth-lightbox-decode",
+        move || decode_local_image(Path::new(&path), 1600).map(|(_, _, px)| px),
+        move |s, px, tx| {
+            if let (Some(px), Some(lb)) = (px, s.attach.lightbox.as_mut())
+                && lb.path.as_deref() == Some(match_path.as_str())
+            {
+                lb.pixels = Some(px);
+                tx.instant();
+                return true;
+            }
+            false
+        },
+    );
+}
+
 impl LightboxItem {
     pub fn from_ref(r: &AttachRef) -> Self {
         let image = is_image_path(&r.title) || is_image_path(&r.id);
         let pdf = is_pdf_path(&r.title) || is_pdf_path(&r.id);
-        let pixels = if image {
+        let pixels = if image && rune::is_headless() {
             decode_local_image(Path::new(&r.id), 1600).map(|(_, _, px)| px)
         } else {
+            if image {
+                spawn_lightbox_decode(r.id.clone());
+            }
             None
         };
         Self {
@@ -118,7 +139,7 @@ impl LightboxItem {
 
     pub fn from_attachment(item: &AttachmentItem) -> Self {
         let pixels = item.pixels.clone().or_else(|| {
-            if item.image {
+            if item.image && rune::is_headless() {
                 item.path
                     .as_deref()
                     .and_then(|p| decode_local_image(Path::new(p), 1600).map(|(_, _, px)| px))
@@ -126,6 +147,9 @@ impl LightboxItem {
                 None
             }
         });
+        if item.image && !rune::is_headless() && let Some(p) = item.path.clone() {
+            spawn_lightbox_decode(p);
+        }
         Self {
             name: item.name.clone(),
             path: item.path.clone(),

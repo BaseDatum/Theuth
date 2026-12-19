@@ -16,6 +16,8 @@
 #![allow(dead_code, unused_variables)]
 
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use rune::{
     Curve, Cursor, Cx, Easing, El, GrowthSpec, LoopSpec, ScrollPos, ScrollSource, ScrollSpec,
@@ -26,11 +28,11 @@ use crate::app::State;
 use crate::icons;
 use crate::session::{
     CardCtx, Row, SessionActivity, SessionSlice, activity_group_card, approval_group_card,
-    batch_approval_card, chrome, element_form_card, message, ruler, store, tool_run_card,
+    batch_approval_card, chrome, element_form_card, message, ruler, scroll, store, tool_run_card,
 };
 use crate::theme::{radius, text_px, text_sm, text_xs, tok, weight};
 
-const ESTIMATED_ROW_HEIGHT: f32 = 84.0;
+const ESTIMATED_ROW_HEIGHT: f32 = 240.0;
 const NEAR_TOP_THRESHOLD_PX: f32 = 200.0;
 const NORMAL_MAX_W: f32 = 768.0;
 const WIDE_MAX_W: f32 = 1229.0;
@@ -99,68 +101,187 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
             );
     };
 
-    let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
-    let pad_x = if ctx.compact { 8.0 } else { 16.0 };
     let row_count = slice.rows.len();
-    let fork_at = fork_divider_row_index(slice);
-    let fork_seq = slice.fork_seq;
-    let parent_label = s
-        .sidebar
-        .store
-        .sessions
-        .iter()
-        .find(|sess| sess.id == session_id)
-        .and_then(|sess| sess.parent.clone())
-        .unwrap_or_else(|| "s0".to_string());
-
-    // Capture a lightweight retyped `Cx` handle so the `virtual_rows` builder closure can pass
-    // `&mut Cx<State>` to every peer card renderer.
-    let base_cx = cx.retype::<State>();
-    let sid_key = session_id.to_string();
-    let sid_build = session_id.to_string();
-    let pane_leaf_owned = ctx.pane_leaf.to_string();
-    let read_only = ctx.read_only;
-    let compact = ctx.compact;
-    let wide = ctx.wide;
-    let pane_width = ctx.pane_width;
-    let parent_for_rows = parent_label.clone();
-
+    let effective_prefix = scroll::effective_prefix_version(
+        session_id,
+        &slice.rows,
+        slice.rows_version,
+        slice.prefix_version,
+    );
     let held_len = s
         .status
         .trays
         .get(session_id)
-        .map(|tr| tr.held.len())
-        .unwrap_or(0);
+        .map_or(0, |tr| tr.held.len());
+    let mut expanded_hash = 0u64;
+    for k in &slice.expanded_keys {
+        let mut kh = DefaultHasher::new();
+        k.hash(&mut kh);
+        expanded_hash ^= kh.finish();
+    }
+    let ui_ver = {
+        let mut uh = DefaultHasher::new();
+        s.ui.hash_excluding(&["sidebar/", "status/"], &mut uh);
+        uh.finish()
+    };
+    let width_bucket = if rune::is_headless() {
+        ctx.pane_width.min(810.0).round() as i32
+    } else {
+        (ctx.pane_width.min(810.0) / 64.0).round() as i32
+    };
+    let cells_sig = (
+        s.session.cells.runs.len(),
+        s.session.cells.kernels.len(),
+        s.session.cells.run_outputs.len(),
+        s.session.cells.output_files.len(),
+        s.session.cells.confirm_line.is_some(),
+    );
+    let approvals_here = s
+        .session
+        .approvals
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let asks_here = s
+        .session
+        .asks
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let secrets_here = s
+        .session
+        .secrets
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let forms_here = s
+        .session
+        .forms
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .count();
+    let access_notes_here = !s.session.editors.access_notes.is_empty()
+        && s.session.editors.access_notes.keys().any(|aid| {
+            s.session
+                .approvals
+                .get(aid)
+                .is_some_and(|a| a.session_id == session_id)
+        });
+    let interactive_bypass = s.session.editors.user_edit.contains_key(session_id)
+        || access_notes_here
+        || approvals_here > 0
+        || asks_here > 0
+        || secrets_here > 0
+        || forms_here > 0
+        || s.session.media_lightboxes.contains_key(session_id)
+        || s.session.cells.confirm_line.is_some();
+
     let v_version = (
         (
             slice.rows_version,
+            effective_prefix,
             slice.expanded_keys.len(),
+            expanded_hash,
             slice.search_open,
             slice.search_query.as_str(),
             slice.search_match_idx,
             slice.scroll.flash_key.as_deref(),
-            wide,
+            ctx.wide,
         ),
         (
-            compact,
-            read_only,
-            pane_width.round() as i32,
-            s.session.approvals.len(),
-            s.session.asks.len(),
-            s.session.secrets.len(),
-            s.session.forms.len(),
-        ),
-        (
+            ctx.compact,
+            ctx.read_only,
+            width_bucket,
+            approvals_here,
+            asks_here,
+            secrets_here,
+            forms_here,
             slice.running,
-            slice.activity as u8,
+            cx.system_dark(),
+        ),
+        (
+            held_len,
+            slice.activity,
             slice.status_text.as_deref(),
             slice.next_steps.len(),
-            held_len,
+            ui_ver,
+            s.session.copy_resets.len(),
+            s.panes.web_views.len(),
+            cells_sig,
         ),
     );
 
-    let total_rows = row_count + 1;
-    let virtual_list = col()
+    let show_ruler = !ctx.compact && ctx.pane_width >= 540.0;
+    let stage_version = if interactive_bypass {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TRANSCRIPT_BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+        TRANSCRIPT_BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        let mut sh = DefaultHasher::new();
+        0x72A0_5C1Du64.hash(&mut sh);
+        v_version.hash(&mut sh);
+        ctx.pane_leaf.hash(&mut sh);
+        row_count.hash(&mut sh);
+        slice.entries.len().hash(&mut sh);
+        slice.loaded.hash(&mut sh);
+        slice.has_more.hash(&mut sh);
+        slice.loading_older.hash(&mut sh);
+        slice.fork_seq.hash(&mut sh);
+        slice.scroll.pinned_bottom.hash(&mut sh);
+        slice.scroll.active_row.hash(&mut sh);
+        slice.scroll.entering_keys.len().hash(&mut sh);
+        show_ruler.hash(&mut sh);
+        cx.system_reduced_motion().hash(&mut sh);
+        rune::is_headless().hash(&mut sh);
+        if let Some(tray) = s.status.trays.get(session_id) {
+            for held in &tray.held {
+                held.preview.hash(&mut sh);
+            }
+        }
+        for step in &slice.next_steps {
+            step.hash(&mut sh);
+        }
+        sh.finish() | (1u64 << 63)
+    };
+
+    let stage_key = format!("session/{session_id}/transcript-stage");
+    rune::memo(stage_key, stage_version, || {
+        let col_max_w = if ctx.wide { WIDE_MAX_W } else { NORMAL_MAX_W };
+        let pad_x = if ctx.compact { 8.0 } else { 16.0 };
+        let fork_at = fork_divider_row_index(slice);
+        let fork_seq = slice.fork_seq;
+        let parent_label = if fork_at.is_some() {
+            s.sidebar
+                .store
+                .index
+                .get(session_id, &s.sidebar.store.sessions)
+                .or_else(|| {
+                    s.sidebar
+                        .store
+                        .sessions
+                        .iter()
+                        .find(|sess| sess.id == session_id)
+                })
+                .and_then(|sess| sess.parent.clone())
+                .unwrap_or_else(|| "s0".to_string())
+        } else {
+            String::new()
+        };
+
+        // Capture a lightweight retyped `Cx` handle so the `virtual_rows` builder closure can pass
+        // `&mut Cx<State>` to every peer card renderer.
+        let base_cx = cx.retype::<State>();
+        let sid_key = session_id.to_string();
+        let sid_build = session_id.to_string();
+        let pane_leaf_owned = ctx.pane_leaf.to_string();
+        let read_only = ctx.read_only;
+        let compact = ctx.compact;
+        let wide = ctx.wide;
+        let pane_width = ctx.pane_width;
+        let parent_for_rows = parent_label.clone();
+        let total_rows = row_count + 1;
+
+        let virtual_list = col()
         .key(list_key.clone())
         .w_full()
         .min_w(0.0)
@@ -284,8 +405,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
                 row_box
             },
         )
+        .virtual_rows_append_only()
         .virtual_rows_version(v_version)
-        .virtual_rows_prefix_version(slice.prefix_version);
+        .virtual_rows_prefix_version(effective_prefix)
+        .virtual_overscan(0.15, 0.15);
 
     // Top load-earlier banner/indicator
     let top_header = if slice.loading_older {
@@ -348,41 +471,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         el().key(format!("session/{session_id}/top-pad")).h(12.0)
     };
 
-    // Tail widgets inside scroll column: optimistic queued notes, NextSteps, live activity line
-    let mut tail = col()
-        .key(format!("session/{session_id}/transcript-tail"))
-        .w_full()
-        .min_w(0.0)
-        .max_w(col_max_w)
-        .self_center()
-        .px(pad_x)
-        .pb(24.0)
-        .gap(6.0);
-
-    // Optimistic queued messages for this session
-    if let Some(tray) = s.status.trays.get(session_id) {
-        for (idx, held) in tray.held.iter().enumerate() {
-            tail = tail.child(chrome::view_pending_note(cx, session_id, idx, &held.preview));
-        }
-    }
-
-    // Live activity spinner line while the session is running
-    if slice.running || slice.activity != SessionActivity::Idle {
-        tail = tail.child(chrome::view_activity_line(
-            cx,
-            session_id,
-            slice.activity,
-            slice.status_text.as_deref(),
-        ));
-    } else if !slice.next_steps.is_empty() {
-        tail = tail.child(chrome::view_next_steps(
-            cx,
-            session_id,
-            &slice.next_steps,
-            ctx.read_only,
-        ));
-    }
-
     // Empty session state
     let empty_state = if row_count == 0 && slice.loaded && !slice.running {
         Some(
@@ -417,30 +505,42 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .min_h(0.0)
         .grow(1.0)
         .scroll(ScrollSpec::stick_bottom())
-        .on_at_bottom::<State>(move |st: &mut State, at_bottom: bool| {
-            if let Some(sl) = st.session.slices.get_mut(&sid_bot) {
-                sl.scroll.pinned_bottom = at_bottom;
+        .on_at_bottom_if::<State>(move |st: &mut State, at_bottom: bool| {
+            let Some(sl) = st.session.slices.get_mut(&sid_bot) else {
+                return false;
+            };
+            if sl.scroll.pinned_bottom == at_bottom {
+                return false;
             }
+            sl.scroll.pinned_bottom = at_bottom;
+            if at_bottom {
+                scroll::note_pinned_bottom(&sid_bot);
+            }
+            true
         })
         .on_scroll_offset_state::<State>(move |st: &mut State, pos: ScrollPos, tx: &mut Tx| {
+            let mut needs_commit = false;
             let near_bottom = pos.max[1] <= 0.0 || (pos.max[1] - pos.offset[1]) <= 24.0;
 
             // Upward user scroll immediately releases stick-bottom so we never yank the user down.
             if pos.source == ScrollSource::Direct && !near_bottom {
                 tx.release_stick_bottom(&skey_off);
-                if let Some(sl) = st.session.slices.get_mut(&sid_off) {
+                if let Some(sl) = st.session.slices.get_mut(&sid_off)
+                    && sl.scroll.pinned_bottom
+                {
                     sl.scroll.pinned_bottom = false;
+                    needs_commit = true;
                 }
             }
 
-            // Approximate active row for the right-edge turn ruler.
-            if let Some(sl) = st.session.slices.get_mut(&sid_off)
-                && !sl.rows.is_empty()
-                && pos.max[1] > 0.0
-            {
-                let frac = (pos.offset[1] / pos.max[1]).clamp(0.0, 1.0);
-                sl.scroll.active_row = ((sl.rows.len() - 1) as f32 * frac).round() as usize;
-            }
+            // Update the live scroll fraction + ruler thumb with zero view commits;
+            // `active_row` syncs once scroll settles via `SESSION_SCROLL_SETTLE`.
+            let frac = if pos.max[1] > 0.0 {
+                (pos.offset[1] / pos.max[1]).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            scroll::note_scroll_progress(&sid_off, frac, tx);
 
             // Near top (< 200 px): capture scroll anchors and load earlier page if available.
             let should_load = pos.offset[1] < NEAR_TOP_THRESHOLD_PX
@@ -452,19 +552,55 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
 
             if should_load {
                 trigger_load_earlier(st, &sid_off, &lkey_off, tx);
+                needs_commit = true;
+            }
+
+            if !needs_commit {
+                tx.live_only();
             }
         })
         .child(top_header);
 
     if let Some(empty) = empty_state {
+        // Standalone tail when the empty state replaces `virtual_list`.
+        let mut tail = col()
+            .key(format!("session/{session_id}/transcript-tail"))
+            .w_full()
+            .min_w(0.0)
+            .max_w(col_max_w)
+            .self_center()
+            .px(pad_x)
+            .pt(0.0)
+            .pb(24.0)
+            .gap(6.0);
+        if let Some(tray) = s.status.trays.get(session_id) {
+            for (idx, held) in tray.held.iter().enumerate() {
+                tail = tail.child(chrome::view_pending_note(cx, session_id, idx, &held.preview));
+            }
+        }
+        if slice.running || slice.activity != SessionActivity::Idle {
+            tail = tail.child(chrome::view_activity_line(
+                cx,
+                session_id,
+                slice.activity,
+                slice.status_text.as_deref(),
+            ));
+        } else if !slice.next_steps.is_empty() {
+            tail = tail.child(chrome::view_next_steps(
+                cx,
+                session_id,
+                &slice.next_steps,
+                ctx.read_only,
+            ));
+        }
         scroller = scroller.child(empty).child(tail);
     } else {
         scroller = scroller.child(virtual_list);
     }
 
     // Root transcript stage with overlaid right-edge `Ruler` and floating Jump-to-Latest button.
+    // Note: `rune::memo(stage_key, ...)` assigns the `session/{id}/transcript-stage` key.
     let mut stage = col()
-        .key(format!("session/{session_id}/transcript-stage"))
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -473,7 +609,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .child(scroller);
 
     // Right-edge turn ruler (hidden in compact / narrow panes)
-    if !ctx.compact && ctx.pane_width >= 540.0 {
+    if show_ruler {
         stage = stage.child(
             el()
                 .key(format!("session/{session_id}/ruler-host"))
@@ -521,6 +657,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
                             if let Some(sl) = st.session.slices.get_mut(&sid_jump) {
                                 sl.scroll.pinned_bottom = true;
                             }
+                            scroll::note_pinned_bottom(&sid_jump);
                             tx.scroll_to_bottom(&skey_jump);
                         }),
                 ),
@@ -528,6 +665,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
     }
 
     stage
+    })
 }
 
 fn trigger_load_earlier(s: &mut State, session_id: &str, list_key: &str, tx: &mut Tx) {

@@ -9,6 +9,7 @@
 #![deny(unsafe_code)]
 
 mod app;
+mod bg;
 mod composer;
 mod composer_meta;
 mod gaps_scenes;
@@ -44,11 +45,6 @@ fn main() {
             .unwrap_or("notes");
         let code = gaps_scenes::run_snap_diagrams(out_dir);
         std::process::exit(code);
-    }
-
-    #[cfg(target_os = "macos")]
-    if !rune::is_headless() {
-        rune::prewarm_gpu();
     }
 
     app::run();

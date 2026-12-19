@@ -390,7 +390,11 @@ pub fn pinned_decks_rows(s: &State, cx: &mut Cx<State>) -> Option<El> {
             more_btn.group_opacity(0.0, 1.0)
         };
 
-        let entries = pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label);
+        let entries = if menu_open {
+            pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label)
+        } else {
+            Vec::new()
+        };
         let menu = dropdown_menu_with(
             cx,
             menu_key,
@@ -544,7 +548,11 @@ pub fn pinned_decks_rail(s: &State, cx: &mut Cx<State>) -> Option<El> {
         let with_tip = tooltip_with(btn, tip_text, TooltipOptions::default().side(Side::Right));
 
         let menu_key = format!("sidebar/pinned-deck-rail-menu/{}", deck.id);
-        let entries = pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label);
+        let entries = if menu_open {
+            pinned_deck_menu_entries(cx, t, &menu_key, &deck.id, label)
+        } else {
+            Vec::new()
+        };
         let item = dropdown_menu_with(
             cx,
             menu_key,

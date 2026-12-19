@@ -4,7 +4,7 @@
 //! `lib/remote-model.ts`, and `SessionList.tsx` row bucketing / lens filtering.
 //! Owned by the `sidebar-store` lane.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::new_chat::pickers::{Lens, MAIN_ID};
 use crate::sidebar::store::{LiveActivity, PendingCounts};
@@ -43,27 +43,264 @@ pub enum Row {
     },
 }
 
-/// Resolved remote-root mirror pairing (`lib/remote-roots.ts`).
+/// Precomputed `O(N)` lookup index over a `SessionSummary` slice (`CONTRACT.md § P.3.3`).
+///
+/// Built once off-thread when `ListSessions` arrives (via `Rpc::call_map`) and refreshed on
+/// structural `sessions` mutations, turning every `get`, `root_of`, `open_target`, `is_root_chat`,
+/// and `subtree` lookup from `O(N log N)` into `O(1)`.
+#[derive(Clone, Debug, Default)]
+pub struct SessionIndex {
+    session_count: usize,
+    by_id: HashMap<String, usize>,
+    root_of: HashMap<String, String>,
+    open_target: HashMap<String, String>,
+    mirrored_root_to_proxy: HashMap<String, String>,
+    root_chats: HashSet<String>,
+    subtrees: HashMap<String, Vec<String>>,
+    children_by_parent: HashMap<String, Vec<String>>,
+}
+
+impl SessionIndex {
+    /// Build all mirror/root/open_target/subtree maps in a single `O(N)` pass over `sessions`.
+    pub fn build(sessions: &[SessionSummary]) -> Self {
+        let n = sessions.len();
+        let mut by_id: HashMap<String, usize> = HashMap::with_capacity(n);
+        for (idx, s) in sessions.iter().enumerate() {
+            by_id.insert(s.id.clone(), idx);
+        }
+
+        let mut mirrored_root_to_proxy: HashMap<String, String> = HashMap::new();
+        let mut open_target: HashMap<String, String> = HashMap::new();
+        for s in sessions {
+            if s.parent.is_none() {
+                continue;
+            }
+            let Some(remote_id) = s.remote_session.as_deref() else {
+                continue;
+            };
+            if remote_id == s.id.as_str() {
+                continue;
+            }
+            let Some(&remote_idx) = by_id.get(remote_id) else {
+                continue;
+            };
+            let remote_root = &sessions[remote_idx];
+            if remote_root.parent.is_some()
+                || mirrored_root_to_proxy.contains_key(remote_root.id.as_str())
+            {
+                continue;
+            }
+            mirrored_root_to_proxy.insert(remote_root.id.clone(), s.id.clone());
+            open_target.insert(s.id.clone(), remote_root.id.clone());
+        }
+
+        let mut root_chats: HashSet<String> = HashSet::with_capacity(n);
+        for s in sessions {
+            if s.parent.is_none()
+                && s.desk.is_none()
+                && is_chat_kind(s.kind)
+                && not_study(s)
+                && !mirrored_root_to_proxy.contains_key(s.id.as_str())
+            {
+                root_chats.insert(s.id.clone());
+            }
+        }
+
+        // Resolve each session's root chat id in amortized O(N) with path compression for acyclic
+        // chains while preserving exact cycle-termination semantics.
+        let mut root_of: HashMap<String, String> = HashMap::new();
+        let mut path: Vec<&str> = Vec::new();
+        for s in sessions {
+            let start = s.id.as_str();
+            if root_of.contains_key(start) {
+                continue;
+            }
+            let first_next = s
+                .parent
+                .as_deref()
+                .or_else(|| mirrored_root_to_proxy.get(start).map(String::as_str));
+            let Some(mut cur) = first_next else {
+                continue;
+            };
+            path.clear();
+            path.push(start);
+            let mut hit_cycle = false;
+            let resolved: String = loop {
+                if let Some(cached) = root_of.get(cur) {
+                    break cached.clone();
+                }
+                if path.contains(&cur) {
+                    hit_cycle = true;
+                    break cur.to_owned();
+                }
+                path.push(cur);
+                let next = by_id
+                    .get(cur)
+                    .and_then(|&idx| sessions[idx].parent.as_deref())
+                    .or_else(|| mirrored_root_to_proxy.get(cur).map(String::as_str));
+                match next {
+                    Some(parent_id) => cur = parent_id,
+                    None => break cur.to_owned(),
+                }
+            };
+            if hit_cycle {
+                if resolved.as_str() != start {
+                    root_of.insert(start.to_owned(), resolved);
+                }
+            } else {
+                for &node in &path {
+                    if node != resolved.as_str() {
+                        root_of.insert(node.to_owned(), resolved.clone());
+                    }
+                }
+            }
+        }
+
+        let mut subtrees: HashMap<String, Vec<String>> = HashMap::new();
+        let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+        for s in sessions {
+            if let Some(parent_id) = s.parent.as_deref() {
+                children_by_parent
+                    .entry(parent_id.to_owned())
+                    .or_default()
+                    .push(s.id.clone());
+            }
+            if s.parent.is_none() || !not_advisor(s) || (s.archived && !is_stream(s)) {
+                continue;
+            }
+            let root = root_of
+                .get(s.id.as_str())
+                .map_or(s.id.as_str(), String::as_str);
+            if root == s.id.as_str() {
+                continue;
+            }
+            subtrees
+                .entry(root.to_owned())
+                .or_default()
+                .push(s.id.clone());
+        }
+
+        Self {
+            session_count: n,
+            by_id,
+            root_of,
+            open_target,
+            mirrored_root_to_proxy,
+            root_chats,
+            subtrees,
+            children_by_parent,
+        }
+    }
+
+    /// Number of sessions indexed when [`SessionIndex::build`] ran.
+    pub fn len(&self) -> usize {
+        self.session_count
+    }
+
+    /// True when zero sessions were indexed.
+    pub fn is_empty(&self) -> bool {
+        self.session_count == 0
+    }
+
+    /// `O(1)` lookup by session id.
+    pub fn get<'a>(&self, id: &str, sessions: &'a [SessionSummary]) -> Option<&'a SessionSummary> {
+        let &idx = self.by_id.get(id)?;
+        sessions.get(idx).filter(|s| s.id.as_str() == id)
+    }
+
+    /// `O(1)` root chat id (falls back to `id` if unknown).
+    pub fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.root_of.get(id).map_or(id, String::as_str)
+    }
+
+    /// `O(1)` navigation target (folds mirrored remote root onto its proxy).
+    pub fn open_target<'a>(&'a self, id: &'a str) -> &'a str {
+        self.open_target.get(id).map_or(id, String::as_str)
+    }
+
+    /// `O(1)` root chat predicate (matches [`is_root_chat`]).
+    pub fn is_root_chat(&self, id: &str) -> bool {
+        self.root_chats.contains(id)
+    }
+
+    /// `O(1)` slice of session ids in `root_id`'s subtree (empty slice if none).
+    pub fn subtree(&self, root_id: &str) -> &[String] {
+        self.subtrees.get(root_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// `O(subtree)` BFS of every descendant session id under `root_id` (including archived
+    /// children and works when `root_id` is itself a subagent).
+    pub fn all_descendants<'a>(&'a self, root_id: &'a str) -> Vec<&'a str> {
+        let Some(first) = self.children_by_parent.get(root_id) else {
+            return Vec::new();
+        };
+        let mut seen: HashSet<&'a str> = HashSet::new();
+        seen.insert(root_id);
+        let mut out: Vec<&'a str> = Vec::with_capacity(first.len());
+        let mut idx = 0usize;
+        for child in first {
+            if seen.insert(child.as_str()) {
+                out.push(child.as_str());
+            }
+        }
+        while idx < out.len() {
+            let cur = out[idx];
+            idx += 1;
+            if let Some(children) = self.children_by_parent.get(cur) {
+                for child in children {
+                    if seen.insert(child.as_str()) {
+                        out.push(child.as_str());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `O(1)` membership test for `id` in the indexed session slice.
+    pub(crate) fn contains_id(&self, id: &str) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    /// `O(1)` slice index for `id` in the indexed `sessions` vector.
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
+    }
+
+    /// `O(1)` lookup of the proxy session standing in for a mirrored `remote_root_id`.
+    pub(crate) fn proxy_for_remote_root<'a>(&'a self, remote_root_id: &str) -> Option<&'a str> {
+        self.mirrored_root_to_proxy
+            .get(remote_root_id)
+            .map(String::as_str)
+    }
+
+    /// `O(1)` lookup of the mirrored remote root id claimed by `proxy_id`.
+    pub(crate) fn mirrored_remote_of<'a>(&'a self, proxy_id: &str) -> Option<&'a str> {
+        self.open_target.get(proxy_id).map(String::as_str)
+    }
+}
+
+/// Resolved remote-root mirror pairing (`lib/remote-roots.ts`) used by legacy unindexed helpers.
 ///
 /// When a subagent proxy (`parent.is_some()` with `remote_session = Some(r_id)`) points at a
 /// replicated root row `r` (`r.parent.is_none()`), `r` is folded under the proxy rather than
 /// shown as a duplicate top-level chat.
 struct RemoteMirrors<'a> {
-    by_id: BTreeMap<&'a str, &'a SessionSummary>,
+    by_id: HashMap<&'a str, &'a SessionSummary>,
     /// Mirrored remote root id -> first proxy claiming it.
-    roots: BTreeMap<&'a str, &'a SessionSummary>,
+    roots: HashMap<&'a str, &'a SessionSummary>,
     /// Proxy id -> its mirrored remote root.
-    proxies: BTreeMap<&'a str, &'a SessionSummary>,
+    proxies: HashMap<&'a str, &'a SessionSummary>,
 }
 
 fn remote_mirrors<'a>(sessions: &'a [SessionSummary]) -> RemoteMirrors<'a> {
-    let mut by_id: BTreeMap<&'a str, &'a SessionSummary> = BTreeMap::new();
+    let mut by_id: HashMap<&'a str, &'a SessionSummary> = HashMap::with_capacity(sessions.len());
     for s in sessions {
         by_id.insert(s.id.as_str(), s);
     }
 
-    let mut roots: BTreeMap<&'a str, &'a SessionSummary> = BTreeMap::new();
-    let mut proxies: BTreeMap<&'a str, &'a SessionSummary> = BTreeMap::new();
+    let mut roots: HashMap<&'a str, &'a SessionSummary> = HashMap::new();
+    let mut proxies: HashMap<&'a str, &'a SessionSummary> = HashMap::new();
 
     for s in sessions {
         if s.parent.is_none() {
@@ -112,17 +349,9 @@ fn is_chat_kind(kind: SessionKind) -> bool {
     matches!(kind, SessionKind::Chat | SessionKind::Ask)
 }
 
-fn is_root_chat_with_mirrors(sess: &SessionSummary, mirrors: &RemoteMirrors<'_>) -> bool {
-    sess.parent.is_none()
-        && sess.desk.is_none()
-        && is_chat_kind(sess.kind)
-        && not_study(sess)
-        && !mirrors.roots.contains_key(sess.id.as_str())
-}
-
 fn root_of_with_mirrors<'a>(id: &'a str, mirrors: &RemoteMirrors<'a>) -> &'a str {
     let mut cur = id;
-    let mut visited: BTreeSet<&'a str> = BTreeSet::new();
+    let mut visited: HashSet<&'a str> = HashSet::new();
     while visited.insert(cur) {
         let next = mirrors
             .by_id
@@ -135,24 +364,6 @@ fn root_of_with_mirrors<'a>(id: &'a str, mirrors: &RemoteMirrors<'a>) -> &'a str
         }
     }
     cur
-}
-
-fn subtrees_with_mirrors(
-    sessions: &[SessionSummary],
-    mirrors: &RemoteMirrors<'_>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for s in sessions {
-        if s.parent.is_none() || !not_advisor(s) || (s.archived && !is_stream(s)) {
-            continue;
-        }
-        let root = root_of_with_mirrors(s.id.as_str(), mirrors);
-        if root == s.id.as_str() {
-            continue;
-        }
-        out.entry(root.to_owned()).or_default().push(s.id.clone());
-    }
-    out
 }
 
 fn pending_has_work(p: &PendingCounts) -> bool {
@@ -172,48 +383,6 @@ fn in_lens(lens: &Lens, project: Option<&str>) -> bool {
     allowed.iter().any(|p| p.as_str() == proj)
 }
 
-/// Filter `sessions` to those whose root session belongs to `lens` (`filterSessionsByLens`).
-fn filter_sessions_by_lens<'a>(
-    sessions: &'a [SessionSummary],
-    lens: &Lens,
-) -> Vec<&'a SessionSummary> {
-    let visible: Vec<&'a SessionSummary> = sessions
-        .iter()
-        .filter(|s| s.kind != SessionKind::System)
-        .collect();
-    if lens.id == MAIN_ID || lens.projects.is_none() {
-        return visible;
-    }
-
-    let mut by_id: BTreeMap<&'a str, &'a SessionSummary> = BTreeMap::new();
-    for &s in &visible {
-        by_id.insert(s.id.as_str(), s);
-    }
-
-    visible
-        .into_iter()
-        .filter(|s| {
-            let mut visited: BTreeSet<&'a str> = BTreeSet::new();
-            let mut cur: Option<&'a SessionSummary> = Some(*s);
-            let mut root_project: Option<&'a str> = None;
-            while let Some(node) = cur {
-                if let Some(proj) = node.project.as_deref() {
-                    root_project = Some(proj);
-                    break;
-                }
-                let Some(parent_id) = node.parent.as_deref() else {
-                    break;
-                };
-                if !visited.insert(node.id.as_str()) || visited.contains(parent_id) {
-                    break;
-                }
-                cur = by_id.get(parent_id).copied();
-            }
-            in_lens(lens, root_project)
-        })
-        .collect()
-}
-
 /// True when `sess` is a top-level chat (no parent, not a desk, not a mirrored remote root).
 pub fn is_root_chat(sess: &SessionSummary, sessions: &[SessionSummary]) -> bool {
     if sess.parent.is_some()
@@ -223,8 +392,11 @@ pub fn is_root_chat(sess: &SessionSummary, sessions: &[SessionSummary]) -> bool 
     {
         return false;
     }
-    let mirrors = remote_mirrors(sessions);
-    !mirrors.roots.contains_key(sess.id.as_str())
+    !sessions.iter().any(|p| {
+        p.parent.is_some()
+            && p.remote_session.as_deref() == Some(sess.id.as_str())
+            && p.id.as_str() != sess.id.as_str()
+    })
 }
 
 /// Session id to open when clicking `id` (resolves proxy rows to their mirrored remote root).
@@ -241,8 +413,10 @@ pub fn root_of<'a>(id: &'a str, sessions: &'a [SessionSummary]) -> &'a str {
 
 /// Map each root session id to its non-advisor, non-archived descendant session ids.
 pub fn subtrees(sessions: &[SessionSummary]) -> BTreeMap<String, Vec<String>> {
-    let mirrors = remote_mirrors(sessions);
-    subtrees_with_mirrors(sessions, &mirrors)
+    SessionIndex::build(sessions)
+        .subtrees
+        .into_iter()
+        .collect()
 }
 
 /// Whether `sess` itself is actively running or holding live work.
@@ -266,35 +440,32 @@ pub fn is_session_running(
     pending.get(&sess.id).is_some_and(pending_has_work)
 }
 
-/// Root session ids that are currently active (running, waiting, or with live jobs/PTYs/reminders/children).
-pub fn active_roots(
+/// Root session ids that are currently active (running, waiting, or with live jobs/PTYs/reminders/children)
+/// using a precomputed [`SessionIndex`] in `O(N)` time (`CONTRACT.md § P.3.3`).
+pub fn active_roots_with_index(
     sessions: &[SessionSummary],
+    index: &SessionIndex,
     activities: &BTreeMap<String, LiveActivity>,
     pending: &BTreeMap<String, PendingCounts>,
 ) -> BTreeSet<String> {
-    let mirrors = remote_mirrors(sessions);
-    let subs = subtrees_with_mirrors(sessions, &mirrors);
     let mut active = BTreeSet::new();
 
     for s in sessions {
-        if !is_root_chat_with_mirrors(s, &mirrors) {
+        if !index.is_root_chat(&s.id) {
             continue;
         }
         let self_active = is_session_running(s, activities, pending);
         let child_active = !self_active
-            && subs.get(&s.id).is_some_and(|descendants| {
-                descendants.iter().any(|child_id| {
-                    let direct = mirrors
-                        .by_id
-                        .get(child_id.as_str())
-                        .is_some_and(|child| is_session_running(child, activities, pending));
-                    let mirrored = !direct
-                        && mirrors
-                            .proxies
-                            .get(child_id.as_str())
-                            .is_some_and(|remote| is_session_running(remote, activities, pending));
-                    direct || mirrored
-                })
+            && index.subtree(&s.id).iter().any(|child_id| {
+                let direct = index
+                    .get(child_id, sessions)
+                    .is_some_and(|child| is_session_running(child, activities, pending));
+                let mirrored = !direct
+                    && index
+                        .mirrored_remote_of(child_id)
+                        .and_then(|remote_id| index.get(remote_id, sessions))
+                        .is_some_and(|remote| is_session_running(remote, activities, pending));
+                direct || mirrored
             });
         if self_active || child_active {
             active.insert(s.id.clone());
@@ -302,6 +473,16 @@ pub fn active_roots(
     }
 
     active
+}
+
+/// Root session ids that are currently active (running, waiting, or with live jobs/PTYs/reminders/children).
+pub fn active_roots(
+    sessions: &[SessionSummary],
+    activities: &BTreeMap<String, LiveActivity>,
+    pending: &BTreeMap<String, PendingCounts>,
+) -> BTreeSet<String> {
+    let index = SessionIndex::build(sessions);
+    active_roots_with_index(sessions, &index, activities, pending)
 }
 
 /// Count of non-archived finished subagents under `root_id` eligible for `archive_finished_subagents`.
@@ -312,7 +493,7 @@ pub fn finished_subagent_count(
     pending: &BTreeMap<String, PendingCounts>,
 ) -> usize {
     let mirrors = remote_mirrors(sessions);
-    let mut kids_of: BTreeMap<&str, Vec<&SessionSummary>> = BTreeMap::new();
+    let mut kids_of: HashMap<&str, Vec<&SessionSummary>> = HashMap::new();
 
     for s in sessions {
         if !not_advisor(s) || is_stream(s) || s.archived || s.pinned {
@@ -330,7 +511,7 @@ pub fn finished_subagent_count(
 
     // Collect every reachable non-archived, non-pinned subagent under `root_id`.
     let mut descendants: Vec<&SessionSummary> = Vec::new();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     seen.insert(root_id);
     let mut queue: Vec<&str> = vec![root_id];
     let mut qi = 0;
@@ -382,11 +563,11 @@ pub fn finished_subagent_count(
 
     fn eligible<'a>(
         s: &'a SessionSummary,
-        kids_of: &BTreeMap<&'a str, Vec<&'a SessionSummary>>,
+        kids_of: &HashMap<&'a str, Vec<&'a SessionSummary>>,
         activities: &BTreeMap<String, LiveActivity>,
         pending: &BTreeMap<String, PendingCounts>,
-        memo: &mut BTreeMap<&'a str, bool>,
-        visiting: &mut BTreeSet<&'a str>,
+        memo: &mut HashMap<&'a str, bool>,
+        visiting: &mut HashSet<&'a str>,
     ) -> bool {
         let id = s.id.as_str();
         if let Some(&cached) = memo.get(id) {
@@ -405,8 +586,8 @@ pub fn finished_subagent_count(
         ok
     }
 
-    let mut memo: BTreeMap<&str, bool> = BTreeMap::new();
-    let mut visiting: BTreeSet<&str> = BTreeSet::new();
+    let mut memo: HashMap<&str, bool> = HashMap::new();
+    let mut visiting: HashSet<&str> = HashSet::new();
     descendants
         .into_iter()
         .filter(|&s| eligible(s, &kids_of, activities, pending, &mut memo, &mut visiting))
@@ -460,41 +641,43 @@ pub fn row_machine_name(sess: &SessionSummary, mesh: Option<&MeshStatus>) -> Opt
     }
 }
 
-/// Build the flattened `Vec<Row>` for `SessionList` and the `running_elsewhere` count outside `active_lens`.
+/// Build the flattened `Vec<Row>` for `SessionList` and the `running_elsewhere` count outside
+/// `active_lens`, using a precomputed [`SessionIndex`] (`CONTRACT.md § P.3.3`).
 #[allow(clippy::too_many_arguments)]
-pub fn build_rows(
+pub fn build_rows_with_index(
     sessions: &[SessionSummary],
+    index: &SessionIndex,
     projects: &[Project],
-    active_lens: &Lens,
-    collapsed_projects: &BTreeSet<String>,
-    archived_open: bool,
-    expanded_trees: &BTreeSet<String>,
     active_ids: &BTreeSet<String>,
     lingering: &BTreeMap<String, u64>,
+    active_lens: &Lens,
+    collapsed_projects: &BTreeSet<String>,
+    expanded_roots: &BTreeSet<String>,
+    archived_open: bool,
     now_ms: u64,
 ) -> (Vec<Row>, usize) {
-    let mirrors = remote_mirrors(sessions);
-
     let running_elsewhere = if active_lens.id == MAIN_ID
         || active_lens.projects.is_none()
         || active_ids.is_empty()
     {
         0
     } else {
-        sessions
+        active_ids
             .iter()
-            .filter(|s| {
-                is_root_chat_with_mirrors(s, &mirrors)
-                    && active_ids.contains(&s.id)
-                    && !in_lens(active_lens, s.project.as_deref())
+            .filter(|id| {
+                index.is_root_chat(id)
+                    && index
+                        .get(id, sessions)
+                        .is_some_and(|s| !in_lens(active_lens, s.project.as_deref()))
             })
             .count()
     };
 
-    let visible = filter_sessions_by_lens(sessions, active_lens);
-    let mut all: Vec<&SessionSummary> = visible
-        .into_iter()
-        .filter(|s| is_root_chat_with_mirrors(s, &mirrors))
+    // Every root chat has `parent.is_none()` and `kind` in `{Chat, Ask}`, so its lens membership
+    // depends solely on `s.project` (identical to `filter_sessions_by_lens` followed by `is_root_chat`).
+    let mut all: Vec<&SessionSummary> = sessions
+        .iter()
+        .filter(|s| index.is_root_chat(&s.id) && in_lens(active_lens, s.project.as_deref()))
         .collect();
     all.sort_by(|a, b| {
         b.updated_at
@@ -524,7 +707,7 @@ pub fn build_rows(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let warm_ids: BTreeSet<&str> = warm.iter().map(|s| s.id.as_str()).collect();
+    let warm_ids: HashSet<&str> = warm.iter().map(|s| s.id.as_str()).collect();
 
     let mut rows: Vec<Row> = Vec::new();
     let push_session = |rows: &mut Vec<Row>,
@@ -538,7 +721,7 @@ pub fn build_rows(
             in_active,
             lingering: is_lingering,
         });
-        if expanded_trees.contains(&s.id) {
+        if expanded_roots.contains(&s.id) {
             rows.push(Row::AgentTree {
                 key: format!("tree:{section}:{}", s.id),
                 root_id: s.id.clone(),
@@ -579,39 +762,41 @@ pub fn build_rows(
         }
     }
 
-    // Group remaining non-pinned, non-archived sessions by project.
-    let mut buckets: BTreeMap<Option<String>, Vec<&SessionSummary>> = BTreeMap::new();
-    let mut first_seen_named: Vec<String> = Vec::new();
-    let mut seen_named: BTreeSet<String> = BTreeSet::new();
+    // Group remaining non-pinned, non-archived sessions by project without per-session string clones.
+    let mut buckets: HashMap<Option<&str>, Vec<&SessionSummary>> = HashMap::new();
+    let mut first_seen_named: Vec<&str> = Vec::new();
+    let mut seen_named: HashSet<&str> = HashSet::new();
     for &s in &rest {
         if s.archived || s.pinned {
             continue;
         }
-        if let Some(proj) = &s.project {
-            if seen_named.insert(proj.clone()) {
-                first_seen_named.push(proj.clone());
-            }
+        let proj = s.project.as_deref();
+        if let Some(name) = proj
+            && seen_named.insert(name)
+        {
+            first_seen_named.push(name);
         }
-        buckets.entry(s.project.clone()).or_default().push(s);
+        buckets.entry(proj).or_default().push(s);
     }
 
     // Order named project buckets by `projects` list order first, then any remaining implicit
     // project names in first-seen (newest-updated) order, with `Ungrouped` (`None`) last.
-    let mut ordered_buckets: Vec<(Option<String>, Vec<&SessionSummary>)> = Vec::new();
-    let mut emitted_names: BTreeSet<String> = BTreeSet::new();
+    let mut ordered_buckets: Vec<(Option<&str>, Vec<&SessionSummary>)> = Vec::new();
+    let mut emitted_names: HashSet<&str> = HashSet::new();
     for p in projects {
-        if !emitted_names.insert(p.name.clone()) {
+        let name = p.name.as_str();
+        if !emitted_names.insert(name) {
             continue;
         }
-        if let Some(list) = buckets.remove(&Some(p.name.clone())) {
-            ordered_buckets.push((Some(p.name.clone()), list));
+        if let Some(list) = buckets.remove(&Some(name)) {
+            ordered_buckets.push((Some(name), list));
         }
     }
     for name in first_seen_named {
-        if !emitted_names.insert(name.clone()) {
+        if !emitted_names.insert(name) {
             continue;
         }
-        if let Some(list) = buckets.remove(&Some(name.clone())) {
+        if let Some(list) = buckets.remove(&Some(name)) {
             ordered_buckets.push((Some(name), list));
         }
     }
@@ -628,9 +813,12 @@ pub fn build_rows(
     } else {
         crate::composer_meta::money::now_ms()
     };
+    let offset_ms = crate::bg::local_utc_offset_ms(effective_now_ms as i64);
+    let local_now = effective_now_ms as i64 + offset_ms;
+    let start_of_today = local_now.div_euclid(DAY_MS) * DAY_MS - offset_ms;
 
     for (project, list) in ordered_buckets {
-        let proj_key = project.as_deref().unwrap_or("");
+        let proj_key = project.unwrap_or("");
         if grouped {
             let collapsed = collapsed_projects.contains(proj_key);
             let running = list
@@ -639,7 +827,7 @@ pub fn build_rows(
                 .count();
             rows.push(Row::Project {
                 key: format!("proj:{proj_key}"),
-                name: project.clone(),
+                name: project.map(str::to_owned),
                 count: list.len(),
                 running,
                 collapsed,
@@ -650,7 +838,7 @@ pub fn build_rows(
         }
         let mut last_label = "";
         for s in list {
-            let label = day_group(&s.updated_at, effective_now_ms);
+            let label = day_group_from_today(&s.updated_at, start_of_today);
             if label != last_label {
                 last_label = label;
                 rows.push(Row::Header {
@@ -679,71 +867,52 @@ pub fn build_rows(
     (rows, running_elsewhere)
 }
 
-/// Cached local UTC offset in milliseconds (queried once safely without `unsafe` via `date +%z`).
+/// Build the flattened `Vec<Row>` for `SessionList` and the `running_elsewhere` count outside `active_lens`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_rows(
+    sessions: &[SessionSummary],
+    projects: &[Project],
+    active_lens: &Lens,
+    collapsed_projects: &BTreeSet<String>,
+    archived_open: bool,
+    expanded_trees: &BTreeSet<String>,
+    active_ids: &BTreeSet<String>,
+    lingering: &BTreeMap<String, u64>,
+    now_ms: u64,
+) -> (Vec<Row>, usize) {
+    let index = SessionIndex::build(sessions);
+    build_rows_with_index(
+        sessions,
+        &index,
+        projects,
+        active_ids,
+        lingering,
+        active_lens,
+        collapsed_projects,
+        expanded_trees,
+        archived_open,
+        now_ms,
+    )
+}
+
+/// Local UTC offset in milliseconds via Rune's zero-subprocess OS `localtime_r` binding.
 /// Returns `0` in headless mode so fixture timestamps in `--scene`/`--snap` remain deterministic
 /// across machines and timezones.
 pub(crate) fn local_utc_offset_ms() -> i64 {
-    if rune::is_headless() {
-        return 0;
-    }
-    static OFFSET_MS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFFSET_MS.get_or_init(|| {
-        let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
-            return 0;
-        };
-        if !out.status.success() {
-            return 0;
-        }
-        let Ok(s) = std::str::from_utf8(&out.stdout) else {
-            return 0;
-        };
-        let b = s.trim().as_bytes();
-        if b.len() < 5 {
-            return 0;
-        }
-        let sign: i64 = match b[0] {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return 0,
-        };
-        let Some(h) = parse_digits(&b[1..3]) else {
-            return 0;
-        };
-        let Some(m) = parse_digits(&b[3..5]) else {
-            return 0;
-        };
-        sign * (i64::from(h) * 3_600_000 + i64::from(m) * 60_000)
-    })
+    crate::bg::local_utc_offset_ms(crate::composer_meta::money::now_ms() as i64)
 }
 
-/// Cached local timezone abbreviation (e.g. `"PDT"`, `"EST"`, `"UTC"`), deterministic in headless mode.
+/// Non-blocking local timezone abbreviation (e.g. `"PDT"`, `"EST"`, `"UTC"`), deterministic in headless mode.
 pub(crate) fn local_tz_abbr() -> &'static str {
-    if rune::is_headless() {
-        return "UTC";
-    }
-    static TZ_ABBR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TZ_ABBR.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%Z")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "UTC".to_owned())
-    })
+    crate::bg::local_tz_abbr()
 }
 
 /// Classify an RFC-3339 / ISO-8601 timestamp into `"Today"`, `"Yesterday"`, `"Previous 7 days"`, or `"Older"`,
-/// anchored to local midnight (matching `new Date(now).setHours(0, 0, 0, 0)` in React).
-fn day_group(iso: &str, now_ms: u64) -> &'static str {
+/// anchored to local midnight `start_of_today` (matching `new Date(now).setHours(0, 0, 0, 0)` in React).
+fn day_group_from_today(iso: &str, start_of_today: i64) -> &'static str {
     let Some(ts_ms) = parse_iso_ms(iso) else {
         return "Older";
     };
-    let offset_ms = local_utc_offset_ms();
-    let local_now = now_ms as i64 + offset_ms;
-    let start_of_today = local_now.div_euclid(DAY_MS) * DAY_MS - offset_ms;
     if ts_ms >= start_of_today {
         "Today"
     } else if ts_ms >= start_of_today - DAY_MS {

@@ -51,6 +51,10 @@ pub const PROBE_MS: u64 = 5_000;
 
 /// Blocking socket read slice so outbound commands and timers interleave promptly.
 const IO_POLL_SLICE: Duration = Duration::from_millis(15);
+/// Maximum `SubOwner::MainFeed` events coalesced into a single UI `AppHandle::update` batch.
+const EVENT_BATCH_MAX: usize = 64;
+/// Maximum coalescing window before flushing a non-empty `SubOwner::MainFeed` event batch.
+const EVENT_BATCH_WINDOW: Duration = Duration::from_millis(8);
 const DEFAULT_CLIENT_TAG: &str = "rune";
 const MAX_DIAGNOSTICS: u32 = 3;
 
@@ -196,16 +200,17 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-type RawDoneCb = Box<dyn FnOnce(&mut State, Result<Value, RpcError>, &mut Tx) + Send + 'static>;
+type UiApplyCb = Box<dyn FnOnce(&mut State, &mut Tx) + Send + 'static>;
+type WorkerFinishCb = Box<dyn FnOnce(Result<Value, RpcError>) -> UiApplyCb + Send + 'static>;
 type StreamItemCb = Arc<dyn Fn(&mut State, Value, &mut Tx) + Send + Sync + 'static>;
 
 enum Cmd {
     Call {
         method: String,
         params: Value,
-        done: Option<RawDoneCb>,
+        finish: Option<WorkerFinishCb>,
     },
-    DeliverLocal(Box<dyn FnOnce(&mut State, &mut Tx) + Send + 'static>),
+    DeliverLocal(UiApplyCb),
     FocusSession(Option<String>),
     SubscribeStream {
         handle_id: u64,
@@ -324,6 +329,9 @@ impl Rpc {
     /// Start the background loopback worker thread for a `Default`-constructed [`Rpc`].
     /// Idempotent if already started. Any commands queued before `start` are drained into
     /// the worker immediately.
+    ///
+    /// Performs zero filesystem I/O on the calling thread: `LocalTransport::from_env` only stores
+    /// configuration and runs `EngineLocation::discover` inside `Worker::run` on `theuth-rpc`.
     pub fn start(&self, handle: AppHandle<State>) {
         self.start_with_transport(
             handle,
@@ -364,12 +372,32 @@ impl Rpc {
     }
 
     /// Typed RPC call (`CONTRACT.md`).
-    /// `done` executes on the Rune UI thread via `AppHandle::update`.
+    ///
+    /// JSON deserialization (`serde_json::from_value::<M::Result>`) runs on the `theuth-rpc`
+    /// worker thread; `done` executes on the Rune UI thread via `AppHandle::update`.
     pub fn call<M: Method>(
         &self,
         params: M::Params,
         done: impl FnOnce(&mut State, Result<M::Result, RpcError>, &mut Tx) + Send + 'static,
-    ) {
+    )
+    where
+        M::Result: Send + 'static,
+    {
+        self.call_map::<M, M::Result>(params, std::convert::identity, done);
+    }
+
+    /// Typed RPC call whose `map` closure runs on the `theuth-rpc` worker thread immediately
+    /// after deserializing `M::Result`, delivering the precomputed `R` to `done` on the UI thread.
+    pub fn call_map<M, R>(
+        &self,
+        params: M::Params,
+        map: impl FnOnce(M::Result) -> R + Send + 'static,
+        done: impl FnOnce(&mut State, Result<R, RpcError>, &mut Tx) + Send + 'static,
+    )
+    where
+        M: Method,
+        R: Send + 'static,
+    {
         let encoded = match encode_params(&params) {
             Ok(v) => v,
             Err(err) => {
@@ -379,13 +407,20 @@ impl Rpc {
                 return;
             }
         };
-        self.call_raw(M::NAME, encoded, move |s, res, tx| {
-            let typed = res.and_then(|val| {
-                serde_json::from_value::<M::Result>(val).map_err(|e| {
-                    RpcError::decode(format!("failed to decode {} result: {e}", M::NAME))
-                })
+        let finish: WorkerFinishCb = Box::new(move |res| {
+            let mapped = res.and_then(|val| {
+                serde_json::from_value::<M::Result>(val)
+                    .map_err(|e| {
+                        RpcError::decode(format!("failed to decode {} result: {e}", M::NAME))
+                    })
+                    .map(map)
             });
-            done(s, typed, tx);
+            Box::new(move |s, tx| done(s, mapped, tx))
+        });
+        self.send_cmd(Cmd::Call {
+            method: M::NAME.to_owned(),
+            params: encoded,
+            finish: Some(finish),
         });
     }
 
@@ -410,10 +445,12 @@ impl Rpc {
         params: Value,
         done: impl FnOnce(&mut State, Result<Value, RpcError>, &mut Tx) + Send + 'static,
     ) {
+        let finish: WorkerFinishCb =
+            Box::new(move |res| Box::new(move |s, tx| done(s, res, tx)));
         self.send_cmd(Cmd::Call {
             method: method.into(),
             params,
-            done: Some(Box::new(done)),
+            finish: Some(finish),
         });
     }
 
@@ -422,7 +459,7 @@ impl Rpc {
         self.send_cmd(Cmd::Call {
             method: method.into(),
             params,
-            done: None,
+            finish: None,
         });
     }
 
@@ -568,7 +605,7 @@ enum SubOwner {
 enum PendingKind {
     User {
         params: Value,
-        done: Option<RawDoneCb>,
+        finish: Option<WorkerFinishCb>,
         starting_attempt: u32,
     },
     Capabilities,
@@ -592,7 +629,7 @@ struct PendingReq {
 struct QueuedCall {
     method: String,
     params: Value,
-    done: Option<RawDoneCb>,
+    finish: Option<WorkerFinishCb>,
 }
 
 struct StartingRetry {
@@ -601,7 +638,7 @@ struct StartingRetry {
     attempt: u32,
     method: String,
     params: Value,
-    done: Option<RawDoneCb>,
+    finish: Option<WorkerFinishCb>,
 }
 
 struct TrackedSub {
@@ -641,6 +678,8 @@ struct Worker<T: Transport> {
     drop_info: Option<(Instant, DropReason)>,
     resetting: Option<DropReason>,
     diagnostics: u32,
+    event_batch: Vec<crate::wire::Event>,
+    event_batch_since: Option<Instant>,
 }
 
 impl<T: Transport> Worker<T> {
@@ -686,6 +725,8 @@ impl<T: Transport> Worker<T> {
             drop_info: None,
             resetting: None,
             diagnostics: 0,
+            event_batch: Vec::new(),
+            event_batch_since: None,
         }
     }
 
@@ -698,14 +739,16 @@ impl<T: Transport> Worker<T> {
             while let Ok(cmd) = rx.try_recv() {
                 self.handle_cmd(cmd);
                 if self.closed {
+                    self.flush_event_batch();
                     return;
                 }
             }
 
-            // 2. Service timers (probe timeout, starting retries, reconnect backoff).
+            // 2. Service timers (event batch window, probe timeout, starting retries, reconnect backoff).
             let now = Instant::now();
             self.tick_timers(now);
             if self.closed {
+                self.flush_event_batch();
                 return;
             }
 
@@ -715,11 +758,15 @@ impl<T: Transport> Worker<T> {
                     let slice = self.next_io_slice(now);
                     match self.transport.recv(slice) {
                         RecvOutcome::Text(text) => self.receive_frame(&text),
-                        RecvOutcome::Timeout => {}
-                        RecvOutcome::Closed(why) => self.on_transport_lost(why),
+                        RecvOutcome::Timeout => self.flush_event_batch(),
+                        RecvOutcome::Closed(why) => {
+                            self.flush_event_batch();
+                            self.on_transport_lost(why);
+                        }
                     }
                 }
                 ConnState::Reconnecting | ConnState::Connecting => {
+                    self.flush_event_batch();
                     let wait = self
                         .reconnect_at
                         .map(|at| at.saturating_duration_since(Instant::now()))
@@ -733,13 +780,21 @@ impl<T: Transport> Worker<T> {
                         }
                     }
                 }
-                ConnState::Closed => return,
+                ConnState::Closed => {
+                    self.flush_event_batch();
+                    return;
+                }
             }
         }
+        self.flush_event_batch();
     }
 
     fn next_io_slice(&self, now: Instant) -> Duration {
-        let mut slice = IO_POLL_SLICE;
+        let mut slice = if self.event_batch.is_empty() {
+            IO_POLL_SLICE
+        } else {
+            EVENT_BATCH_WINDOW
+        };
         if let Some((_, deadline, _)) = &self.probe_state {
             slice = slice.min(deadline.saturating_duration_since(now));
         }
@@ -750,6 +805,15 @@ impl<T: Transport> Worker<T> {
     }
 
     fn tick_timers(&mut self, now: Instant) {
+        // Flush any buffered MainFeed events once the coalescing window elapses.
+        if !self.event_batch.is_empty()
+            && self
+                .event_batch_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= EVENT_BATCH_WINDOW)
+        {
+            self.flush_event_batch();
+        }
+
         // Probe timeout check.
         if let Some((started, deadline, ref why)) = self.probe_state
             && now >= deadline
@@ -775,10 +839,10 @@ impl<T: Transport> Worker<T> {
             }
             for item in due_now {
                 if item.generation != self.generation || self.conn_state != ConnState::Open {
-                    self.deliver_done(item.done, Err(RpcError::transport("connection changed")));
+                    self.deliver_done(item.finish, Err(RpcError::transport("connection changed")));
                     continue;
                 }
-                self.send_user_request(item.method, item.params, item.done, item.attempt);
+                self.send_user_request(item.method, item.params, item.finish, item.attempt);
             }
         }
 
@@ -799,9 +863,10 @@ impl<T: Transport> Worker<T> {
             Cmd::Call {
                 method,
                 params,
-                done,
-            } => self.handle_user_call(method, params, done),
+                finish,
+            } => self.handle_user_call(method, params, finish),
             Cmd::DeliverLocal(f) => {
+                self.flush_event_batch();
                 self.handle.update(move |s, tx| f(s, tx));
             }
             Cmd::FocusSession(session) => self.handle_focus_session(session),
@@ -875,6 +940,7 @@ impl<T: Transport> Worker<T> {
         if self.closed {
             return;
         }
+        self.flush_event_batch();
         let was = self.conn_state;
         if self.drop_info.is_none() && (was == ConnState::Open || self.resetting.is_some()) {
             let reason = self.resetting.clone().unwrap_or(why);
@@ -896,6 +962,7 @@ impl<T: Transport> Worker<T> {
         if self.closed {
             return;
         }
+        self.flush_event_batch();
         self.closed = true;
         self.reconnect_at = None;
         self.probe_state = None;
@@ -925,20 +992,20 @@ impl<T: Transport> Worker<T> {
         // Fail every in-flight pending call immediately (client.ts: never leave hanging).
         let pending = std::mem::take(&mut self.pending);
         for (_, req) in pending {
-            if let PendingKind::User { done, .. } = req.kind {
-                self.deliver_done(done, Err(RpcError::transport(why)));
+            if let PendingKind::User { finish, .. } = req.kind {
+                self.deliver_done(finish, Err(RpcError::transport(why)));
             }
         }
         let retries = std::mem::take(&mut self.starting_retries);
         for item in retries {
-            self.deliver_done(item.done, Err(RpcError::transport(why)));
+            self.deliver_done(item.finish, Err(RpcError::transport(why)));
         }
         // Fail barrier-queued calls except across the initial cold-launch Connecting -> Open
         // transition so startup calls queued in App::on_ready wait for discovery and run.
         if fail_barrier {
             let queued = std::mem::take(&mut self.barrier_queue);
             for item in queued {
-                self.deliver_done(item.done, Err(RpcError::transport(why)));
+                self.deliver_done(item.finish, Err(RpcError::transport(why)));
             }
         }
 
@@ -967,9 +1034,14 @@ impl<T: Transport> Worker<T> {
         generation
     }
 
-    fn handle_user_call(&mut self, method: String, params: Value, done: Option<RawDoneCb>) {
+    fn handle_user_call(
+        &mut self,
+        method: String,
+        params: Value,
+        finish: Option<WorkerFinishCb>,
+    ) {
         if self.closed {
-            self.deliver_done(done, Err(RpcError::transport("closed")));
+            self.deliver_done(finish, Err(RpcError::transport("closed")));
             return;
         }
         match self.conn_state {
@@ -980,7 +1052,7 @@ impl<T: Transport> Worker<T> {
                     self.barrier_queue.push(QueuedCall {
                         method,
                         params,
-                        done,
+                        finish,
                     });
                 } else if self.discovery.phase == DiscoveryPhase::Failed {
                     let msg = self
@@ -988,9 +1060,9 @@ impl<T: Transport> Worker<T> {
                         .error
                         .clone()
                         .unwrap_or_else(|| "Discovery failed".to_owned());
-                    self.deliver_done(done, Err(RpcError::transport(msg)));
+                    self.deliver_done(finish, Err(RpcError::transport(msg)));
                 } else {
-                    self.dispatch_ready_call(method, params, done);
+                    self.dispatch_ready_call(method, params, finish);
                 }
             }
             // Queue cold-launch startup calls made in App::on_ready while initial dial completes.
@@ -998,16 +1070,21 @@ impl<T: Transport> Worker<T> {
                 self.barrier_queue.push(QueuedCall {
                     method,
                     params,
-                    done,
+                    finish,
                 });
             }
             ConnState::Connecting | ConnState::Reconnecting | ConnState::Closed => {
-                self.deliver_done(done, Err(RpcError::transport("not connected")));
+                self.deliver_done(finish, Err(RpcError::transport("not connected")));
             }
         }
     }
 
-    fn dispatch_ready_call(&mut self, method: String, params: Value, done: Option<RawDoneCb>) {
+    fn dispatch_ready_call(
+        &mut self,
+        method: String,
+        params: Value,
+        finish: Option<WorkerFinishCb>,
+    ) {
         if self.discovery.phase == DiscoveryPhase::Ready {
             let methods = [method.as_str()];
             if !supports(
@@ -1017,18 +1094,18 @@ impl<T: Transport> Worker<T> {
                     ..Default::default()
                 },
             ) {
-                self.deliver_done(done, Err(RpcError::unsupported(&method)));
+                self.deliver_done(finish, Err(RpcError::unsupported(&method)));
                 return;
             }
         }
-        self.send_user_request(method, params, done, 0);
+        self.send_user_request(method, params, finish, 0);
     }
 
     fn send_user_request(
         &mut self,
         method: String,
         params: Value,
-        done: Option<RawDoneCb>,
+        finish: Option<WorkerFinishCb>,
         starting_attempt: u32,
     ) {
         let generation = self.generation;
@@ -1038,7 +1115,7 @@ impl<T: Transport> Worker<T> {
             false,
             PendingKind::User {
                 params,
-                done,
+                finish,
                 starting_attempt,
             },
             generation,
@@ -1054,8 +1131,8 @@ impl<T: Transport> Worker<T> {
         generation: u64,
     ) {
         if self.conn_state != ConnState::Open || generation != self.generation {
-            if let PendingKind::User { done, .. } = kind {
-                self.deliver_done(done, Err(RpcError::transport("not connected")));
+            if let PendingKind::User { finish, .. } = kind {
+                self.deliver_done(finish, Err(RpcError::transport("not connected")));
             }
             return;
         }
@@ -1080,9 +1157,9 @@ impl<T: Transport> Worker<T> {
         );
         if let Err(e) = self.transport.send(&frame) {
             if let Some(req) = self.pending.remove(&id)
-                && let PendingKind::User { done, .. } = req.kind
+                && let PendingKind::User { finish, .. } = req.kind
             {
-                self.deliver_done(done, Err(RpcError::transport(e.to_string())));
+                self.deliver_done(finish, Err(RpcError::transport(e.to_string())));
             }
             self.on_transport_lost(DropReason::on_close_unknown());
         }
@@ -1331,7 +1408,7 @@ impl<T: Transport> Worker<T> {
         // 3. Flush any calls queued behind the discovery barrier.
         let queued = std::mem::take(&mut self.barrier_queue);
         for item in queued {
-            self.dispatch_ready_call(item.method, item.params, item.done);
+            self.dispatch_ready_call(item.method, item.params, item.finish);
         }
         // 4. Report prior drop once via client_log.
         self.report_drop();
@@ -1350,7 +1427,7 @@ impl<T: Transport> Worker<T> {
         });
         let queued = std::mem::take(&mut self.barrier_queue);
         for item in queued {
-            self.deliver_done(item.done, Err(RpcError::transport(message.clone())));
+            self.deliver_done(item.finish, Err(RpcError::transport(message.clone())));
         }
     }
 
@@ -1381,9 +1458,9 @@ impl<T: Transport> Worker<T> {
             if generation == self.generation {
                 let pending = std::mem::take(&mut self.pending);
                 for (_, req) in pending {
-                    if let PendingKind::User { done, .. } = req.kind {
+                    if let PendingKind::User { finish, .. } = req.kind {
                         self.deliver_done(
-                            done,
+                            finish,
                             Err(RpcError::transport("malformed discovery framing")),
                         );
                     }
@@ -1401,11 +1478,11 @@ impl<T: Transport> Worker<T> {
             snap.last_rx_ms = Some(now_ms);
         }
 
-        let Ok(frame) = serde_json::from_str::<Value>(text) else {
+        let Ok(mut frame) = serde_json::from_str::<Value>(text) else {
             self.on_corrupt();
             return;
         };
-        let Some(obj) = frame.as_object() else {
+        let Some(obj) = frame.as_object_mut() else {
             self.on_corrupt();
             return;
         };
@@ -1465,18 +1542,28 @@ impl<T: Transport> Worker<T> {
                             && let Ok(wire_ev) =
                                 serde_json::from_value::<crate::wire::Event>(ev.event)
                         {
-                            self.handle.update(move |s, tx| {
-                                crate::app::on_event(s, &wire_ev, tx);
+                            if self.event_batch.is_empty() {
+                                self.event_batch_since = Some(now_inst);
+                            }
+                            self.event_batch.push(wire_ev);
+                            let window_elapsed = self.event_batch_since.is_some_and(|since| {
+                                now_inst.saturating_duration_since(since) >= EVENT_BATCH_WINDOW
                             });
+                            if self.event_batch.len() >= EVENT_BATCH_MAX || window_elapsed {
+                                self.flush_event_batch();
+                            }
                         }
                     }
                 }
                 SubOwner::Custom(handle_id) => {
-                    if let Some(sub) = self.custom_subs.get(&handle_id)
-                        && sub.notification == method
-                        && let Some(cb) = sub.on_item.as_ref().map(Arc::clone)
-                    {
+                    let cb = self
+                        .custom_subs
+                        .get(&handle_id)
+                        .filter(|sub| sub.notification == method)
+                        .and_then(|sub| sub.on_item.as_ref().map(Arc::clone));
+                    if let Some(cb) = cb {
                         let item = result.clone();
+                        self.flush_event_batch();
                         self.handle.update(move |s, tx| cb(s, item, tx));
                     }
                 }
@@ -1537,7 +1624,7 @@ impl<T: Transport> Worker<T> {
             return;
         }
 
-        let result_val = obj.get("result").cloned().unwrap_or(Value::Null);
+        let result_val = obj.remove("result").unwrap_or(Value::Null);
         let raw_slice = if req.raw {
             match raw_result(text) {
                 Ok(s) => Some(s),
@@ -1560,15 +1647,15 @@ impl<T: Transport> Worker<T> {
         raw_slice: Option<String>,
     ) {
         if req.generation != self.generation {
-            if let PendingKind::User { done, .. } = req.kind {
-                self.deliver_done(done, Err(RpcError::transport("connection changed")));
+            if let PendingKind::User { finish, .. } = req.kind {
+                self.deliver_done(finish, Err(RpcError::transport("connection changed")));
             }
             return;
         }
 
         match req.kind {
-            PendingKind::User { done, .. } => {
-                self.deliver_done(done, Ok(result));
+            PendingKind::User { finish, .. } => {
+                self.deliver_done(finish, Ok(result));
             }
             PendingKind::InternalFire => {}
             PendingKind::Subscribe { owner } => {
@@ -1616,7 +1703,7 @@ impl<T: Transport> Worker<T> {
         match req.kind {
             PendingKind::User {
                 params,
-                done,
+                finish,
                 starting_attempt,
             } => {
                 // 254 P2: retry `starting` (-32003) on the same live generation.
@@ -1631,11 +1718,11 @@ impl<T: Transport> Worker<T> {
                         attempt: starting_attempt.saturating_add(1),
                         method: req.method,
                         params,
-                        done,
+                        finish,
                     });
                     return;
                 }
-                self.deliver_done(done, Err(err));
+                self.deliver_done(finish, Err(err));
             }
             PendingKind::Capabilities => {
                 if req.generation != self.generation
@@ -1773,9 +1860,109 @@ impl<T: Transport> Worker<T> {
         );
     }
 
-    fn deliver_done(&self, done: Option<RawDoneCb>, result: Result<Value, RpcError>) {
-        if let Some(cb) = done {
-            self.handle.update(move |s, tx| cb(s, result, tx));
+    fn flush_event_batch(&mut self) {
+        if self.event_batch.is_empty() {
+            self.event_batch_since = None;
+            return;
+        }
+        let batch = std::mem::take(&mut self.event_batch);
+        self.event_batch_since = None;
+        self.handle.update_if(move |s, tx| {
+            let is_open_session = |session: &str| {
+                let in_main = if !s.panes.leaves.is_empty() {
+                    s.panes.leaves.iter().any(|l| l == session)
+                } else {
+                    matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
+                };
+                in_main
+                    || s.panes.popouts.values().any(|p| {
+                        matches!(p, crate::panes::PopoutTarget::Session(sid) if sid == session)
+                    })
+            };
+            let all_bg_only = batch.iter().all(|ev| match ev {
+                crate::wire::Event::AgentEvents(ae) => {
+                    let sess = match ae {
+                        crate::wire::types::AgentEvent::TurnStarted { session, .. }
+                        | crate::wire::types::AgentEvent::TextDelta { session, .. }
+                        | crate::wire::types::AgentEvent::ReasoningDelta { session, .. }
+                        | crate::wire::types::AgentEvent::ReasoningDone { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallPending { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallStarted { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallProgress { session, .. }
+                        | crate::wire::types::AgentEvent::ToolCallFinished { session, .. }
+                        | crate::wire::types::AgentEvent::TurnFinished { session, .. }
+                        | crate::wire::types::AgentEvent::Error { session, .. }
+                        | crate::wire::types::AgentEvent::InputQueued { session, .. }
+                        | crate::wire::types::AgentEvent::InputInjected { session, .. }
+                        | crate::wire::types::AgentEvent::InputWithdrawn { session, .. }
+                        | crate::wire::types::AgentEvent::QueueHeld { session, .. }
+                        | crate::wire::types::AgentEvent::QueueReleased { session, .. }
+                        | crate::wire::types::AgentEvent::InputsParked { session, .. }
+                        | crate::wire::types::AgentEvent::MessageDelivered { session, .. }
+                        | crate::wire::types::AgentEvent::ModelChanged { session, .. }
+                        | crate::wire::types::AgentEvent::HarnessModelChanged { session, .. }
+                        | crate::wire::types::AgentEvent::HarnessCommandsChanged {
+                            session, ..
+                        }
+                        | crate::wire::types::AgentEvent::HarnessHook { session, .. }
+                        | crate::wire::types::AgentEvent::EffortChanged { session, .. }
+                        | crate::wire::types::AgentEvent::Compacting { session, .. }
+                        | crate::wire::types::AgentEvent::Compacted { session, .. }
+                        | crate::wire::types::AgentEvent::Harvesting { session, .. }
+                        | crate::wire::types::AgentEvent::Harvested { session, .. }
+                        | crate::wire::types::AgentEvent::SkillsChanged { session, .. }
+                        | crate::wire::types::AgentEvent::Suggestions { session, .. }
+                        | crate::wire::types::AgentEvent::ContextChanged { session, .. }
+                        | crate::wire::types::AgentEvent::TodoChanged { session, .. }
+                        | crate::wire::types::AgentEvent::VisionProgress { session, .. }
+                        | crate::wire::types::AgentEvent::StatusChanged { session, .. }
+                        | crate::wire::types::AgentEvent::ModelUsageChanged { session, .. }
+                        | crate::wire::types::AgentEvent::ContextUsed { session, .. } => {
+                            Some(session.as_str())
+                        }
+                        _ => None,
+                    };
+                    sess.is_some_and(|sid| !is_open_session(sid))
+                }
+                _ => false,
+            });
+            let rows_v = s.sidebar.store.rows_version;
+            let activities_v = s.sidebar.store.activities_version;
+            let notice_id = s.status.current_notice.as_ref().map(|n| n.id.clone());
+            let blip = s.status.events_blip_until_ms;
+            let now_ms = crate::composer_meta::money::now_ms();
+            let eff_before =
+                crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_ms);
+            let attn_len = s.sidebar.store.attention.len();
+
+            for ev in batch {
+                crate::app::on_event(s, &ev, tx);
+            }
+
+            if !all_bg_only {
+                true
+            } else {
+                let now_after = crate::composer_meta::money::now_ms();
+                let eff_after =
+                    crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_after);
+                let activity_visible =
+                    s.sidebar.shell.open || s.sidebar.rail.open_popover.is_some();
+                s.sidebar.store.rows_version != rows_v
+                    || (activity_visible && s.sidebar.store.activities_version != activities_v)
+                    || s.status.current_notice.as_ref().map(|n| n.id.as_str())
+                        != notice_id.as_deref()
+                    || s.status.events_blip_until_ms != blip
+                    || eff_after != eff_before
+                    || s.sidebar.store.attention.len() != attn_len
+            }
+        });
+    }
+
+    fn deliver_done(&mut self, finish: Option<WorkerFinishCb>, result: Result<Value, RpcError>) {
+        if let Some(cb) = finish {
+            self.flush_event_batch();
+            let ui_apply = cb(result);
+            self.handle.update(move |s, tx| ui_apply(s, tx));
         }
     }
 
@@ -1783,6 +1970,7 @@ impl<T: Transport> Worker<T> {
         if self.conn_state == next {
             return;
         }
+        self.flush_event_batch();
         self.conn_state = next;
         if let Ok(mut snap) = self.snapshot.write() {
             snap.conn = next;
@@ -1808,6 +1996,7 @@ impl<T: Transport> Worker<T> {
             snap.generation = self.generation;
         }
         if phase_changed {
+            self.flush_event_batch();
             // Wake UI once so capability-gated elements re-evaluate `s.rpc.supports(...)`.
             self.handle.update(|_s, _tx| {});
         }

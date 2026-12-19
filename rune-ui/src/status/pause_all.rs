@@ -136,57 +136,62 @@ fn render_paused_chip(s: &State, cx: &Cx<State>, snap: &PauseAllSnapshot, narrow
         })
         .children(children);
 
-    let mut body_children: Vec<El> = Vec::with_capacity(4);
-    body_children.push(
-        text("Automation paused")
-            .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-            .color(t.popover_foreground)
-            .w_full()
-            .wrap(),
-    );
-    body_children.push(
-        text(detail_line)
-            .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
-            .color(t.muted_foreground)
-            .w_full()
-            .wrap(),
-    );
-    if let Some(err) = &snap.error {
-        body_children.push(popover_error_banner(cx, err));
-    }
-    body_children.push(
-        row()
-            .w_full()
-            .gap(6.0)
-            .pt(4.0)
-            .items_center()
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.pending {
-                        "Resuming…".to_string()
-                    } else {
-                        "Resume automation".to_string()
+    let content = if open {
+        let mut body_children: Vec<El> = Vec::with_capacity(4);
+        body_children.push(
+            text("Automation paused")
+                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                .color(t.popover_foreground)
+                .w_full()
+                .wrap(),
+        );
+        body_children.push(
+            text(detail_line)
+                .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
+                .color(t.muted_foreground)
+                .w_full()
+                .wrap(),
+        );
+        if let Some(err) = &snap.error {
+            body_children.push(popover_error_banner(cx, err));
+        }
+        body_children.push(
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.pending {
+                            "Resuming…".to_string()
+                        } else {
+                            "Resume automation".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Default)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.pending)
+                            .key("status/pause-all-resume-btn"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::pause_all_set(s, false);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Default)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.pending)
-                        .key("status/pause-all-resume-btn"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::pause_all_set(s, false);
-                }),
-            ),
-    );
+                ),
+        );
+        col().w_full().gap(6.0).children(body_children)
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
         POPOVER_KEY,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body_children),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -255,75 +260,80 @@ fn render_unknown_chip(s: &State, cx: &Cx<State>, snap: &PauseAllSnapshot) -> El
                 .unselectable(),
         );
 
-    let mut body: Vec<El> = Vec::with_capacity(4);
-    body.push(
-        text("Pause state unknown")
-            .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-            .color(t.popover_foreground)
-            .w_full()
-            .wrap(),
-    );
-    body.push(
-        text("Couldn't read whether agent automation is paused on this engine. Retry or pause everything anyway.")
-            .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
-            .color(t.muted_foreground)
-            .w_full()
-            .wrap(),
-    );
-    if let Some(err) = &snap.error {
-        body.push(popover_error_banner(cx, err));
-    }
-    body.push(
-        row()
-            .w_full()
-            .gap(6.0)
-            .pt(4.0)
-            .items_center()
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.retrying {
-                        "Checking…".to_string()
-                    } else {
-                        "Retry".to_string()
+    let content = if open {
+        let mut body: Vec<El> = Vec::with_capacity(4);
+        body.push(
+            text("Pause state unknown")
+                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                .color(t.popover_foreground)
+                .w_full()
+                .wrap(),
+        );
+        body.push(
+            text("Couldn't read whether agent automation is paused on this engine. Retry or pause everything anyway.")
+                .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
+                .color(t.muted_foreground)
+                .w_full()
+                .wrap(),
+        );
+        if let Some(err) = &snap.error {
+            body.push(popover_error_banner(cx, err));
+        }
+        body.push(
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.retrying {
+                            "Checking…".to_string()
+                        } else {
+                            "Retry".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.retrying)
+                            .key("status/pause-all-retry"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::pause_all_retry(s);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.retrying)
-                        .key("status/pause-all-retry"),
                 )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::pause_all_retry(s);
-                }),
-            )
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.pending {
-                        "Pausing…".to_string()
-                    } else {
-                        "Pause everything".to_string()
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.pending {
+                            "Pausing…".to_string()
+                        } else {
+                            "Pause everything".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.pending)
+                            .key("status/pause-all-confirm-unknown"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::pause_all_set(s, true);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.pending)
-                        .key("status/pause-all-confirm-unknown"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::pause_all_set(s, true);
-                }),
-            ),
-    );
+                ),
+        );
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
         POPOVER_KEY,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -380,71 +390,76 @@ fn render_idle_chip(s: &State, cx: &Cx<State>, snap: &PauseAllSnapshot) -> El {
                 .unselectable(),
         );
 
-    let mut body: Vec<El> = Vec::with_capacity(4);
-    body.push(
-        text("Pause agent automation on all your machines?")
-            .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-            .color(t.popover_foreground)
-            .w_full()
-            .wrap(),
-    );
-    body.push(
-        text("Running routines and autonomous agent turns will stop at their next safe point until you resume.")
-            .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
-            .color(t.muted_foreground)
-            .w_full()
-            .wrap(),
-    );
-    if let Some(err) = &snap.error {
-        body.push(popover_error_banner(cx, err));
-    }
-    body.push(
-        row()
-            .w_full()
-            .gap(6.0)
-            .pt(4.0)
-            .items_center()
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text("Cancel".to_string()),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .key("status/pause-all-cancel"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::pause_all_clear_error();
-                    store::close_all_status_popovers(s);
-                }),
-            )
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.pending {
-                        "Pausing…".to_string()
-                    } else {
-                        "Pause everything".to_string()
+    let content = if open {
+        let mut body: Vec<El> = Vec::with_capacity(4);
+        body.push(
+            text("Pause agent automation on all your machines?")
+                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                .color(t.popover_foreground)
+                .w_full()
+                .wrap(),
+        );
+        body.push(
+            text("Running routines and autonomous agent turns will stop at their next safe point until you resume.")
+                .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
+                .color(t.muted_foreground)
+                .w_full()
+                .wrap(),
+        );
+        if let Some(err) = &snap.error {
+            body.push(popover_error_banner(cx, err));
+        }
+        body.push(
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text("Cancel".to_string()),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .key("status/pause-all-cancel"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::pause_all_clear_error();
+                        store::close_all_status_popovers(s);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.pending)
-                        .key("status/pause-all-confirm"),
                 )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::pause_all_set(s, true);
-                }),
-            ),
-    );
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.pending {
+                            "Pausing…".to_string()
+                        } else {
+                            "Pause everything".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.pending)
+                            .key("status/pause-all-confirm"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::pause_all_set(s, true);
+                    }),
+                ),
+        );
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     popover_with(
         cx,
         POPOVER_KEY,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)

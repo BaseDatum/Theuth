@@ -7,6 +7,8 @@
 //! - `crates/desktop/ui/src/lib/task-keys.ts`
 //! - `crates/desktop/ui/src/components/search/parts.tsx`
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 
 use rune::{
@@ -22,6 +24,52 @@ use crate::composer::attach::{
 };
 use crate::icons;
 use crate::theme::tok;
+
+const ARTIFACT_PREVIEW_CACHE_CAP: usize = 32;
+
+thread_local! {
+    static ARTIFACT_PREVIEW_CACHE: RefCell<HashMap<String, Option<Pixels>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cached_artifact_preview(preview_path: &str) -> Option<Pixels> {
+    if rune::is_headless() {
+        return decode_local_image(Path::new(preview_path), 512).map(|(_, _, px)| px);
+    }
+    let hit = ARTIFACT_PREVIEW_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(entry) = map.get(preview_path) {
+            return Some(entry.clone());
+        }
+        if map.len() >= ARTIFACT_PREVIEW_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(preview_path.to_string(), None);
+        None
+    });
+    if let Some(cached) = hit {
+        return cached;
+    }
+    let path_for_bg = preview_path.to_string();
+    let path_for_ui = preview_path.to_string();
+    crate::bg::spawn_then_if(
+        "theuth-attach-preview",
+        move || decode_local_image(Path::new(&path_for_bg), 512).map(|(_, _, px)| px),
+        move |s, px, tx| {
+            let decoded = px.is_some();
+            ARTIFACT_PREVIEW_CACHE.with(|cache| {
+                cache.borrow_mut().insert(path_for_ui, px);
+            });
+            if decoded && s.attach.picker.open {
+                tx.instant();
+                true
+            } else {
+                false
+            }
+        },
+    );
+    None
+}
 
 /// Picker tabs (`TABS` in `lib/attach-picker.ts`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1564,7 +1612,7 @@ fn preview_aside(current: Option<&PickerRowData>, t: &crate::theme::Tok) -> El {
     );
 
     if let Some(preview_path) = &r.artifact_preview_path
-        && let Some((_, _, px)) = decode_local_image(Path::new(preview_path), 512)
+        && let Some(px) = cached_artifact_preview(preview_path)
     {
         aside = aside.child(artifact_preview_thumb(&px, t));
     }

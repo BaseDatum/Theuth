@@ -109,6 +109,7 @@ pub struct Workspace {
     pub first_panel_start_inset: f32,
 
     // Private internal runtime state
+    pub(crate) root_origin: (f64, f64),
     open_counter: usize,
     persist_dirty_since_ms: Option<f64>,
     wheel_last_ms: f64,
@@ -163,6 +164,7 @@ impl Workspace {
             reduced_motion: false,
             forced_colors: false,
             first_panel_start_inset: 0.0,
+            root_origin: (0.0, 0.0),
             open_counter: 0,
             persist_dirty_since_ms: None,
             wheel_last_ms: f64::NEG_INFINITY,
@@ -2691,30 +2693,65 @@ pub fn workspace_view_with_tokens<S: 'static, R: ViewRenderer<S>>(
         .min_h(0.0)
         .fill(tokens.bg)
         .clip_soft(0.0)
-        .on_layout(move |s: &mut S, r: [f32; 4]| {
+        .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
             let ws = (access.get_mut)(s);
+            ws.root_origin = (
+                if r[0].is_finite() { f64::from(r[0]) } else { 0.0 },
+                if r[1].is_finite() { f64::from(r[1]) } else { 0.0 },
+            );
+            let w = if r[2].is_finite() && r[2] >= 0.0 {
+                f64::from(r[2])
+            } else {
+                0.0
+            };
+            let h = if r[3].is_finite() && r[3] >= 0.0 {
+                f64::from(r[3])
+            } else {
+                0.0
+            };
+            let vp_changed =
+                (ws.viewport.width - w).abs() >= 0.5 || (ws.viewport.height - h).abs() >= 0.5;
+            let flags_changed = ws.is_dark != is_dark
+                || ws.reduced_motion != is_reduced
+                || ws.forced_colors != is_forced;
+            if !flags_changed && !vp_changed {
+                tx.live_only();
+                return;
+            }
             ws.is_dark = is_dark;
             ws.reduced_motion = is_reduced;
             ws.forced_colors = is_forced;
-            ws.set_viewport(f64::from(r[2]), f64::from(r[3]));
+            if vp_changed {
+                ws.set_viewport(w, h);
+            }
         })
         .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             ws.handle_key(ev, false)
         })
-        .on_background_press(move |s: &mut S| {
+        .on_background_press(move |s: &mut S, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
             if ws.menu.open_request.is_some() {
                 ws.close_menu();
+            } else {
+                tx.live_only();
             }
         })
-        .on_wheel(move |s: &mut S, ev: WheelEvent, _tx: &mut Tx| {
+        .on_wheel(move |s: &mut S, ev: WheelEvent, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
-            ws.handle_wheel(ev)
+            if !ws.handle_wheel(ev) {
+                tx.live_only();
+                return false;
+            }
+            true
         })
-        .on_magnify(move |s: &mut S, ev: MagnifyEvent, _tx: &mut Tx| {
+        .on_magnify(move |s: &mut S, ev: MagnifyEvent, tx: &mut Tx| {
             let ws = (access.get_mut)(s);
-            ws.handle_magnify(ev)
+            if !ws.handle_magnify(ev) {
+                tx.live_only();
+                return false;
+            }
+            true
         })
         .children(children)
 }

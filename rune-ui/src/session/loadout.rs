@@ -193,6 +193,23 @@ fn default_fallback_loadout(session_id: &str) -> SessionLoadoutInfo {
 // Header Loadout Chip
 // ---------------------------------------------------------------------------
 
+/// Lightweight cache signature for `view_loadout_chip` used by `header::view` memoization.
+pub(crate) fn chip_sig(session_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    with_cache(|c| {
+        let Some(info) = c.info.get(session_id) else {
+            return 0;
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        info.loadout.is_everything.hash(&mut h);
+        info.loadout.profiles.len().hash(&mut h);
+        for p in &info.loadout.profiles {
+            p.hash(&mut h);
+        }
+        h.finish()
+    })
+}
+
 /// Compact loadout pill rendered in `Header` when a session has restricted profiles or cached info.
 pub fn view_loadout_chip(_s: &State, cx: &Cx<State>, session_id: &str) -> Option<El> {
     let t = tok(cx);

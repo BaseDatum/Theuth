@@ -88,6 +88,11 @@ impl FileStorage {
         let encoded = encode_key_filename(key);
         self.dir.join(format!("{encoded}.json"))
     }
+
+    /// Resolve the on-disk JSON path for `key` so host adapters can perform async disk I/O.
+    pub fn path_for_key(&self, key: &str) -> PathBuf {
+        self.path_for(key)
+    }
 }
 
 fn encode_key_filename(key: &str) -> String {
@@ -186,6 +191,17 @@ impl PersistDebouncer {
         self.pending_doc.is_some()
     }
 
+    /// If the debounce window has elapsed, take and return the pending `LayoutDocument`
+    /// without invoking synchronous storage I/O.
+    pub fn take_due(&mut self, now_ms: f64) -> Option<LayoutDocument> {
+        let at = self.scheduled_at_ms?;
+        if now_ms - at < self.debounce_ms {
+            return None;
+        }
+        self.scheduled_at_ms = None;
+        self.pending_doc.take()
+    }
+
     /// Flush to `storage` once `now_ms - scheduled_at_ms >= debounce_ms`. Returns `true` if flushed.
     pub fn poll(
         &mut self,
@@ -193,13 +209,12 @@ impl PersistDebouncer {
         storage: &mut dyn StorageBackend,
         config: &PersistConfig,
     ) -> bool {
-        let Some(at) = self.scheduled_at_ms else {
-            return false;
-        };
-        if now_ms - at < self.debounce_ms {
-            return false;
+        if let Some(doc) = self.take_due(now_ms) {
+            save_persisted(storage, config, &doc);
+            true
+        } else {
+            false
         }
-        self.flush_now(storage, config)
     }
 
     /// Immediately write any queued document regardless of elapsed time.

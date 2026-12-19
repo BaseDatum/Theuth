@@ -177,12 +177,20 @@ pub fn tooltip_rich(
     let mut trig = trigger
         .key(trigger_key.clone())
         .hover_delays(Duration::from_secs_f64(opts.delay_secs), Duration::ZERO)
-        .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut Tx| {
+        .on_hover_change(move |st: &mut State, inside: bool, tx: &mut Tx| {
+            if st.ui.is_tooltip_open(&hover_key) == inside {
+                tx.live_only();
+                return;
+            }
             st.ui.set_tooltip_open(hover_key.clone(), inside);
         })
         .on_focus_change(move |st: &mut State, focused: bool, tx: &mut Tx| {
-            st.ui
-                .set_tooltip_open(focus_key.clone(), focused && tx.focus_visible());
+            let next = focused && tx.focus_visible();
+            if st.ui.is_tooltip_open(&focus_key) == next {
+                tx.live_only();
+                return;
+            }
+            st.ui.set_tooltip_open(focus_key.clone(), next);
         });
 
     if open {
@@ -217,7 +225,11 @@ pub fn tooltip_rich(
             .anchored_margin(8.0)
             .anchored_round()
             .escape_band(EscapeBand::TOOLTIP)
-            .on_escape(move |st: &mut State, _tx: &mut Tx| {
+            .on_escape(move |st: &mut State, tx: &mut Tx| {
+                if !st.ui.is_tooltip_open(&esc_key) {
+                    tx.live_only();
+                    return;
+                }
                 st.ui.set_tooltip_open(esc_key.clone(), false);
             })
             .transition(transition)

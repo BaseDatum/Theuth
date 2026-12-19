@@ -397,7 +397,7 @@ fn build_stage(
             let rev = s.ui.highlighted_index(&tf_drag_key);
             s.ui.set_highlighted_index(&tf_drag_key, rev.wrapping_add(1));
         })
-        .on_wheel(move |s: &mut State, ev: WheelEvent, _tx: &mut Tx| {
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
             if ev.mods.ctrl || ev.mods.cmd {
                 let factor = (-ev.dy.clamp(-36.0, 36.0) / 140.0).exp();
                 update_transform(&tf_wheel_key, |st| st.zoom_by(factor));
@@ -405,6 +405,7 @@ fn build_stage(
                 s.ui.set_highlighted_index(&tf_wheel_key, rev.wrapping_add(1));
                 return true;
             }
+            tx.live_only();
             false
         })
         .on_double_press(move |s: &mut State, _tx: &mut Tx| {
@@ -681,6 +682,7 @@ fn build_toolbar(
                 DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
                 move |_s, tx| {
                     save_svg_png_dialog(tx, &stem_png, svg_for_png.clone(), bg_color);
+                    tx.live_only();
                 },
             )),
         ];
@@ -740,6 +742,7 @@ fn build_toolbar(
                 DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
                 move |_s, tx| {
                     save_subtree_png(tx, cap_menu_save.clone(), stem_png.clone(), bg_color);
+                    tx.live_only();
                 },
             )),
         ];
@@ -960,12 +963,11 @@ pub fn save_bytes_dialog(
     if !ext.is_empty() {
         opts.filters = vec![(filter_label.to_owned(), vec![ext.to_owned()])];
     }
-    tx.save_file::<State>(opts, move |_s, res, _tx| {
+    tx.save_file::<State>(opts, move |_s, res, tx| {
         if let Ok(Some(path)) = res {
-            thread::spawn(move || {
-                let _ = std::fs::write(path, &bytes);
-            });
+            crate::bg::write_file(path, bytes);
         }
+        tx.live_only();
     });
 }
 

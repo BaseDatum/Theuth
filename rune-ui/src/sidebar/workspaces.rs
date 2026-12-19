@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use rune::{
     Align, Color, Cursor, Cx, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextStyle, Tx,
@@ -322,18 +323,31 @@ pub(crate) fn close_popover(s: &mut State) {
 /// Tick the 150 ms hover-dwell close grace timer for the Spaces popover (`CLOSE_DELAY_MS`).
 pub(crate) fn poll(s: &mut State, now: u64) -> bool {
     if let Some(deadline) = s.sidebar.spaces.close_at_ms {
-        if s.sidebar.spaces.hover_trigger || s.sidebar.spaces.hover_content {
+        if !s.sidebar.spaces.popover_open
+            || s.sidebar.spaces.hover_trigger
+            || s.sidebar.spaces.hover_content
+        {
             s.sidebar.spaces.close_at_ms = None;
         } else if now >= deadline {
             s.sidebar.spaces.close_at_ms = None;
             s.sidebar.spaces.hover_opened = false;
-            if s.sidebar.spaces.popover_open {
-                s.sidebar.spaces.popover_open = false;
-                return true;
-            }
+            s.sidebar.spaces.popover_open = false;
+            return true;
         }
     }
     false
+}
+
+/// Earliest millisecond delta until a pending Spaces hover-close grace timer fires,
+/// or `None` when idle.
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if !s.sidebar.spaces.popover_open {
+        return None;
+    }
+    s.sidebar
+        .spaces
+        .close_at_ms
+        .map(|deadline| deadline.saturating_sub(now_ms).max(1))
 }
 
 /// Validate an environment slug (`^[a-z0-9][a-z0-9-]{0,47}$`, matching `SpaceEnvironmentsSection.tsx`).
@@ -418,6 +432,7 @@ pub fn switch_space(s: &mut State, id: &str, tx: &mut Tx) {
 
     s.pickers.active_lens_id = target_id.clone();
     close_popover(s);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
     s.sidebar.spaces.context_menu = None;
     s.sidebar.spaces.remote_notice = None;
 
@@ -1309,20 +1324,40 @@ fn popover_space_marker(lens: &Lens, t: &Tok) -> Option<El> {
 
 /// Shared hover-enter / hover-leave handler for both the expanded `WorkspaceRow` and collapsed
 /// `WorkspaceRail` triggers (`useSpacesTrigger` in `Workspaces.tsx`).
-fn on_trigger_hover(s: &mut State, inside: bool) {
+///
+/// Both triggers attach `.hover_delays(120 ms, 150 ms)`, so `inside == true` has already dwelled
+/// 120 ms and `inside == false` has already stayed outside 150 ms.
+fn on_trigger_hover(s: &mut State, inside: bool, tx: &mut Tx) {
+    let prev_open = s.sidebar.spaces.popover_open;
+    let prev_rail = s.sidebar.rail.open_popover.is_some();
+    let prev_lib = s.sidebar.library.open;
+
     s.sidebar.spaces.hover_trigger = inside;
     if inside {
         s.sidebar.spaces.close_at_ms = None;
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
         // Close competing rail/library popovers cleanly when hovering Spaces.
         crate::sidebar::rail::close_popover(s);
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
         s.sidebar.library.close_reset();
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
         if !s.sidebar.spaces.popover_open {
             s.sidebar.spaces.popover_open = true;
             s.sidebar.spaces.hover_opened = true;
         }
-    } else if s.sidebar.spaces.popover_open && !s.sidebar.spaces.hover_content {
-        s.sidebar.spaces.close_at_ms =
-            Some(now_ms().saturating_add(crate::sidebar::rail::CLOSE_DELAY_MS));
+    } else if s.sidebar.spaces.popover_open
+        && s.sidebar.spaces.hover_opened
+        && !s.sidebar.spaces.hover_content
+    {
+        close_popover(s);
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
+    }
+
+    if s.sidebar.spaces.popover_open == prev_open
+        && s.sidebar.rail.open_popover.is_some() == prev_rail
+        && s.sidebar.library.open == prev_lib
+    {
+        tx.live_only();
     }
 }
 
@@ -1330,15 +1365,29 @@ fn on_trigger_hover(s: &mut State, inside: bool) {
 /// - If closed, opens the popover and pins it (`hover_opened = false`).
 /// - If already opened by hover, pins it open instead of flickering shut on click.
 /// - If already pinned open, toggles it closed.
-fn on_trigger_press(s: &mut State) {
+fn on_trigger_press(s: &mut State, tx: &mut Tx) {
+    let prev_open = s.sidebar.spaces.popover_open;
+    let prev_rail = s.sidebar.rail.open_popover.is_some();
+    let prev_lib = s.sidebar.library.open;
+
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
     if s.sidebar.spaces.popover_open && !s.sidebar.spaces.hover_opened {
         close_popover(s);
     } else {
         crate::sidebar::rail::close_popover(s);
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
         s.sidebar.library.close_reset();
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
         s.sidebar.spaces.popover_open = true;
         s.sidebar.spaces.hover_opened = false;
         s.sidebar.spaces.close_at_ms = None;
+    }
+
+    if s.sidebar.spaces.popover_open == prev_open
+        && s.sidebar.rail.open_popover.is_some() == prev_rail
+        && s.sidebar.library.open == prev_lib
+    {
+        tx.live_only();
     }
 }
 
@@ -1348,7 +1397,7 @@ fn on_trigger_press(s: &mut State) {
 /// `h-9` (36 px), `rounded-[10px]` (`8px` liquid-glass), `px-2.5` (10 px), `Eye` (`16px`),
 /// `"Spaces"` (`text-sm`), right-aligned active space pill (`max-w-[5.5rem]` = `88px`, `gap-1`,
 /// optional `size-1.5` = `6px` colour dot when coloured + truncated name in `text-xs text-fg-tertiary`).
-/// Hover opens the popover immediately with a 150 ms cross-over close delay; right-click opens
+/// Hover opens the popover after 120 ms dwell with a 150 ms cross-over close delay; right-click opens
 /// `WorkspaceSwitcherDialog`; `ArrowRight` opens the popover.
 pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
@@ -1407,22 +1456,27 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
         .focus_ring(2.0, 0.0, t.sidebar_ring)
         .cursor(Cursor::Pointer)
         .unselectable()
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
-            on_trigger_hover(s, inside);
+        .hover_delays(Duration::from_millis(120), Duration::from_millis(150))
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
+            on_trigger_hover(s, inside, tx);
         })
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            on_trigger_press(s);
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            on_trigger_press(s, tx);
         })
-        .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
+        .on_secondary_press(|s: &mut State, _pt: PointerPress, tx: &mut Tx| {
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
             open_switcher(s);
         })
-        .on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Right && !s.sidebar.spaces.popover_open {
                 crate::sidebar::rail::close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 s.sidebar.library.close_reset();
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
                 s.sidebar.spaces.popover_open = true;
                 s.sidebar.spaces.hover_opened = false;
                 s.sidebar.spaces.close_at_ms = None;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
                 true
             } else {
                 false
@@ -1446,7 +1500,11 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
         .child(spacer())
         .child(active_pill);
 
-    let content = spaces_popover_body(s, cx);
+    let content = if open {
+        spaces_popover_body(s, cx)
+    } else {
+        el()
+    };
     popover_with(
         cx,
         "sidebar/spaces/row-popover",
@@ -1462,8 +1520,9 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
             .radius(12.0)
             .wire_trigger_toggle(false)
             .a11y_label("Spaces")
-            .on_close(|s: &mut State, _tx: &mut Tx| {
+            .on_close(|s: &mut State, tx: &mut Tx| {
                 close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
             }),
     )
 }
@@ -1472,8 +1531,8 @@ pub fn workspace_row(s: &State, cx: &mut Cx<State>) -> El {
 ///
 /// Exact React metrics: `36×36` (`rounded-[10px]`, `8px` liquid-glass) button with `Eye` (`18px`)
 /// + `8px` (`size-2`) mineral colour dot with `2px` `t.sidebar` ring pinned top-right of the icon
-/// ONLY when `active.color` is set. Hover opens the popover with a 150 ms cross-over close delay;
-/// right-click opens `WorkspaceSwitcherDialog`; `ArrowRight` opens the popover.
+/// ONLY when `active.color` is set. Hover opens the popover after 120 ms dwell with a 150 ms
+/// cross-over close delay; right-click opens `WorkspaceSwitcherDialog`; `ArrowRight` opens the popover.
 pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok(cx);
     let glass = is_glass(cx);
@@ -1498,22 +1557,27 @@ pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
         .focus_ring(2.0, 0.0, t.sidebar_ring)
         .cursor(Cursor::Pointer)
         .unselectable()
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
-            on_trigger_hover(s, inside);
+        .hover_delays(Duration::from_millis(120), Duration::from_millis(150))
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
+            on_trigger_hover(s, inside, tx);
         })
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            on_trigger_press(s);
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            on_trigger_press(s, tx);
         })
-        .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
+        .on_secondary_press(|s: &mut State, _pt: PointerPress, tx: &mut Tx| {
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
             open_switcher(s);
         })
-        .on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Right && !s.sidebar.spaces.popover_open {
                 crate::sidebar::rail::close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 s.sidebar.library.close_reset();
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
                 s.sidebar.spaces.popover_open = true;
                 s.sidebar.spaces.hover_opened = false;
                 s.sidebar.spaces.close_at_ms = None;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
                 true
             } else {
                 false
@@ -1556,7 +1620,11 @@ pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
 
-    let content = spaces_popover_body(s, cx);
+    let content = if open {
+        spaces_popover_body(s, cx)
+    } else {
+        el()
+    };
     popover_with(
         cx,
         "sidebar/spaces/rail-popover",
@@ -1572,8 +1640,9 @@ pub fn workspace_rail(s: &State, cx: &mut Cx<State>) -> El {
             .radius(12.0)
             .wire_trigger_toggle(false)
             .a11y_label("Spaces")
-            .on_close(|s: &mut State, _tx: &mut Tx| {
+            .on_close(|s: &mut State, tx: &mut Tx| {
                 close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
             }),
     )
 }
@@ -1620,17 +1689,23 @@ fn spaces_popover_body(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .gap(2.0)
         .focus_group()
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
             s.sidebar.spaces.hover_content = inside;
             if inside {
                 s.sidebar.spaces.close_at_ms = None;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
             } else if s.sidebar.spaces.popover_open
                 && s.sidebar.spaces.hover_opened
                 && !s.sidebar.spaces.hover_trigger
             {
                 s.sidebar.spaces.close_at_ms =
                     Some(now_ms().saturating_add(crate::sidebar::rail::CLOSE_DELAY_MS));
+                tx.wake_after_key(
+                    crate::bg::wake_keys::SIDEBAR_SPACES_HOVER,
+                    Duration::from_millis(crate::sidebar::rail::CLOSE_DELAY_MS),
+                );
             }
+            tx.live_only();
         })
         .child(header)
         .child(list_col);

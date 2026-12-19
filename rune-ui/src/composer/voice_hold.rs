@@ -68,6 +68,8 @@ pub struct VoiceHoldState {
     pub dictate_reason: Option<String>,
     /// Swallow `on_press` when `on_drag` handled a hold/release.
     pub swallow_press: bool,
+    /// Whether `COMPOSER_VOICE_HOLD` keyed wake is currently armed.
+    wake_armed: bool,
 }
 
 impl VoiceHoldState {
@@ -84,6 +86,7 @@ impl VoiceHoldState {
     /// Advance visual timers from `poll(now)`; returns `true` only if visible state changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        let mut next_wake: Option<f64> = None;
 
         if let Some(until) = self.clear_at {
             if now >= until {
@@ -94,7 +97,7 @@ impl VoiceHoldState {
                 }
                 changed = true;
             } else {
-                tx.wake_at(until);
+                next_wake = Some(until);
             }
         }
 
@@ -106,7 +109,22 @@ impl VoiceHoldState {
                 self.secs = next_secs;
                 changed = true;
             }
-            tx.wake_at(start + (next_secs + 1) as f64);
+            let tick_due = start + (next_secs + 1) as f64;
+            next_wake = Some(match next_wake {
+                Some(earlier) => earlier.min(tick_due),
+                None => tick_due,
+            });
+        }
+
+        if let Some(due) = next_wake {
+            self.wake_armed = true;
+            tx.wake_at_key(crate::bg::wake_keys::COMPOSER_VOICE_HOLD, due);
+        } else if self.stage == VoiceStage::Idle
+            && self.exit.is_none()
+            && (changed || self.wake_armed)
+        {
+            self.wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_VOICE_HOLD);
         }
 
         changed
@@ -349,7 +367,11 @@ pub fn delete_note(cx: &mut Cx<State>, tight: bool) -> El {
             s.composer.voice.reset();
             s.composer.voice.stage = VoiceStage::Cancelled;
             s.composer.voice.clear_at = Some(tx.clock() + 0.420);
-            tx.wake_after(Duration::from_millis(420));
+            s.composer.voice.wake_armed = true;
+            tx.wake_after_key(
+                crate::bg::wake_keys::COMPOSER_VOICE_HOLD,
+                Duration::from_millis(420),
+            );
         })
         .child(icons::trash_2(20.0, t.fg_secondary))
 }
@@ -378,8 +400,10 @@ pub fn send_note(cx: &mut Cx<State>, disabled: bool, tight: bool) -> El {
         .radius(999.0)
         .fill(Color::TRANSPARENT)
         .opacity(if disabled { 0.50 } else { 1.0 })
-        .on_press(|s: &mut State| {
+        .on_press(|s: &mut State, tx: &mut Tx| {
             s.composer.voice.reset();
+            s.composer.voice.wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_VOICE_HOLD);
             s.composer.status_notice =
                 Some("Voice notes are not wired in the Rune desktop build yet.".to_string());
         })
@@ -498,13 +522,21 @@ pub fn mic_button(s: &State, cx: &mut Cx<State>, disabled: bool, tight: bool) ->
                     s.composer.voice.exit = None;
                     s.composer.voice.secs = 0;
                     s.composer.voice.started_at = Some(tx.clock());
-                    tx.wake_after(Duration::from_secs(1));
+                    s.composer.voice.wake_armed = true;
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::COMPOSER_VOICE_HOLD,
+                        Duration::from_secs(1),
+                    );
                 }
                 Some(HoldVerb::Lock) => {
                     s.composer.voice.swallow_press = true;
                     s.composer.voice.exit = Some(VoiceExit::Lock);
                     s.composer.voice.clear_at = Some(tx.clock() + 0.400);
-                    tx.wake_after(Duration::from_millis(400));
+                    s.composer.voice.wake_armed = true;
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::COMPOSER_VOICE_HOLD,
+                        Duration::from_millis(400),
+                    );
                 }
                 Some(HoldVerb::Send) => {
                     s.composer.voice.swallow_press = true;
@@ -514,7 +546,11 @@ pub fn mic_button(s: &State, cx: &mut Cx<State>, disabled: bool, tight: bool) ->
                     s.composer.status_notice = Some(
                         "Voice notes are not wired in the Rune desktop build yet.".to_string(),
                     );
-                    tx.wake_after(Duration::from_millis(160));
+                    s.composer.voice.wake_armed = true;
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::COMPOSER_VOICE_HOLD,
+                        Duration::from_millis(160),
+                    );
                 }
                 Some(HoldVerb::Cancel) => {
                     s.composer.voice.swallow_press = true;
@@ -522,7 +558,11 @@ pub fn mic_button(s: &State, cx: &mut Cx<State>, disabled: bool, tight: bool) ->
                     s.composer.voice.exit = Some(VoiceExit::Cancel);
                     s.composer.voice.started_at = None;
                     s.composer.voice.clear_at = Some(tx.clock() + 0.420);
-                    tx.wake_after(Duration::from_millis(420));
+                    s.composer.voice.wake_armed = true;
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::COMPOSER_VOICE_HOLD,
+                        Duration::from_millis(420),
+                    );
                 }
                 Some(HoldVerb::Tap) => {
                     s.composer.voice.swallow_press = true;

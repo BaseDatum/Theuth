@@ -7,10 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
-use rune::{ScrollAnchor, Tx};
+use rune::{Live, ScrollAnchor, Tx};
 
 use crate::app::State;
+use crate::bg::wake_keys::SESSION_SCROLL_SETTLE;
+use crate::session::citations::key_hash;
 use crate::session::rows::row_key;
 use crate::session::{ActivityItem, Entry, Row, SessionSlice};
 
@@ -18,6 +21,8 @@ use crate::session::{ActivityItem, Entry, Row, SessionSlice};
 pub const JUMP_FLASH_MS: u64 = 1_600;
 /// Duration a newly arrived live row keeps its entrance animation class (ms).
 pub const LIVE_ENTRANCE_MS: u64 = 240;
+/// Debounce delay after the last scroll frame before syncing `active_row` (ms).
+pub const SCROLL_SETTLE_MS: u64 = 120;
 /// Distance from the bottom edge (pt) considered "at bottom" for stick-to-bottom follow.
 pub const FOLLOW_BOTTOM_SLOP_PX: f32 = 24.0;
 /// Default overscan row count above/below the viewport (`lookahead.ts`).
@@ -27,10 +32,24 @@ pub const MAX_JUMP_PAGES: u32 = 12;
 
 /// Canonical Rune scroll container key for a session's transcript.
 pub fn transcript_scroll_key(session_id: &str) -> String {
-    format!("transcript:{session_id}")
+    format!("session/{session_id}/transcript/scroll")
 }
 
-/// Per-session internal entrance / jump bookkeeping kept outside frozen `TranscriptScrollState`.
+/// Tracks the last row-key prefix rendered for a session so `El::virtual_rows_prefix_version`
+/// is guaranteed to bump whenever any existing prefix key in `0..prev_len` changes (e.g.
+/// optimistic user echo `opt-* -> seq-*`, tool-run folding `entry:* -> run:*`, or prompt
+/// interleaving), preventing `virtual-append-broken` while staying O(1) on scroll and idle frames.
+#[derive(Default)]
+struct PrefixGuard {
+    initialized: bool,
+    last_rows_version: u64,
+    last_store_prefix: u64,
+    key_hashes: Vec<u64>,
+    effective_bump: u64,
+}
+
+/// Per-session internal entrance / jump / live-scroll bookkeeping kept outside frozen
+/// `TranscriptScrollState`.
 #[derive(Default)]
 struct ScrollAux {
     /// Entering key -> expiry Unix ms.
@@ -43,10 +62,242 @@ struct ScrollAux {
     jump_pages_fetched: u32,
     /// Last claimed surface entrance key (e.g. an inline deck/chart card).
     surface_claims: BTreeSet<String>,
+    /// Live vertical scroll fraction (`0.0..=1.0`), updated without view commits during scroll.
+    live_frac: Option<Live<f32>>,
+    /// Live ruler active-pill offset (`[0.0, y_px]`), driven directly from scroll offset.
+    live_ruler_offset: Option<Live<[f32; 2]>>,
+    /// Total vertical travel (pt) of the ruler active pill (`(tick_count - 1) * tick_pitch`).
+    ruler_travel_px: f32,
+    /// Latest scroll fraction awaiting `SCROLL_SETTLE_MS` quiet period before syncing `active_row`.
+    pending_scroll_frac: Option<f32>,
+    /// Unix ms deadline when `pending_scroll_frac` should be committed to `slice.scroll.active_row`.
+    scroll_settle_at_ms: u64,
+    /// Guard ensuring `virtual_rows_prefix_version` never misses an existing-prefix key mutation.
+    prefix_guard: PrefixGuard,
 }
 
 static SCROLL_AUX: LazyLock<Mutex<BTreeMap<String, ScrollAux>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Shared per-session `Live<f32>` scroll fraction (`0.0` at top, `1.0` at bottom).
+/// Updated inside `on_scroll_offset_state` alongside `Tx::live_only()` so scrolling incurs zero
+/// view commits.
+pub(crate) fn live_scroll_frac(session_id: &str) -> Live<f32> {
+    let mut aux_map = SCROLL_AUX.lock().unwrap();
+    let aux = aux_map.entry(session_id.to_owned()).or_default();
+    aux.live_frac
+        .get_or_insert_with(|| Live::new(1.0))
+        .clone()
+}
+
+/// Synchronize the ruler's tick geometry with the per-session `Live<[f32; 2]>` thumb offset.
+/// When not mid-scroll, keeps the live pill snapped to `active_tick_pos * tick_pitch_px` so
+/// headless scenes, initial mount, and click-to-jump align pixel-for-pixel.
+pub(crate) fn sync_ruler_metrics(
+    session_id: &str,
+    tick_count: usize,
+    active_tick_pos: usize,
+    tick_pitch_px: f32,
+) -> Live<[f32; 2]> {
+    let max_idx = tick_count.saturating_sub(1);
+    let travel_px = max_idx as f32 * tick_pitch_px;
+    let target_y = (active_tick_pos.min(max_idx) as f32) * tick_pitch_px;
+    let mut aux_map = SCROLL_AUX.lock().unwrap();
+    let aux = aux_map.entry(session_id.to_owned()).or_default();
+    aux.ruler_travel_px = travel_px;
+    if aux.scroll_settle_at_ms == 0 {
+        let live = aux
+            .live_ruler_offset
+            .get_or_insert_with(|| Live::new([0.0, target_y]));
+        if (live.get()[1] - target_y).abs() > 0.01 {
+            live.snap([0.0, target_y]);
+        }
+        live.clone()
+    } else {
+        let frac = aux.live_frac.as_ref().map(Live::get).unwrap_or(1.0);
+        let y = (frac * travel_px).clamp(0.0, travel_px);
+        let live = aux
+            .live_ruler_offset
+            .get_or_insert_with(|| Live::new([0.0, y]));
+        live.clone()
+    }
+}
+
+/// Immediately position the live scroll fraction and ruler thumb after an explicit turn jump.
+pub(crate) fn set_ruler_active(
+    session_id: &str,
+    active_tick_pos: usize,
+    tick_count: usize,
+    tick_pitch_px: f32,
+) {
+    let max_idx = tick_count.saturating_sub(1);
+    let travel_px = max_idx as f32 * tick_pitch_px;
+    let clamped_idx = active_tick_pos.min(max_idx);
+    let frac = if max_idx > 0 {
+        clamped_idx as f32 / max_idx as f32
+    } else {
+        1.0
+    };
+    let y = clamped_idx as f32 * tick_pitch_px;
+    let mut aux_map = SCROLL_AUX.lock().unwrap();
+    let aux = aux_map.entry(session_id.to_owned()).or_default();
+    aux.ruler_travel_px = travel_px;
+    aux.pending_scroll_frac = None;
+    aux.scroll_settle_at_ms = 0;
+    aux.live_frac
+        .get_or_insert_with(|| Live::new(frac))
+        .snap(frac);
+    aux.live_ruler_offset
+        .get_or_insert_with(|| Live::new([0.0, y]))
+        .snap([0.0, y]);
+}
+
+/// Snap the live scroll fraction & ruler thumb to the bottom (`1.0`) when pinning to latest.
+pub(crate) fn note_pinned_bottom(session_id: &str) {
+    let mut aux_map = SCROLL_AUX.lock().unwrap();
+    let aux = aux_map.entry(session_id.to_owned()).or_default();
+    aux.pending_scroll_frac = None;
+    aux.scroll_settle_at_ms = 0;
+    aux.live_frac
+        .get_or_insert_with(|| Live::new(1.0))
+        .snap(1.0);
+    let y = aux.ruler_travel_px;
+    if let Some(live) = aux.live_ruler_offset.as_ref() {
+        live.snap([0.0, y]);
+    }
+}
+
+/// Record a live scroll offset fraction (`0.0..=1.0`) on every scroll frame without mutating
+/// committed view state. Updates `Live<f32>` + `Live<[f32; 2]>` immediately and debounces the
+/// `active_row` sync via `SESSION_SCROLL_SETTLE`.
+pub(crate) fn note_scroll_progress(session_id: &str, frac: f32, tx: &mut Tx) {
+    let frac = frac.clamp(0.0, 1.0);
+    let now_ms = crate::composer_meta::money::now_ms();
+    let settle_due = now_ms.saturating_add(SCROLL_SETTLE_MS);
+    let wait_ms = {
+        let mut aux_map = SCROLL_AUX.lock().unwrap();
+        let aux = aux_map.entry(session_id.to_owned()).or_default();
+        aux.live_frac
+            .get_or_insert_with(|| Live::new(frac))
+            .set(frac);
+        if aux.ruler_travel_px > 0.0 {
+            let y = (frac * aux.ruler_travel_px).clamp(0.0, aux.ruler_travel_px);
+            aux.live_ruler_offset
+                .get_or_insert_with(|| Live::new([0.0, y]))
+                .set([0.0, y]);
+        }
+        aux.pending_scroll_frac = Some(frac);
+        aux.scroll_settle_at_ms = settle_due;
+
+        let mut soonest = settle_due;
+        if let Some(&earliest_enter) = aux.entering_until.values().min() {
+            soonest = soonest.min(earliest_enter);
+        }
+        soonest.saturating_sub(now_ms).max(16)
+    };
+    tx.wake_after_key(SESSION_SCROLL_SETTLE, Duration::from_millis(wait_ms));
+}
+
+/// Compute a monotonically safe `(store_prefix_version, guard_bump)` token for
+/// `El::virtual_rows_prefix_version` + `El::virtual_rows_append_only()`.
+///
+/// - O(1) fast path whenever `rows_version`, `store_prefix_version`, and `rows.len()` are unchanged.
+/// - Preserves an unchanged token across pure tail appends (enabling Rune's O(new_rows) append path).
+/// - Automatically bumps `guard_bump` if any existing row key in `0..prev_len` mutated or shrank
+///   (e.g. optimistic user echo `opt-* -> seq-*` or tool-run folding `entry:* -> run:*`), guaranteeing
+///   `virtual-append-broken` can never fire.
+pub(crate) fn effective_prefix_version(
+    session_id: &str,
+    rows: &[Row],
+    rows_version: u64,
+    store_prefix_version: u64,
+) -> (u64, u64) {
+    let mut aux_map = SCROLL_AUX.lock().unwrap();
+    let guard = &mut aux_map.entry(session_id.to_owned()).or_default().prefix_guard;
+
+    if guard.initialized
+        && guard.last_rows_version == rows_version
+        && guard.last_store_prefix == store_prefix_version
+        && guard.key_hashes.len() == rows.len()
+    {
+        return (store_prefix_version, guard.effective_bump);
+    }
+
+    if !guard.initialized || guard.last_store_prefix != store_prefix_version {
+        guard.key_hashes.clear();
+        guard
+            .key_hashes
+            .extend(rows.iter().map(|r| key_hash(row_key(r))));
+        guard.initialized = true;
+        guard.last_rows_version = rows_version;
+        guard.last_store_prefix = store_prefix_version;
+        return (store_prefix_version, guard.effective_bump);
+    }
+
+    let prev_len = guard.key_hashes.len();
+    if rows.len() < prev_len {
+        guard.effective_bump = guard.effective_bump.wrapping_add(1);
+        guard.key_hashes.clear();
+        guard
+            .key_hashes
+            .extend(rows.iter().map(|r| key_hash(row_key(r))));
+    } else {
+        let mut prefix_changed = false;
+        for (i, &prev_hash) in guard.key_hashes.iter().enumerate() {
+            if key_hash(row_key(&rows[i])) != prev_hash {
+                prefix_changed = true;
+                break;
+            }
+        }
+        if prefix_changed {
+            guard.effective_bump = guard.effective_bump.wrapping_add(1);
+            guard.key_hashes.clear();
+            guard
+                .key_hashes
+                .extend(rows.iter().map(|r| key_hash(row_key(r))));
+        } else if rows.len() > prev_len {
+            guard
+                .key_hashes
+                .extend(rows[prev_len..].iter().map(|r| key_hash(row_key(r))));
+        }
+    }
+
+    guard.last_rows_version = rows_version;
+    guard.last_store_prefix = store_prefix_version;
+    (store_prefix_version, guard.effective_bump)
+}
+
+/// Arm `SESSION_SCROLL_SETTLE` if any session currently has pending entrance, flash, or
+/// scroll-settle expirations (called after `reduce::on_event` so newly appended live rows arm
+/// their entrance-expiry wake immediately).
+pub(crate) fn sync_wake(s: &State, tx: &mut Tx) {
+    let now_ms = crate::composer_meta::money::now_ms();
+    let aux_map = SCROLL_AUX.lock().unwrap();
+    let mut soonest_ms: Option<u64> = None;
+    let mut note_due = |due: u64| {
+        soonest_ms = Some(soonest_ms.map_or(due, |cur| cur.min(due)));
+    };
+
+    for (session_id, slice) in &s.session.slices {
+        if slice.scroll.flash_key.is_some() && slice.scroll.flash_until_ms > 0 {
+            note_due(slice.scroll.flash_until_ms);
+        }
+        if let Some(aux) = aux_map.get(session_id) {
+            if let Some(&min_enter) = aux.entering_until.values().min() {
+                note_due(min_enter);
+            }
+            if aux.scroll_settle_at_ms > 0 {
+                note_due(aux.scroll_settle_at_ms);
+            }
+        }
+    }
+    drop(aux_map);
+
+    if let Some(due_ms) = soonest_ms {
+        let rem_ms = due_ms.saturating_sub(now_ms).max(16);
+        tx.wake_after_key(SESSION_SCROLL_SETTLE, Duration::from_millis(rem_ms));
+    }
+}
 
 /// Request jumping the transcript to `entry_id` (or matching `seq` / row key) and flashing it.
 /// Frozen seam signature.
@@ -81,7 +332,7 @@ pub fn request_jump(s: &mut State, session_id: &str, entry_id: String, tx: &mut 
 }
 
 /// Resolve a pending `jump_target` inside `slice` if the entry is present.
-/// Returns `true` when resolved (scrolled + flash armed + `jump_target` cleared).
+/// Returns `true` when resolved (single-shot smooth glide + flash armed + `jump_target` cleared).
 pub fn try_execute_jump(
     slice: &mut SessionSlice,
     session_id: &str,
@@ -104,33 +355,58 @@ pub fn try_execute_jump(
     slice.scroll.flash_key = Some(hit.row_key.clone());
     slice.scroll.flash_until_ms = now_ms.saturating_add(JUMP_FLASH_MS);
 
-    tx.scroll_center_in(transcript_scroll_key(session_id), hit.row_key);
+    let frac = if slice.rows.len() > 1 {
+        (hit.row_index as f32 / (slice.rows.len() - 1) as f32).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    {
+        let mut aux_map = SCROLL_AUX.lock().unwrap();
+        let aux = aux_map.entry(session_id.to_owned()).or_default();
+        aux.pending_scroll_frac = None;
+        aux.scroll_settle_at_ms = 0;
+        aux.live_frac
+            .get_or_insert_with(|| Live::new(frac))
+            .snap(frac);
+    }
+
+    let scroll_key = transcript_scroll_key(session_id);
+    tx.release_stick_bottom(&scroll_key);
+    tx.scroll_center_in(scroll_key, hit.row_key);
+    tx.wake_after_key(SESSION_SCROLL_SETTLE, Duration::from_millis(JUMP_FLASH_MS));
     true
 }
 
-/// Advance scroll timers (flash expiration, entrance key expiration) and resolve deferred jumps.
+/// Advance scroll timers (flash expiration, entrance key expiration, debounced scroll-stop
+/// `active_row` sync) and resolve deferred jumps.
 /// Returns `true` ONLY when visible state changed so idle windows draw nothing.
+/// Arms `SESSION_SCROLL_SETTLE` only while expirations are pending, and cancels it when idle.
 /// Frozen seam signature.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let _ = now;
     let now_ms = crate::composer_meta::money::now_ms();
     let mut changed = false;
     let mut sessions_needing_page: Vec<String> = Vec::new();
+    let mut soonest_ms: Option<u64> = None;
+    let mut note_due = |due: u64| {
+        soonest_ms = Some(soonest_ms.map_or(due, |cur| cur.min(due)));
+    };
 
     let mut aux_map = SCROLL_AUX.lock().unwrap();
 
     for (session_id, slice) in &mut s.session.slices {
         // 1. Expire jump flash highlight.
-        if slice.scroll.flash_key.is_some()
-            && slice.scroll.flash_until_ms > 0
-            && now_ms >= slice.scroll.flash_until_ms
-        {
-            slice.scroll.flash_key = None;
-            slice.scroll.flash_until_ms = 0;
-            changed = true;
+        if slice.scroll.flash_key.is_some() && slice.scroll.flash_until_ms > 0 {
+            if now_ms >= slice.scroll.flash_until_ms {
+                slice.scroll.flash_key = None;
+                slice.scroll.flash_until_ms = 0;
+                changed = true;
+            } else {
+                note_due(slice.scroll.flash_until_ms);
+            }
         }
 
-        // 2. Expire live row entrance keys.
+        // 2. Expire live row entrance keys and commit debounced scroll-stop `active_row`.
         if let Some(aux) = aux_map.get_mut(session_id) {
             if !aux.entering_until.is_empty() {
                 let expired: Vec<String> = aux
@@ -147,12 +423,40 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                 }
+                if let Some(&min_enter) = aux.entering_until.values().min() {
+                    note_due(min_enter);
+                }
+            }
+
+            if aux.scroll_settle_at_ms > 0 {
+                if now_ms >= aux.scroll_settle_at_ms {
+                    aux.scroll_settle_at_ms = 0;
+                    if let Some(frac) = aux.pending_scroll_frac.take()
+                        && !slice.rows.is_empty()
+                    {
+                        let next_active =
+                            ((slice.rows.len() - 1) as f32 * frac).round() as usize;
+                        if slice.scroll.active_row != next_active {
+                            slice.scroll.active_row = next_active;
+                            changed = true;
+                        }
+                    }
+                } else {
+                    note_due(aux.scroll_settle_at_ms);
+                }
             }
         }
 
         // 3. Resolve deferred jump target after pagination completes.
         if let Some(target) = slice.scroll.jump_target.clone() {
-            if try_execute_jump(slice, session_id, &target, now_ms, tx) {
+            // Temporarily release `SCROLL_AUX` while `try_execute_jump` updates live scroll state.
+            drop(aux_map);
+            let resolved = try_execute_jump(slice, session_id, &target, now_ms, tx);
+            aux_map = SCROLL_AUX.lock().unwrap();
+            if resolved {
+                if slice.scroll.flash_until_ms > 0 {
+                    note_due(slice.scroll.flash_until_ms);
+                }
                 changed = true;
             } else if slice.has_more && !slice.loading_older {
                 let aux = aux_map.entry(session_id.clone()).or_default();
@@ -180,6 +484,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     drop(aux_map);
 
+    if let Some(due_ms) = soonest_ms {
+        let rem_ms = due_ms.saturating_sub(now_ms).max(16);
+        tx.wake_after_key(SESSION_SCROLL_SETTLE, Duration::from_millis(rem_ms));
+    } else {
+        tx.cancel_wake(SESSION_SCROLL_SETTLE);
+    }
+
     for sid in sessions_needing_page {
         crate::session::store::load_earlier(s, &sid);
     }
@@ -196,6 +507,7 @@ pub fn request_follow_bottom(s: &mut State, session_id: &str, instant: bool, tx:
     let slice = crate::session::store::slice_mut(s, session_id);
     slice.scroll.pinned_bottom = true;
     slice.scroll.jump_target = None;
+    note_pinned_bottom(session_id);
     let key = transcript_scroll_key(session_id);
     if instant {
         tx.scroll_to_bottom_instant(key);

@@ -165,7 +165,12 @@ pub fn seed_harvester(session_id: &str, harvester: SessionKnowledgeHarvester) {
 }
 
 fn synthesize_memory(s: &State, session_id: &str) -> SessionMemory {
-    let summary = s.sidebar.store.sessions.iter().find(|x| x.id == session_id);
+    let summary = s
+        .sidebar
+        .store
+        .index
+        .get(session_id, &s.sidebar.store.sessions)
+        .or_else(|| s.sidebar.store.sessions.iter().find(|x| x.id == session_id));
     let slice = s.session.slices.get(session_id);
     let mode = summary
         .map(|sm| sm.memory)
@@ -252,15 +257,44 @@ fn synthesize_memory(s: &State, session_id: &str) -> SessionMemory {
 // Header badge helper (`MemoryBadge` in `MemoryPanel.tsx`)
 // ---------------------------------------------------------------------------
 
+/// Lightweight signature for `view_memory_badge` used by `header::view` memoization.
+pub(crate) fn badge_sig(s: &State, session_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let cached = with_cache(|c| {
+        c.data
+            .get(session_id)
+            .map(|m| (m.mode, m.settling, m.stalled.is_some()))
+    });
+    if let Some((mode, settling, stalled)) = cached {
+        1u8.hash(&mut h);
+        std::mem::discriminant(&mode).hash(&mut h);
+        settling.hash(&mut h);
+        stalled.hash(&mut h);
+    } else if let Some(sm) = s
+        .sidebar
+        .store
+        .index
+        .get(session_id, &s.sidebar.store.sessions)
+        .or_else(|| s.sidebar.store.sessions.iter().find(|x| x.id == session_id))
+    {
+        2u8.hash(&mut h);
+        std::mem::discriminant(&sm.memory).hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Compact header badge (`∞` for Endless/Fractal, `log` for Log) that opens `OpenSheet::Memory`.
 pub fn view_memory_badge(s: &State, cx: &Cx<State>, session_id: &str) -> Option<El> {
     let t = tok(cx);
     let mode = with_cache(|c| c.data.get(session_id).map(|m| m.mode)).or_else(|| {
         s.sidebar
             .store
-            .sessions
-            .iter()
-            .find(|x| x.id == session_id)
+            .index
+            .get(session_id, &s.sidebar.store.sessions)
+            .or_else(|| s.sidebar.store.sessions.iter().find(|x| x.id == session_id))
             .map(|sm| sm.memory)
     });
 

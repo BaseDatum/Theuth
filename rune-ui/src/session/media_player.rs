@@ -13,10 +13,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, EscapeBand, Key, KeyEvent, LineCap, Phase, PointerEvent, Shape,
-    Tx, canvas_with, col, el, row, spacer, text,
+    Color, Cursor, Cx, Drag, El, EscapeBand, Key, KeyEvent, LineCap, Live, LiveRev, LiveText,
+    Phase, PointerEvent, Shape, Tx, canvas_with, canvas_with_live, col, el, row, spacer, text,
 };
 use rune_kit::media_viewer::ViewerCamera;
 use serde::{Deserialize, Serialize};
@@ -315,6 +316,8 @@ pub fn deterministic_peaks(seed: &str, count: usize) -> Vec<f32> {
 struct PlayerLocalState {
     playing: bool,
     current_ms: f64,
+    /// Last playhead timestamp synced into committed `view()` state (for frame annotation overlays).
+    committed_ms: f64,
     duration_ms: f64,
     rate: f32,
     volume: f32,
@@ -324,6 +327,8 @@ struct PlayerLocalState {
     pending_a_ms: Option<f64>,
     captions_on: bool,
     active_caption_idx: usize,
+    caption_tracks: Vec<CaptionTrack>,
+    rendered_caption_text: String,
     waveform_zoom: f32,
     hover_pct: Option<f32>,
     fullscreen: bool,
@@ -334,6 +339,22 @@ struct PlayerLocalState {
     card_id: String,
     source_path: String,
     native_player: Option<Rc<rune::Player>>,
+    /// Live normalized playhead `[0.0, 1.0]` for scrub bar, waveform, and video frame canvas.
+    live_progress: Live<f32>,
+    /// Live formatted `mm:ss / mm:ss` timecode readout (plain `text(...).live_text(...)`).
+    live_time: LiveText,
+    /// Live hover scrub fraction (`< 0.0` when not hovering).
+    live_hover_pct: Live<f32>,
+    /// Live hover overlay opacity (`0.0` hidden, `1.0` visible).
+    live_hover_opacity: Live<f32>,
+    /// Live hover preview card horizontal offset `[left_px, 0.0]`.
+    live_hover_offset: Live<[f32; 2]>,
+    /// Live hover preview formatted `mm:ss` timestamp.
+    live_hover_time: LiveText,
+    /// Revision counter bumped when scrub/waveform/frame canvases need a live repaint.
+    live_canvas_rev: LiveRev,
+    /// Revision counter bumped when the hover thumbnail preview canvas needs a live repaint.
+    live_hover_rev: LiveRev,
 }
 
 impl Default for PlayerLocalState {
@@ -341,6 +362,7 @@ impl Default for PlayerLocalState {
         Self {
             playing: false,
             current_ms: 0.0,
+            committed_ms: 0.0,
             duration_ms: 250_000.0,
             rate: 1.0,
             volume: 0.85,
@@ -350,6 +372,8 @@ impl Default for PlayerLocalState {
             pending_a_ms: None,
             captions_on: false,
             active_caption_idx: 0,
+            caption_tracks: Vec::new(),
+            rendered_caption_text: String::new(),
             waveform_zoom: 1.0,
             hover_pct: None,
             fullscreen: false,
@@ -360,6 +384,65 @@ impl Default for PlayerLocalState {
             card_id: String::new(),
             source_path: String::new(),
             native_player: None,
+            live_progress: Live::new(0.0),
+            live_time: LiveText::new("00:00 / 04:10"),
+            live_hover_pct: Live::new(-1.0),
+            live_hover_opacity: Live::new(0.0),
+            live_hover_offset: Live::new([0.0, 0.0]),
+            live_hover_time: LiveText::new("00:00"),
+            live_canvas_rev: LiveRev::new(),
+            live_hover_rev: LiveRev::new(),
+        }
+    }
+}
+
+fn compute_active_caption(tracks: &[CaptionTrack], idx: usize, time_ms: f64) -> String {
+    tracks
+        .get(idx)
+        .map(|track| {
+            let active = find_active_cues(&track.cues, time_ms);
+            active
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+impl PlayerLocalState {
+    fn progress_frac(&self) -> f32 {
+        if self.duration_ms > 0.0 {
+            (self.current_ms / self.duration_ms).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+
+    fn sync_live_playback(&self) {
+        let frac = self.progress_frac();
+        let formatted = format!(
+            "{} / {}",
+            format_time_ms(self.current_ms),
+            format_time_ms(self.duration_ms)
+        );
+        if self.live_progress.set(frac) {
+            self.live_canvas_rev.bump();
+        }
+        self.live_time.set(formatted);
+    }
+
+    fn refresh_caption_text(&mut self) -> bool {
+        let next = if self.captions_on {
+            compute_active_caption(&self.caption_tracks, self.active_caption_idx, self.current_ms)
+        } else {
+            String::new()
+        };
+        if next != self.rendered_caption_text {
+            self.rendered_caption_text = next;
+            true
+        } else {
+            false
         }
     }
 }
@@ -368,6 +451,22 @@ thread_local! {
     static PLAYER_STORE: RefCell<BTreeMap<String, PlayerLocalState>> =
         const { RefCell::new(BTreeMap::new()) };
     static LAST_POLL_SECS: RefCell<Option<f64>> = const { RefCell::new(None) };
+}
+
+fn sync_player_wake(tx: &mut Tx) {
+    if rune::is_headless() {
+        return;
+    }
+    let any_playing = PLAYER_STORE.with(|store| store.borrow().values().any(|st| st.playing));
+    if any_playing {
+        tx.wake_after_key(
+            crate::bg::wake_keys::SESSION_MEDIA_PLAYER,
+            Duration::from_millis(50),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_MEDIA_PLAYER);
+        LAST_POLL_SECS.with(|cell| *cell.borrow_mut() = None);
+    }
 }
 
 fn with_player_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> R {
@@ -382,6 +481,10 @@ fn with_player_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> 
         let prev_loop = st.looping;
 
         let out = f(st);
+
+        st.committed_ms = st.current_ms;
+        st.refresh_caption_text();
+        st.sync_live_playback();
 
         if let Some(player) = st.native_player.as_ref() {
             if (st.current_ms - prev_ms).abs() > 1.0 {
@@ -407,31 +510,95 @@ fn with_player_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> 
                 }
             }
         }
+        if !prev_playing
+            && st.playing
+            && !rune::is_headless()
+            && let Some(w) = crate::bg::waker()
+        {
+            w();
+        }
+        out
+    })
+}
+
+/// Mutate per-player live-only state (hover scrub preview or mid-drag seek) without touching
+/// `committed_ms` so `tx.live_only()` never triggers `live-only-stale`.
+fn with_player_live_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> R {
+    PLAYER_STORE.with(|store| {
+        let mut map = store.borrow_mut();
+        let st = map.entry(key.to_owned()).or_default();
+        let prev_ms = st.current_ms;
+        let out = f(st);
+        if (st.current_ms - prev_ms).abs() > 1.0 {
+            if let Some(player) = st.native_player.as_ref() {
+                player.seek((st.current_ms / 1000.0).max(0.0));
+            }
+            st.sync_live_playback();
+        }
         out
     })
 }
 
 fn snapshot_player(key: &str) -> PlayerLocalState {
-    PLAYER_STORE.with(|store| store.borrow().get(key).cloned().unwrap_or_default())
+    PLAYER_STORE.with(|store| store.borrow_mut().entry(key.to_owned()).or_default().clone())
 }
 
-fn open_native_player(spec: &MediaPlayerSpec) -> Option<Rc<rune::Player>> {
+fn configure_native_player(player: &rune::Player, st: &PlayerLocalState) {
+    player.set_volume(st.volume);
+    player.set_muted(st.muted);
+    player.set_rate(st.rate);
+    player.set_looping(st.looping);
+    if st.current_ms > 0.0 {
+        player.seek(st.current_ms / 1000.0);
+    }
+    if st.playing {
+        player.play();
+    }
+}
+
+fn attach_native_player(key: &str, spec: &MediaPlayerSpec, st: &mut PlayerLocalState) {
     if rune::is_headless() || !spec.inline_playback || spec.path.trim().is_empty() {
-        return None;
+        return;
     }
-    let path = spec.path.trim();
+    let path = spec.path.trim().to_owned();
     if path.starts_with("http://") || path.starts_with("https://") {
-        let player = rune::Player::url(path);
+        let player = rune::Player::url(&path);
         player.preload();
-        return Some(Rc::new(player));
+        configure_native_player(&player, st);
+        st.native_player = Some(Rc::new(player));
+        return;
     }
-    let fs_path = std::path::Path::new(path);
-    if fs_path.is_file() {
-        let player = rune::Player::file(fs_path);
-        player.preload();
-        return Some(Rc::new(player));
-    }
-    None
+    // Probe local filesystem paths off the UI thread to avoid main-thread stalls during `view()`.
+    let key_owned = key.to_owned();
+    let probe_path = std::path::PathBuf::from(&path);
+    let expected_path = spec.path.clone();
+    crate::bg::spawn_then_if(
+        "theuth-probe-media-file",
+        move || probe_path.is_file().then_some(probe_path),
+        move |_s, maybe_path, tx| {
+            let Some(fs_path) = maybe_path else {
+                return false;
+            };
+            let attached = PLAYER_STORE.with(|store| {
+                let mut map = store.borrow_mut();
+                let Some(entry) = map.get_mut(&key_owned) else {
+                    return false;
+                };
+                if entry.native_player.is_some() || entry.source_path != expected_path {
+                    return false;
+                }
+                let player = rune::Player::file(&fs_path);
+                player.preload();
+                configure_native_player(&player, entry);
+                entry.native_player = Some(Rc::new(player));
+                true
+            });
+            if attached {
+                tx.instant();
+            }
+            attached
+        },
+    );
 }
 
 fn seed_player_once(key: &str, spec: &MediaPlayerSpec) {
@@ -446,41 +613,51 @@ fn seed_player_once(key: &str, spec: &MediaPlayerSpec) {
         st.source_path = spec.path.clone();
         st.duration_ms = spec.duration_ms.max(1000.0);
         st.current_ms = spec.initial_time_ms.clamp(0.0, st.duration_ms);
+        st.committed_ms = st.current_ms;
         st.captions_on = spec.initial_captions_on;
+        st.caption_tracks = spec.caption_tracks.clone();
         st.regions = spec.initial_regions.clone();
-        st.native_player = open_native_player(spec);
-        if let Some(player) = st.native_player.as_ref() {
-            player.set_volume(st.volume);
-            player.set_muted(st.muted);
-            player.set_rate(st.rate);
-            player.set_looping(st.looping);
-            if st.current_ms > 0.0 {
-                player.seek(st.current_ms / 1000.0);
-            }
-        }
+        st.refresh_caption_text();
+        st.sync_live_playback();
+        attach_native_player(key, spec, st);
     });
 }
 
-/// Advance playing media players every frame (syncing from native `rune::Player` when backed by
-/// a real media file/URL, or stepping the transport clock otherwise). Returns `true` only while
-/// at least one player is actively playing so idle sessions stay at 0% CPU.
-pub fn poll(_s: &mut State, now_secs: f64, _tx: &mut Tx) -> bool {
+/// Advance playing media players on a coalesced 50 ms `WakeKey` cadence (syncing from native
+/// `rune::Player` when backed by a real media file/URL, or stepping the transport clock otherwise).
+///
+/// Updates playhead progress and timecode readouts through `Live<f32>` / `LiveText` / `LiveRev`
+/// and returns `false` on normal playback ticks (0 view commits). Returns `true` ONLY when
+/// `playing` transitions (`true -> false` on natural end), `duration_ms` first resolves, or the
+/// active caption cue text changes.
+pub fn poll(_s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         return false;
     }
+
+    let any_before = PLAYER_STORE.with(|store| store.borrow().values().any(|st| st.playing));
+    if !any_before {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_MEDIA_PLAYER);
+        LAST_POLL_SECS.with(|cell| *cell.borrow_mut() = None);
+        return false;
+    }
+
     let dt_secs = LAST_POLL_SECS.with(|cell| {
         let prev = cell.borrow_mut().replace(now_secs);
         prev.map(|p| (now_secs - p).clamp(0.0, 0.25)).unwrap_or(0.016)
     });
 
-    PLAYER_STORE.with(|store| {
+    let (any_still_active, should_commit) = PLAYER_STORE.with(|store| {
         let mut map = store.borrow_mut();
         let mut any_active = false;
+        let mut commit = false;
         for st in map.values_mut() {
             if !st.playing {
                 continue;
             }
-            any_active = true;
+            let prev_playing = st.playing;
+            let prev_dur = st.duration_ms;
+
             if let Some(player) = st.native_player.as_ref() {
                 if let Some(dur_s) = player.duration().filter(|d| d.is_finite() && *d > 0.0) {
                     st.duration_ms = dur_s * 1000.0;
@@ -492,7 +669,10 @@ pub fn poll(_s: &mut State, now_secs: f64, _tx: &mut Tx) -> bool {
                 } else {
                     st.current_ms = t_ms.min(st.duration_ms.max(t_ms));
                 }
-                if !player.is_playing() && st.duration_ms > 0.0 && st.current_ms + 50.0 >= st.duration_ms {
+                if !player.is_playing()
+                    && st.duration_ms > 0.0
+                    && st.current_ms + 50.0 >= st.duration_ms
+                {
                     if st.looping {
                         st.current_ms = 0.0;
                         player.seek(0.0);
@@ -516,9 +696,34 @@ pub fn poll(_s: &mut State, now_secs: f64, _tx: &mut Tx) -> bool {
                     st.current_ms = next_ms;
                 }
             }
+
+            let playing_ended = prev_playing && !st.playing;
+            let dur_resolved = (st.duration_ms - prev_dur).abs() > 1.0;
+            let caption_changed = st.refresh_caption_text();
+            if playing_ended || dur_resolved || caption_changed {
+                st.committed_ms = st.current_ms;
+                commit = true;
+            }
+            st.sync_live_playback();
+
+            if st.playing {
+                any_active = true;
+            }
         }
-        any_active
-    })
+        (any_active, commit)
+    });
+
+    if any_still_active {
+        tx.wake_after_key(
+            crate::bg::wake_keys::SESSION_MEDIA_PLAYER,
+            Duration::from_millis(50),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::SESSION_MEDIA_PLAYER);
+        LAST_POLL_SECS.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    should_commit
 }
 
 /// Handle `Event::MediaControl(MediaControlRequested)` from the agent `media_control` tool and
@@ -1308,22 +1513,18 @@ fn view_video_card(
         .child(open_pane);
 
     // ---- Video viewport (native `rune::Player` surface when live, else poster/frame canvas) ----
-    let progress = if st.duration_ms > 0.0 {
-        (st.current_ms / st.duration_ms).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
     let poster = if let Some(player) = st.native_player.as_ref() {
         el().key(format!("{key}/native-video"))
             .w_full()
             .h_full()
             .video(player.as_ref(), rune::SurfaceFit::Fit)
     } else {
-        render_video_frame_canvas(
+        render_video_frame_canvas_live(
             t,
             format!("{key}/frame-canvas"),
             &spec.path,
-            progress,
+            &st.live_progress,
+            &st.live_canvas_rev,
             false,
         )
     };
@@ -1336,7 +1537,9 @@ fn view_video_card(
         .clip_soft(0.0)
         .child(poster);
 
-    // Top-left playback status & timecode pill
+    // Top-left playback status & timecode pill (plain `text(...).live_text(...)` for 0 commits/tick)
+    let dur_label = format_time_ms(st.duration_ms);
+    let time_placeholder = format!("{dur_label} / {dur_label}");
     stage = stage.child(
         row()
             .key(format!("{key}/tc-hud"))
@@ -1359,13 +1562,10 @@ fn view_video_card(
                     }),
             )
             .child(
-                text(format!(
-                    "{} / {}",
-                    format_time_ms(st.current_ms),
-                    format_time_ms(st.duration_ms)
-                ))
-                .font(text_xs_mono(weight::MEDIUM))
-                .color(t.fg_primary),
+                text(time_placeholder)
+                    .font(text_xs_mono(weight::MEDIUM))
+                    .color(t.fg_primary)
+                    .live_text(&st.live_time),
             ),
     );
 
@@ -1393,6 +1593,7 @@ fn view_video_card(
                         .press_on_return()
                         .on_press(move |_s: &mut State, tx: &mut Tx| {
                             with_player_mut(&k_play_center, |p| p.playing = true);
+                            sync_player_wake(tx);
                             tx.instant();
                         })
                         .child(icons::play(20.0, t.fg_primary)),
@@ -1400,37 +1601,27 @@ fn view_video_card(
         );
     }
 
-    // Active subtitle/captions overlay when captions_on
-    if st.captions_on
-        && let Some(track) = spec.caption_tracks.get(st.active_caption_idx)
-    {
-        let active_cues = find_active_cues(&track.cues, st.current_ms);
-        if !active_cues.is_empty() {
-            let cue_text = active_cues
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            stage = stage.child(
-                el().key(format!("{key}/captions-overlay"))
-                    .pin(Some(16.0), None, Some(16.0), Some(14.0))
-                    .center()
-                    .paint_order(35)
-                    .child(
-                        el().px(12.0)
-                            .py(5.0)
-                            .radius(6.0)
-                            .fill(t.bg_page.alpha(0.86))
-                            .border(1.0, t.border_subtle)
-                            .child(
-                                text(cue_text)
-                                    .font(text_xs(weight::MEDIUM))
-                                    .color(t.fg_primary)
-                                    .wrap(),
-                            ),
-                    ),
-            );
-        }
+    // Active subtitle/captions overlay when captions_on (reads committed caption cue text)
+    if st.captions_on && !st.rendered_caption_text.is_empty() {
+        stage = stage.child(
+            el().key(format!("{key}/captions-overlay"))
+                .pin(Some(16.0), None, Some(16.0), Some(14.0))
+                .center()
+                .paint_order(35)
+                .child(
+                    el().px(12.0)
+                        .py(5.0)
+                        .radius(6.0)
+                        .fill(t.bg_page.alpha(0.86))
+                        .border(1.0, t.border_subtle)
+                        .child(
+                            text(st.rendered_caption_text.clone())
+                                .font(text_xs(weight::MEDIUM))
+                                .color(t.fg_primary)
+                                .wrap(),
+                        ),
+                ),
+        );
     }
 
     // Paused-frame annotation overlay
@@ -1443,7 +1634,7 @@ fn view_video_card(
             ctx.session_id,
             ViewerCamera::default(),
             ctx.read_only,
-            Some(st.current_ms.round() as u64),
+            Some(st.committed_ms.round() as u64),
         ));
     }
 
@@ -1482,7 +1673,7 @@ fn view_video_card(
             .child(media_annotations::view_frame_bridge_header(
                 cx,
                 key,
-                st.current_ms.round() as u64,
+                st.committed_ms.round() as u64,
                 move |_s, tx| {
                     with_player_mut(&k_done, |p| p.annotating_frame = false);
                     media_annotations::set_annotating(&k_done, false);
@@ -1532,7 +1723,6 @@ fn view_video_scrub_bar(
     notes: &[crate::wire::types::MediaNote],
 ) -> El {
     let duration = st.duration_ms.max(1.0);
-    let progress = (st.current_ms / duration).clamp(0.0, 1.0) as f32;
     let ab = st.ab_loop;
     let pending_a = st.pending_a_ms;
     let regions = st.regions.clone();
@@ -1552,77 +1742,88 @@ fn view_video_scrub_bar(
     let c_amber = t.share_amber;
     let c_knob_bg = t.bg_elevated;
     let c_knob_bdr = t.fg_accent;
-    let hover_pct = st.hover_pct;
+    let live_progress = st.live_progress.clone();
+    let live_hover_pct = st.live_hover_pct.clone();
 
-    let scrub_canvas = canvas_with(move |size: [f32; 2], _scale: f32| {
-        let [w, h] = size;
-        if w <= 2.0 || h <= 2.0 {
-            return Shape::new();
-        }
-        let pad_x = 8.0;
-        let track_w = (w - pad_x * 2.0).max(1.0);
-        let track_h = 5.0;
-        let track_y = (h - track_h) * 0.5;
-        let mut sh = Shape::new();
-
-        // Base rail
-        sh = sh.rounded_rect([pad_x, track_y, track_w, track_h], 2.5, c_track);
-
-        // Chapter / region bands
-        for reg in &regions {
-            let x0 = pad_x + (reg.start_ms / duration).clamp(0.0, 1.0) as f32 * track_w;
-            let x1 = pad_x + (reg.end_ms / duration).clamp(0.0, 1.0) as f32 * track_w;
-            if x1 > x0 + 1.0 {
-                sh = sh.rounded_rect([x0, track_y - 1.0, x1 - x0, track_h + 2.0], 2.0, c_region);
+    let scrub_canvas = canvas_with_live(
+        &st.live_canvas_rev,
+        move |size: [f32; 2], _scale: f32, mut sh: Shape| {
+            let [w, h] = size;
+            if w <= 2.0 || h <= 2.0 {
+                return sh;
             }
-        }
+            let progress = live_progress.get().clamp(0.0, 1.0);
+            let hover_pct = live_hover_pct.get();
+            let pad_x = 8.0;
+            let track_w = (w - pad_x * 2.0).max(1.0);
+            let track_h = 5.0;
+            let track_y = (h - track_h) * 0.5;
 
-        // A-B loop shaded band
-        if let Some((a, b)) = ab {
-            let x0 = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * track_w;
-            let x1 = pad_x + (b / duration).clamp(0.0, 1.0) as f32 * track_w;
-            if x1 > x0 + 1.0 {
-                sh = sh.rounded_rect([x0, track_y - 2.0, x1 - x0, track_h + 4.0], 2.5, c_ab);
+            // Base rail
+            sh = sh.rounded_rect([pad_x, track_y, track_w, track_h], 2.5, c_track);
+
+            // Chapter / region bands
+            for reg in &regions {
+                let x0 = pad_x + (reg.start_ms / duration).clamp(0.0, 1.0) as f32 * track_w;
+                let x1 = pad_x + (reg.end_ms / duration).clamp(0.0, 1.0) as f32 * track_w;
+                if x1 > x0 + 1.0 {
+                    sh = sh.rounded_rect([x0, track_y - 1.0, x1 - x0, track_h + 2.0], 2.0, c_region);
+                }
             }
-        } else if let Some(a) = pending_a {
-            let ax = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * track_w;
-            sh = sh.line([ax, track_y - 4.0], [ax, track_y + track_h + 4.0], 2.0, LineCap::Round, c_amber);
-        }
 
-        // Played bar
-        let played_w = (progress * track_w).max(0.0);
-        if played_w > 0.5 {
-            sh = sh.rounded_rect([pad_x, track_y, played_w, track_h], 2.5, c_played);
-        }
+            // A-B loop shaded band
+            if let Some((a, b)) = ab {
+                let x0 = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * track_w;
+                let x1 = pad_x + (b / duration).clamp(0.0, 1.0) as f32 * track_w;
+                if x1 > x0 + 1.0 {
+                    sh = sh.rounded_rect([x0, track_y - 2.0, x1 - x0, track_h + 4.0], 2.5, c_ab);
+                }
+            } else if let Some(a) = pending_a {
+                let ax = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * track_w;
+                sh = sh.line(
+                    [ax, track_y - 4.0],
+                    [ax, track_y + track_h + 4.0],
+                    2.0,
+                    LineCap::Round,
+                    c_amber,
+                );
+            }
 
-        // Hover cursor guide
-        if let Some(hp) = hover_pct {
-            let hx = pad_x + hp.clamp(0.0, 1.0) * track_w;
-            sh = sh.line([hx, 3.0], [hx, h - 3.0], 1.0, LineCap::Round, c_knob_bdr.alpha(0.5));
-        }
+            // Played bar
+            let played_w = (progress * track_w).max(0.0);
+            if played_w > 0.5 {
+                sh = sh.rounded_rect([pad_x, track_y, played_w, track_h], 2.5, c_played);
+            }
 
-        // Timeline note marker dots
-        for &(pct, is_agent) in &note_marks {
-            let nx = pad_x + pct * track_w;
-            let nc = if is_agent { c_amber } else { c_played };
-            let diamond = vec![
-                [nx, track_y - 6.0],
-                [nx + 3.5, track_y - 2.5],
-                [nx, track_y + 1.0],
-                [nx - 3.5, track_y - 2.5],
-            ];
-            sh = sh.fill(diamond, nc);
-        }
+            // Hover cursor guide
+            if hover_pct >= 0.0 {
+                let hx = pad_x + hover_pct.clamp(0.0, 1.0) * track_w;
+                sh = sh.line([hx, 3.0], [hx, h - 3.0], 1.0, LineCap::Round, c_knob_bdr.alpha(0.5));
+            }
 
-        // Playhead thumb circle
-        let kx = pad_x + progress * track_w;
-        let ky = h * 0.5;
-        let thumb = poly_circle([kx, ky], 6.0, 18);
-        sh = sh.fill(thumb.clone(), c_knob_bg);
-        sh = sh.stroke_with(thumb, true, 2.0, LineCap::Round, c_knob_bdr);
+            // Timeline note marker dots
+            for &(pct, is_agent) in &note_marks {
+                let nx = pad_x + pct * track_w;
+                let nc = if is_agent { c_amber } else { c_played };
+                let diamond = vec![
+                    [nx, track_y - 6.0],
+                    [nx + 3.5, track_y - 2.5],
+                    [nx, track_y + 1.0],
+                    [nx - 3.5, track_y - 2.5],
+                ];
+                sh = sh.fill(diamond, nc);
+            }
 
-        sh
-    })
+            // Playhead thumb circle
+            let kx = pad_x + progress * track_w;
+            let ky = h * 0.5;
+            let thumb = poly_circle([kx, ky], 6.0, 18);
+            sh = sh.fill(thumb.clone(), c_knob_bg);
+            sh = sh.stroke_with(thumb, true, 2.0, LineCap::Round, c_knob_bdr);
+
+            sh
+        },
+    )
     .key(format!("{key}/scrub-canvas"))
     .w_full()
     .h(28.0);
@@ -1630,62 +1831,92 @@ fn view_video_scrub_bar(
     let k_drag = key.to_owned();
     let k_move = key.to_owned();
     let k_leave = key.to_owned();
-    let mut bar = el()
+    let preview_thumb = render_video_frame_canvas_live(
+        t,
+        format!("{key}/hover-thumb"),
+        &spec.path,
+        &st.live_hover_pct,
+        &st.live_hover_rev,
+        true,
+    );
+
+    el()
         .key(format!("{key}/scrub-bar"))
         .role("slider")
-        .label(format!(
-            "Playback position {} of {}",
-            format_time_ms(st.current_ms),
-            format_time_ms(st.duration_ms)
-        ))
+        .label(format!("Playback position (duration {})", format_time_ms(st.duration_ms)))
+        .range_value(0.0, 0.0, 1.0)
+        .live_range_value(&st.live_progress)
         .w_full()
         .h(28.0)
         .px(4.0)
         .fill(t.bg_layer_1)
         .cursor(Cursor::Pointer)
         .on_pointer_move_local(move |_s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+            tx.live_only();
             let pct = ((ev.x - 8.0) / (ev.w - 16.0).max(1.0)).clamp(0.0, 1.0);
-            with_player_mut(&k_move, |p| p.hover_pct = Some(pct));
-            tx.instant();
+            let left_px = (ev.x - 44.0).clamp(8.0, (ev.w - 96.0).max(8.0));
+            with_player_live_mut(&k_move, |p| {
+                p.hover_pct = Some(pct);
+                p.live_hover_offset.set([left_px, 0.0]);
+                p.live_hover_opacity.set(1.0);
+                p.live_hover_time
+                    .set(format_time_ms(f64::from(pct) * p.duration_ms));
+                if p.live_hover_pct.set(pct) {
+                    p.live_canvas_rev.bump();
+                    p.live_hover_rev.bump();
+                }
+            });
         })
         .on_hover_change(move |_s: &mut State, hovered: bool, tx: &mut Tx| {
+            tx.live_only();
             if !hovered {
-                with_player_mut(&k_leave, |p| p.hover_pct = None);
-                tx.instant();
-            }
-        })
-        .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-            if matches!(drag.phase, Phase::Down | Phase::Move) {
-                let pct = ((drag.x - 8.0) / (drag.w - 16.0).max(1.0)).clamp(0.0, 1.0);
-                with_player_mut(&k_drag, |p| {
-                    p.current_ms = f64::from(pct) * p.duration_ms;
+                with_player_live_mut(&k_leave, |p| {
+                    p.hover_pct = None;
+                    p.live_hover_opacity.set(0.0);
+                    if p.live_hover_pct.set(-1.0) {
+                        p.live_canvas_rev.bump();
+                    }
                 });
+            }
+        })
+        .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| match drag.phase {
+            Phase::Down | Phase::Move => {
+                let pct = ((drag.x - 8.0) / (drag.w - 16.0).max(1.0)).clamp(0.0, 1.0);
+                let caption_changed = with_player_live_mut(&k_drag, |p| {
+                    p.current_ms = f64::from(pct) * p.duration_ms;
+                    let changed = p.refresh_caption_text();
+                    if changed {
+                        p.committed_ms = p.current_ms;
+                    }
+                    changed
+                });
+                if caption_changed {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+            }
+            Phase::Up => {
+                with_player_mut(&k_drag, |_| {});
                 tx.instant();
             }
         })
-        .child(scrub_canvas);
-
-    // Hover thumbnail + timecode preview card (`thumbnails.ts` parity)
-    if let Some(hp) = st.hover_pct {
-        let preview_ms = f64::from(hp) * st.duration_ms;
-        let preview_thumb = render_video_frame_canvas(
-            t,
-            format!("{key}/hover-thumb"),
-            &spec.path,
-            hp,
-            true,
-        );
-        let left_px = (hp * 320.0).clamp(8.0, 260.0);
-        bar = bar.child(
+        .child(scrub_canvas)
+        // Hover thumbnail + timecode preview card (`thumbnails.ts` parity), driven live (0 commits)
+        .child(
             col()
                 .key(format!("{key}/hover-preview"))
-                .absolute(left_px, -68.0)
+                .absolute(0.0, -68.0)
                 .w(88.0)
                 .radius(6.0)
                 .fill(t.bg_elevated)
                 .border(1.0, t.border_default)
                 .clip_soft(0.0)
                 .paint_order(80)
+                .live_offset(&st.live_hover_offset)
+                .opacity(0.0)
+                .live_opacity(&st.live_hover_opacity)
+                .a11y_hidden()
                 .child(el().w(88.0).h(48.0).child(preview_thumb))
                 .child(
                     el().w_full()
@@ -1693,15 +1924,13 @@ fn view_video_scrub_bar(
                         .py(2.0)
                         .fill(t.bg_page.alpha(0.9))
                         .child(
-                            text(format_time_ms(preview_ms))
+                            text(format_time_ms(st.duration_ms))
                                 .font(text_px(10.0, 12.0, weight::SEMIBOLD))
-                                .color(t.fg_primary),
+                                .color(t.fg_primary)
+                                .live_text(&st.live_hover_time),
                         ),
                 ),
-        );
-    }
-
-    bar
+        )
 }
 
 fn view_video_transport_bar(
@@ -1729,6 +1958,7 @@ fn view_video_transport_bar(
                     p.annotating_frame = false;
                 }
             });
+            sync_player_wake(tx);
             tx.instant();
         },
     );
@@ -1747,6 +1977,7 @@ fn view_video_transport_bar(
                 p.playing = false;
                 p.current_ms = compute_frame_step_ms(p.current_ms, p.duration_ms, fps, -1);
             });
+            sync_player_wake(tx);
             tx.instant();
         },
     );
@@ -1764,17 +1995,16 @@ fn view_video_transport_bar(
                 p.playing = false;
                 p.current_ms = compute_frame_step_ms(p.current_ms, p.duration_ms, fps, 1);
             });
+            sync_player_wake(tx);
             tx.instant();
         },
     );
 
-    let time_display = text(format!(
-        "{} / {}",
-        format_time_ms(st.current_ms),
-        format_time_ms(st.duration_ms)
-    ))
-    .font(text_xs_mono(weight::MEDIUM))
-    .color(t.fg_secondary);
+    let dur_label = format_time_ms(st.duration_ms);
+    let time_display = text(format!("{dur_label} / {dur_label}"))
+        .font(text_xs_mono(weight::MEDIUM))
+        .color(t.fg_secondary)
+        .live_text(&st.live_time);
 
     let rate_btn = view_rate_button(t, key, st.rate);
     let loop_controls = view_loop_and_ab_buttons(t, key, st);
@@ -1830,6 +2060,7 @@ fn view_video_transport_bar(
                 p.annotating_frame
             });
             media_annotations::set_annotating(&k_ann, next);
+            sync_player_wake(tx);
             tx.instant();
         },
     );
@@ -2030,17 +2261,16 @@ fn view_audio_card(
         false,
         move |_s, tx| {
             with_player_mut(&k_play, |p| p.playing = !p.playing);
+            sync_player_wake(tx);
             tx.instant();
         },
     );
 
-    let time_display = text(format!(
-        "{} / {}",
-        format_time_ms(st.current_ms),
-        format_time_ms(st.duration_ms)
-    ))
-    .font(text_xs_mono(weight::MEDIUM))
-    .color(t.fg_secondary);
+    let dur_label = format_time_ms(st.duration_ms);
+    let time_display = text(format!("{dur_label} / {dur_label}"))
+        .font(text_xs_mono(weight::MEDIUM))
+        .color(t.fg_secondary)
+        .live_text(&st.live_time);
 
     let rate_btn = view_rate_button(t, key, st.rate);
     let loop_controls = view_loop_and_ab_buttons(t, key, &st);
@@ -2119,7 +2349,7 @@ fn view_audio_card(
         false,
         ctx.read_only,
         move |s, tx| {
-            let ms = snapshot_player(&k_pin).current_ms.round() as u64;
+            let ms = with_player_mut(&k_pin, |p| p.current_ms.round() as u64);
             media_annotations::add_timeline_note(
                 &k_pin,
                 &cid_pin,
@@ -2266,11 +2496,11 @@ fn view_audio_waveform(
     notes: &[crate::wire::types::MediaNote],
 ) -> El {
     let duration = st.duration_ms.max(1.0);
-    let progress = (st.current_ms / duration).clamp(0.0, 1.0) as f32;
     let peaks = spec.peaks.clone();
     let regions = st.regions.clone();
     let ab = st.ab_loop;
-    let hover_pct = st.hover_pct;
+    let live_progress = st.live_progress.clone();
+    let live_hover_pct = st.live_hover_pct.clone();
     let note_marks: Vec<(f32, bool)> = notes
         .iter()
         .filter_map(|n| {
@@ -2291,75 +2521,85 @@ fn view_audio_waveform(
     let c_ab = t.share_amber.alpha(0.24);
     let c_amber = t.share_amber;
 
-    let wave_canvas = canvas_with(move |size: [f32; 2], _scale: f32| {
-        let [w, h] = size;
-        if w <= 4.0 || h <= 4.0 {
-            return Shape::new();
-        }
-        let pad_x = 12.0;
-        let pad_y = 10.0;
-        let inner_w = (w - pad_x * 2.0).max(1.0);
-        let inner_h = (h - pad_y * 2.0).max(1.0);
-        let mid_y = pad_y + inner_h * 0.5;
-        let mut sh = Shape::new();
-
-        sh = sh.rect([0.0, 0.0, w, h], c_bg);
-
-        // Regions & A-B loop bands
-        for reg in &regions {
-            let x0 = pad_x + (reg.start_ms / duration).clamp(0.0, 1.0) as f32 * inner_w;
-            let x1 = pad_x + (reg.end_ms / duration).clamp(0.0, 1.0) as f32 * inner_w;
-            if x1 > x0 + 1.0 {
-                sh = sh.rect([x0, 0.0, x1 - x0, h], c_region);
+    let wave_canvas = canvas_with_live(
+        &st.live_canvas_rev,
+        move |size: [f32; 2], _scale: f32, mut sh: Shape| {
+            let [w, h] = size;
+            if w <= 4.0 || h <= 4.0 {
+                return sh;
             }
-        }
-        if let Some((a, b)) = ab {
-            let x0 = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * inner_w;
-            let x1 = pad_x + (b / duration).clamp(0.0, 1.0) as f32 * inner_w;
-            if x1 > x0 + 1.0 {
-                sh = sh.rect([x0, 0.0, x1 - x0, h], c_ab);
+            let progress = live_progress.get().clamp(0.0, 1.0);
+            let hover_pct = live_hover_pct.get();
+            let pad_x = 12.0;
+            let pad_y = 10.0;
+            let inner_w = (w - pad_x * 2.0).max(1.0);
+            let inner_h = (h - pad_y * 2.0).max(1.0);
+            let mid_y = pad_y + inner_h * 0.5;
+
+            sh = sh.rect([0.0, 0.0, w, h], c_bg);
+
+            // Regions & A-B loop bands
+            for reg in &regions {
+                let x0 = pad_x + (reg.start_ms / duration).clamp(0.0, 1.0) as f32 * inner_w;
+                let x1 = pad_x + (reg.end_ms / duration).clamp(0.0, 1.0) as f32 * inner_w;
+                if x1 > x0 + 1.0 {
+                    sh = sh.rect([x0, 0.0, x1 - x0, h], c_region);
+                }
             }
-        }
+            if let Some((a, b)) = ab {
+                let x0 = pad_x + (a / duration).clamp(0.0, 1.0) as f32 * inner_w;
+                let x1 = pad_x + (b / duration).clamp(0.0, 1.0) as f32 * inner_w;
+                if x1 > x0 + 1.0 {
+                    sh = sh.rect([x0, 0.0, x1 - x0, h], c_ab);
+                }
+            }
 
-        // Center hairline
-        sh = sh.line([pad_x, mid_y], [pad_x + inner_w, mid_y], 0.75, LineCap::Butt, c_baseline);
+            // Center hairline
+            sh = sh.line(
+                [pad_x, mid_y],
+                [pad_x + inner_w, mid_y],
+                0.75,
+                LineCap::Butt,
+                c_baseline,
+            );
 
-        // Waveform peak bars
-        let bar_count = peaks.len().max(1);
-        let slot_w = inner_w / bar_count as f32;
-        let bar_w = (slot_w * 0.62).clamp(1.5, 5.0);
-        for (idx, &amp) in peaks.iter().enumerate() {
-            let frac = (idx as f32 + 0.5) / bar_count as f32;
-            let x = pad_x + idx as f32 * slot_w + (slot_w - bar_w) * 0.5;
-            let bh = (amp * inner_h * 0.92).max(4.0);
-            let y = mid_y - bh * 0.5;
-            let col = if frac <= progress {
-                c_played
-            } else {
-                c_unplayed
-            };
-            sh = sh.rounded_rect([x, y, bar_w, bh], bar_w * 0.45, col);
-        }
+            // Waveform peak bars
+            let bar_count = peaks.len().max(1);
+            let slot_w = inner_w / bar_count as f32;
+            let bar_w = (slot_w * 0.62).clamp(1.5, 5.0);
+            for (idx, &amp) in peaks.iter().enumerate() {
+                let frac = (idx as f32 + 0.5) / bar_count as f32;
+                let x = pad_x + idx as f32 * slot_w + (slot_w - bar_w) * 0.5;
+                let bh = (amp * inner_h * 0.92).max(4.0);
+                let y = mid_y - bh * 0.5;
+                let col = if frac <= progress {
+                    c_played
+                } else {
+                    c_unplayed
+                };
+                sh = sh.rounded_rect([x, y, bar_w, bh], bar_w * 0.45, col);
+            }
 
-        // Timeline note marker triangles at top edge
-        for &(pct, is_agent) in &note_marks {
-            let nx = pad_x + pct * inner_w;
-            let nc = if is_agent { c_amber } else { c_played };
-            sh = sh.fill(vec![[nx - 4.0, 2.0], [nx + 4.0, 2.0], [nx, 8.0]], nc);
-        }
+            // Timeline note marker triangles at top edge
+            for &(pct, is_agent) in &note_marks {
+                let nx = pad_x + pct * inner_w;
+                let nc = if is_agent { c_amber } else { c_played };
+                sh = sh.fill(vec![[nx - 4.0, 2.0], [nx + 4.0, 2.0], [nx, 8.0]], nc);
+            }
 
-        // Hover cursor guide
-        if let Some(hp) = hover_pct {
-            let hx = pad_x + hp.clamp(0.0, 1.0) * inner_w;
-            sh = sh.line([hx, 4.0], [hx, h - 4.0], 1.0, LineCap::Round, c_cursor.alpha(0.35));
-        }
+            // Hover cursor guide
+            if hover_pct >= 0.0 {
+                let hx = pad_x + hover_pct.clamp(0.0, 1.0) * inner_w;
+                sh = sh.line([hx, 4.0], [hx, h - 4.0], 1.0, LineCap::Round, c_cursor.alpha(0.35));
+            }
 
-        // Playhead cursor line
-        let px = pad_x + progress * inner_w;
-        sh = sh.line([px, 2.0], [px, h - 2.0], 2.0, LineCap::Round, c_cursor);
+            // Playhead cursor line
+            let px = pad_x + progress * inner_w;
+            sh = sh.line([px, 2.0], [px, h - 2.0], 2.0, LineCap::Round, c_cursor);
 
-        sh
-    })
+            sh
+        },
+    )
     .key(format!("{key}/waveform-canvas"))
     .w_full()
     .h(88.0);
@@ -2367,41 +2607,58 @@ fn view_audio_waveform(
     let k_drag = key.to_owned();
     let k_move = key.to_owned();
     let k_leave = key.to_owned();
-    let mut wrap = el()
+    el()
         .key(format!("{key}/waveform"))
         .role("slider")
         .label(format!(
-            "Audio waveform scrub ({} of {})",
-            format_time_ms(st.current_ms),
+            "Audio waveform scrub (duration {})",
             format_time_ms(st.duration_ms)
         ))
+        .range_value(0.0, 0.0, 1.0)
+        .live_range_value(&st.live_progress)
         .w_full()
         .h(88.0)
         .cursor(Cursor::Pointer)
         .on_pointer_move_local(move |_s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+            tx.live_only();
             let pct = ((ev.x - 12.0) / (ev.w - 24.0).max(1.0)).clamp(0.0, 1.0);
-            with_player_mut(&k_move, |p| p.hover_pct = Some(pct));
-            tx.instant();
+            with_player_live_mut(&k_move, |p| {
+                p.hover_pct = Some(pct);
+                p.live_hover_opacity.set(1.0);
+                p.live_hover_time
+                    .set(format_time_ms(f64::from(pct) * p.duration_ms));
+                if p.live_hover_pct.set(pct) {
+                    p.live_canvas_rev.bump();
+                }
+            });
         })
         .on_hover_change(move |_s: &mut State, hovered: bool, tx: &mut Tx| {
+            tx.live_only();
             if !hovered {
-                with_player_mut(&k_leave, |p| p.hover_pct = None);
-                tx.instant();
+                with_player_live_mut(&k_leave, |p| {
+                    p.hover_pct = None;
+                    p.live_hover_opacity.set(0.0);
+                    if p.live_hover_pct.set(-1.0) {
+                        p.live_canvas_rev.bump();
+                    }
+                });
             }
         })
-        .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-            if matches!(drag.phase, Phase::Down | Phase::Move) {
+        .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| match drag.phase {
+            Phase::Down | Phase::Move => {
                 let pct = ((drag.x - 12.0) / (drag.w - 24.0).max(1.0)).clamp(0.0, 1.0);
-                with_player_mut(&k_drag, |p| {
+                with_player_live_mut(&k_drag, |p| {
                     p.current_ms = f64::from(pct) * p.duration_ms;
                 });
+                tx.live_only();
+            }
+            Phase::Up => {
+                with_player_mut(&k_drag, |_| {});
                 tx.instant();
             }
         })
-        .child(wave_canvas);
-
-    if let Some(hp) = st.hover_pct {
-        wrap = wrap.child(
+        .child(wave_canvas)
+        .child(
             el().key(format!("{key}/wave-hover-ts"))
                 .pin(None, Some(6.0), Some(10.0), None)
                 .px(6.0)
@@ -2410,15 +2667,16 @@ fn view_audio_waveform(
                 .fill(t.bg_page.alpha(0.82))
                 .border(1.0, t.border_subtle)
                 .paint_order(30)
+                .opacity(0.0)
+                .live_opacity(&st.live_hover_opacity)
+                .a11y_hidden()
                 .child(
-                    text(format_time_ms(f64::from(hp) * st.duration_ms))
+                    text(format_time_ms(st.duration_ms))
                         .font(text_px(10.0, 12.0, weight::MEDIUM))
-                        .color(t.fg_primary),
+                        .color(t.fg_primary)
+                        .live_text(&st.live_hover_time),
                 ),
-        );
-    }
-
-    wrap
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -2593,11 +2851,20 @@ fn view_volume_controls(t: &'static Tok, key: &str, volume: f32, muted: bool) ->
         .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
             if matches!(drag.phase, Phase::Down | Phase::Move) {
                 let v = ((drag.x - 4.0) / (drag.w - 8.0).max(1.0)).clamp(0.0, 1.0);
-                with_player_mut(&k_vol, |p| {
+                let changed = with_player_mut(&k_vol, |p| {
+                    let prev_v = p.volume;
+                    let prev_m = p.muted;
                     p.volume = v;
                     p.muted = v <= 0.005;
+                    (p.volume - prev_v).abs() >= 1e-4 || p.muted != prev_m
                 });
-                tx.instant();
+                if changed {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+            } else {
+                tx.live_only();
             }
         })
         .child(vol_canvas);
@@ -2613,11 +2880,12 @@ fn view_volume_controls(t: &'static Tok, key: &str, volume: f32, muted: bool) ->
 // Deterministic cinematic video frame / poster canvas (zero I/O in headless scenes)
 // ---------------------------------------------------------------------------
 
-fn render_video_frame_canvas(
+fn render_video_frame_canvas_live(
     t: &'static Tok,
     key: String,
     seed_path: &str,
-    progress: f32,
+    live_frac: &Live<f32>,
+    rev: &LiveRev,
     mini: bool,
 ) -> El {
     let seed = media_image::fnv1a_hash(seed_path);
@@ -2628,13 +2896,14 @@ fn render_video_frame_canvas(
     let c_info = t.status_info_fg;
     let c_chart = [t.chart_1, t.chart_2, t.chart_3, t.chart_4];
     let c_border = t.border_subtle;
+    let live_frac = live_frac.clone();
 
-    canvas_with(move |size: [f32; 2], _scale: f32| {
+    canvas_with_live(rev, move |size: [f32; 2], _scale: f32, mut sh: Shape| {
         let [w, h] = size;
         if w <= 2.0 || h <= 2.0 {
-            return Shape::new();
+            return sh;
         }
-        let mut sh = Shape::new();
+        let progress = live_frac.get().clamp(0.0, 1.0);
 
         // Dark cinema stage matte + graded sky band
         sh = sh.rect([0.0, 0.0, w, h], c_bg.alpha(0.92));
@@ -2663,13 +2932,25 @@ fn render_video_frame_canvas(
         poly_a.push([w, h]);
         poly_a.push([0.0, h]);
         sh = sh.fill(poly_a, c_accent.alpha(0.28));
-        sh = sh.stroke_with(wave_a, false, if mini { 1.25 } else { 2.0 }, LineCap::Round, c_accent.alpha(0.82));
+        sh = sh.stroke_with(
+            wave_a,
+            false,
+            if mini { 1.25 } else { 2.0 },
+            LineCap::Round,
+            c_accent.alpha(0.82),
+        );
 
         let mut poly_b = wave_b.clone();
         poly_b.push([w, h]);
         poly_b.push([0.0, h]);
         sh = sh.fill(poly_b, c_info.alpha(0.22));
-        sh = sh.stroke_with(wave_b, false, if mini { 1.0 } else { 1.5 }, LineCap::Round, c_chart[1].alpha(0.75));
+        sh = sh.stroke_with(
+            wave_b,
+            false,
+            if mini { 1.0 } else { 1.5 },
+            LineCap::Round,
+            c_chart[1].alpha(0.75),
+        );
 
         // Subtle broadcast safe-title corner ticks (non-mini only)
         if !mini {
@@ -2705,11 +2986,6 @@ fn view_fullscreen_video_portal(
 ) -> El {
     let t = tok(cx);
     let (win_w, win_h) = cx.window_size();
-    let progress = if st.duration_ms > 0.0 {
-        (st.current_ms / st.duration_ms).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
     let k_close = key.to_owned();
     let make_close = move || {
         let k = k_close.clone();
@@ -2721,11 +2997,12 @@ fn view_fullscreen_video_portal(
 
     let stage_w = (win_w - 64.0).max(360.0);
     let stage_h = (win_h - 180.0).max(240.0);
-    let frame = render_video_frame_canvas(
+    let frame = render_video_frame_canvas_live(
         t,
         format!("{key}/fs-frame"),
         &spec.path,
-        progress,
+        &st.live_progress,
+        &st.live_canvas_rev,
         false,
     );
 
@@ -2803,6 +3080,7 @@ fn handle_player_key(key: &str, fps: f32, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Text(s) if s == " " || s == "k" || s == "K" => {
             with_player_mut(key, |p| p.playing = !p.playing);
+            sync_player_wake(tx);
             tx.instant();
             true
         }
@@ -2825,6 +3103,7 @@ fn handle_player_key(key: &str, fps: f32, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 p.playing = false;
                 p.current_ms = compute_frame_step_ms(p.current_ms, p.duration_ms, fps, -1);
             });
+            sync_player_wake(tx);
             tx.instant();
             true
         }
@@ -2833,6 +3112,7 @@ fn handle_player_key(key: &str, fps: f32, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 p.playing = false;
                 p.current_ms = compute_frame_step_ms(p.current_ms, p.duration_ms, fps, 1);
             });
+            sync_player_wake(tx);
             tx.instant();
             true
         }

@@ -2,6 +2,8 @@
 //! mirroring `@danfessler/trellis` `src/runtime/menu.ts` + `workspace.ts` 1:1.
 //! Owned by lane `trellis-tabs`.
 
+use std::time::Duration;
+
 use rune::{
     Color, Cursor, Cx, El, HasPopup, Icon, Key, KeyEvent, Orientation, Shadow, Spring, SpringPair,
     TextStyle, Transition, Tx, col, el, icon, row, text,
@@ -997,48 +999,84 @@ fn render_menu_item_row<S: 'static>(
         item_row = item_row
             .hover_fill(tokens.menu_hover)
             .focusable(true)
-            .press_on_return()
-            .on_hover_change(move |s: &mut S, hovered: bool, _tx: &mut Tx| {
-                if !hovered {
-                    return;
-                }
-                let ws = (access.get_mut)(s);
-                if is_root_item {
-                    ws.menu.focused_index = Some(entry_index);
-                    if has_sub {
-                        ws.menu.open_submenu_index = Some(entry_index);
-                        ws.menu.submenu_focused_index = None;
-                    } else if ws.menu.open_submenu_index.is_some() {
-                        ws.menu.open_submenu_index = None;
-                        ws.menu.submenu_focused_index = None;
+            .press_on_return();
+
+        if is_root_item && has_sub {
+            item_row = item_row
+                .hover_delays(Duration::from_millis(80), Duration::from_millis(80))
+                .on_hover_change(move |s: &mut S, hovered: bool, tx: &mut Tx| {
+                    if !hovered {
+                        tx.live_only();
+                        return;
                     }
-                } else {
-                    ws.menu.submenu_focused_index = Some(entry_index);
-                }
-            })
-            .on_press(move |s: &mut S, _tx: &mut Tx| {
-                let ws = (access.get_mut)(s);
-                if is_root_item && has_sub {
+                    let ws = (access.get_mut)(s);
+                    let changed = ws.menu.open_submenu_index != Some(entry_index)
+                        || ws.menu.submenu_focused_index.is_some()
+                        || ws.menu.focused_index.is_some();
+                    if !changed {
+                        tx.live_only();
+                        return;
+                    }
+                    ws.menu.focused_index = None;
                     ws.menu.open_submenu_index = Some(entry_index);
-                    let first_sub = ws
-                        .menu
-                        .open_request
-                        .as_ref()
-                        .and_then(|r| r.entries.get(entry_index))
-                        .and_then(|e| match e {
-                            MenuEntry::Item(it) => it.items.as_deref(),
-                            MenuEntry::Separator => None,
-                        })
-                        .and_then(|subs| enabled_sub_indices(subs).into_iter().next());
-                    ws.menu.submenu_focused_index = first_sub;
+                    ws.menu.submenu_focused_index = None;
+                });
+        } else if is_root_item {
+            item_row = item_row.on_hover_change(move |s: &mut S, hovered: bool, tx: &mut Tx| {
+                if !hovered {
+                    tx.live_only();
                     return;
                 }
-                if let Some(ref act) = action {
-                    execute_menu_action(ws, act);
-                } else {
-                    close_menu(ws);
+                let ws = (access.get_mut)(s);
+                let changed = ws.menu.open_submenu_index.is_some()
+                    || ws.menu.submenu_focused_index.is_some()
+                    || ws.menu.focused_index.is_some();
+                if !changed {
+                    tx.live_only();
+                    return;
                 }
+                ws.menu.focused_index = None;
+                ws.menu.open_submenu_index = None;
+                ws.menu.submenu_focused_index = None;
             });
+        } else {
+            item_row = item_row.on_hover_change(move |s: &mut S, hovered: bool, tx: &mut Tx| {
+                if !hovered {
+                    tx.live_only();
+                    return;
+                }
+                let ws = (access.get_mut)(s);
+                if ws.menu.submenu_focused_index.is_none() {
+                    tx.live_only();
+                    return;
+                }
+                ws.menu.submenu_focused_index = None;
+            });
+        }
+
+        item_row = item_row.on_press(move |s: &mut S, _tx: &mut Tx| {
+            let ws = (access.get_mut)(s);
+            if is_root_item && has_sub {
+                ws.menu.open_submenu_index = Some(entry_index);
+                let first_sub = ws
+                    .menu
+                    .open_request
+                    .as_ref()
+                    .and_then(|r| r.entries.get(entry_index))
+                    .and_then(|e| match e {
+                        MenuEntry::Item(it) => it.items.as_deref(),
+                        MenuEntry::Separator => None,
+                    })
+                    .and_then(|subs| enabled_sub_indices(subs).into_iter().next());
+                ws.menu.submenu_focused_index = first_sub;
+                return;
+            }
+            if let Some(ref act) = action {
+                execute_menu_action(ws, act);
+            } else {
+                close_menu(ws);
+            }
+        });
     }
 
     item_row
@@ -1063,13 +1101,14 @@ pub fn view_menu<S: 'static>(
     let vp_h = ws.viewport.height;
 
     let root_key = "trellis/menu/root";
-    let measured_root = cx.window_layout(root_key);
+    // Only reached while the root menu is open; size-only read never depends on scroll offset.
+    let measured_root = cx.layout_size(root_key);
     let root_w = measured_root
-        .map(|r| f64::from(r[2]))
+        .map(|s| f64::from(s[0]))
         .filter(|&w| w >= f64::from(MENU_MIN_W))
         .unwrap_or(210.0);
     let root_h = measured_root
-        .map(|r| f64::from(r[3]))
+        .map(|s| f64::from(s[1]))
         .filter(|&h| h > 0.0)
         .unwrap_or_else(|| estimate_entries_height(&req.entries));
 
@@ -1135,13 +1174,14 @@ pub fn view_menu<S: 'static>(
         }
 
         let sub_key = format!("trellis/menu/sub/{parent_idx}");
-        let measured_sub = cx.window_layout(&sub_key);
+        // Only reached while this submenu is open; size-only read never depends on scroll offset.
+        let measured_sub = cx.layout_size(&sub_key);
         let sub_w = measured_sub
-            .map(|r| f64::from(r[2]))
+            .map(|s| f64::from(s[0]))
             .filter(|&w| w >= f64::from(MENU_MIN_W))
             .unwrap_or(200.0);
         let sub_h = measured_sub
-            .map(|r| f64::from(r[3]))
+            .map(|s| f64::from(s[1]))
             .filter(|&h| h > 0.0)
             .unwrap_or_else(|| estimate_items_height(sub_items));
 

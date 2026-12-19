@@ -586,25 +586,16 @@ pub fn command_item(
         item = item.disabled(true).cursor(Cursor::Default).dim(0.5);
     } else {
         let ck_press = cmd_key.to_owned();
-        let val_press = value.clone();
+        let val_press = value;
         item = item
             .cursor(Cursor::Default)
             .preserve_focus_on_press(true)
+            .hover_group()
+            .hover_fill(t.accent)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.ui.set_highlighted(ck_press.clone(), val_press.clone());
                 on_select(s, tx);
             });
-        if !props.disable_pointer_selection {
-            let ck_hover = cmd_key.to_owned();
-            let val_hover = value;
-            item = item.on_hover(move |s: &mut State| {
-                if s.ui.highlighted(&ck_hover) != Some(val_hover.as_str()) {
-                    s.ui.set_highlighted(ck_hover.clone(), val_hover.clone());
-                }
-            });
-        } else {
-            item = item.hover_fill(t.accent);
-        }
     }
 
     item
