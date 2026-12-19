@@ -1011,7 +1011,7 @@ pub fn build_render_scene(scene: &Scene3d, theme: &ModelTheme, revision: u64) ->
                     bounds.include_point_f32(p);
                 }
 
-                let effective_spec = if let Some(ref r_name) = ramp_override {
+                let effective_spec = if let Some(r_name) = ramp_override {
                     Some(ColorSpec::ByValue {
                         by: "height".to_owned(),
                         ramp: Some(r_name.clone()),

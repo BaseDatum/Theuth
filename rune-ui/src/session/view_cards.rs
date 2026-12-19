@@ -11,7 +11,7 @@
 //!
 //! Decoupling invariant: never imports `trellis` directly; opens panes via `crate::panes::open_tile`.
 
-use rune::{Cursor, Cx, El, TextStyle, Tx, col, el, row, text};
+use rune::{Cx, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::ansi_log::{AnsiLog, AnsiLogView, AnsiPalette};
 use serde_json::{Value, json};
 

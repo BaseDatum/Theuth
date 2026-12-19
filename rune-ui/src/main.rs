@@ -6,7 +6,7 @@
 //! - Rune headless flags (`--scene`, `--snap`, `--tree`, `--theme`, `--size`, `--scale`,
 //!   `--settle`, `--list-scenes`, …) pass directly through to `rune::App::run`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod app;
 mod composer;
@@ -19,10 +19,15 @@ mod rpc;
 mod scenes;
 mod session;
 mod sidebar;
+mod snapshot;
 mod status;
+mod term;
 mod theme;
 mod theme_kit;
+mod three_d;
+mod typst_doc;
 mod ui;
+mod web;
 mod wire;
 
 fn main() {

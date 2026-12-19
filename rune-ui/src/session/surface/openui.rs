@@ -700,7 +700,10 @@ pub fn view_openui_fence(
             ),
     );
 
-    let mut outer = col().key(key).w_full().min_w(0.0).gap(6.0).child(toolbar);
+    let mut outer = col().key(key).w_full().min_w(0.0).gap(6.0);
+    if !crate::snapshot::is_snapshot_mode() {
+        outer = outer.child(toolbar);
+    }
 
     if show_src {
         let k = kit(cx);

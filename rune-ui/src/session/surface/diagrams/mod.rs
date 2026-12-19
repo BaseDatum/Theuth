@@ -87,6 +87,10 @@ pub fn render_diagram(
         // In React, Kanban renders as a CSS column grid rather than inside DiagramFrame.
         "Kanban" => schedule::view(s, cx, kind, props, key),
 
+        // Interactive 3D cards opened in a dedicated Diagram pane
+        "Model3D" => crate::session::model3d_card::view_surface_model(s, cx, key, props, session_id),
+        "Scene3D" => crate::session::model3d_card::view_surface_scene(s, cx, key, props, session_id),
+
         other => {
             let pal = DiagramPalette::from_cx(cx);
             empty_diagram(

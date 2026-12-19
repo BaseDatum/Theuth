@@ -243,6 +243,7 @@ pub struct PanesState {
     pub selected: Option<LeafId>,
     pub tiles: BTreeMap<TileId, TileRecord>,
     pub web_views: BTreeMap<String, WebViewEntry>,
+    pub web_frame: web_frame::WebFrameState,
     pub spaces: Vec<WorkspaceSpaceRecord>,
     pub active_space_id: String,
     pub sidebar_drag: Option<SidebarDragState>,
@@ -265,6 +266,7 @@ impl Default for PanesState {
             selected: None,
             tiles: BTreeMap::new(),
             web_views: BTreeMap::new(),
+            web_frame: web_frame::WebFrameState::default(),
             spaces: Vec::new(),
             active_space_id: "main".into(),
             sidebar_drag: None,
@@ -293,6 +295,7 @@ pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool {
 
 pub fn on_event(s: &mut State, ev: &wire::Event, tx: &mut Tx) {
     lib_layout_agent::on_event(s, ev, tx);
+    web_frame::on_event(s, ev, tx);
 }
 
 pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {

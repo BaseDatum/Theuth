@@ -61,7 +61,7 @@ fn current_waker() -> Option<Waker> {
 
 pub fn wake_app() {
     if let Some(w) = current_waker() {
-        w.wake();
+        w();
     }
 }
 
@@ -234,8 +234,9 @@ impl ViewerHandle {
                 if let Some(ref vname) = spec.view {
                     if let Some(preset) = ViewPreset::from_name(vname) {
                         if let LoadState::Ready(ref scene) = st.load_state {
+                            let bounds = scene.bounds;
                             let aspect = (st.width_pt / st.height_pt.max(1.0)) as f64;
-                            st.camera.fit_to(&scene.bounds, preset, aspect, false);
+                            st.camera.fit_to(&bounds, preset, aspect, false);
                             need_render = true;
                         }
                     }
@@ -584,16 +585,18 @@ impl ViewerHandle {
             match cmd {
                 ViewerCmd::ResetView => {
                     if let LoadState::Ready(ref sc) = st.load_state {
+                        let bounds = sc.bounds;
+                        let init_cam = sc.initial_camera;
                         let aspect = (st.width_pt / st.height_pt.max(1.0)) as f64;
-                        if let Some(init_cam) = sc.initial_camera {
-                            st.camera.set_explicit(&sc.bounds, init_cam, false);
+                        if let Some(init_cam) = init_cam {
+                            st.camera.set_explicit(&bounds, init_cam, false);
                         } else {
                             let preset = st
                                 .spec_view
                                 .as_deref()
                                 .and_then(ViewPreset::from_name)
                                 .unwrap_or(ViewPreset::Iso);
-                            st.camera.fit_to(&sc.bounds, preset, aspect, false);
+                            st.camera.fit_to(&bounds, preset, aspect, false);
                         }
                         Self::push_event_locked(&mut st, ViewerEvent::CameraChanged);
                         need_render = true;
@@ -603,8 +606,9 @@ impl ViewerHandle {
                 ViewerCmd::SetView(name) => {
                     if let Some(preset) = ViewPreset::from_name(&name) {
                         if let LoadState::Ready(ref sc) = st.load_state {
+                            let bounds = sc.bounds;
                             let aspect = (st.width_pt / st.height_pt.max(1.0)) as f64;
-                            st.camera.fit_to(&sc.bounds, preset, aspect, false);
+                            st.camera.fit_to(&bounds, preset, aspect, false);
                             Self::push_event_locked(&mut st, ViewerEvent::CameraChanged);
                             need_render = true;
                             need_ui = true;
@@ -753,9 +757,10 @@ fn step_and_render_all() -> bool {
             }
             st.dirty_render = false;
 
-            let LoadState::Ready(ref scene) = st.load_state else {
+            let LoadState::Ready(ref scene_arc) = st.load_state else {
                 continue;
             };
+            let scene = scene_arc.clone();
 
             let dpr = st.dpr.clamp(1.0, 2.0);
             let px_w = ((st.width_pt * dpr).round() as u32).clamp(32, 2560);
@@ -780,7 +785,7 @@ fn step_and_render_all() -> bool {
             }
 
             Some((
-                scene.clone(),
+                scene,
                 st.camera.current,
                 theme,
                 px_w,

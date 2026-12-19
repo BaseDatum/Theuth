@@ -129,6 +129,9 @@ pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
     crate::panes::on_event(s, ev, tx);
     crate::session::on_event(s, ev, tx);
     crate::status::on_event(s, ev, tx);
+    if let crate::wire::Event::ArtifactShown(art_ev) = ev {
+        crate::typst_doc::preview::on_artifact_shown(&art_ev.session, &art_ev.artifact);
+    }
 }
 
 /// Kick off every lane's initial RPC fetches once after frame 1 (`App::on_ready`).
@@ -144,10 +147,18 @@ pub fn start_lanes(s: &mut State) {
     crate::panes::start(s);
     crate::session::start(s);
     crate::status::start(s);
+    crate::typst_doc::preview::warm_raster_worker();
 }
 
 /// `AppSpec::setup` callback (runs once at startup with the event-loop waker).
-fn setup(_s: &mut State, _waker: Waker) {}
+fn setup(_s: &mut State, waker: Waker) {
+    crate::web::setup(waker.clone());
+    crate::snapshot::setup(waker.clone());
+    crate::three_d::init_waker(waker.clone());
+    crate::session::model3d_card::set_waker(waker.clone());
+    crate::typst_doc::set_global_waker(waker.clone());
+    crate::typst_doc::preview::register_waker(waker);
+}
 
 /// `AppSpec::poll` callback. Returns `true` only when visible state changed so idle windows draw
 /// nothing; RPC responses and stream events wake the UI through `AppHandle::update`.
@@ -185,6 +196,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let panes_changed = crate::panes::poll(s, now, tx);
     let status_changed = crate::status::poll(s, now, tx);
+    let web_changed = crate::web::poll(s, now, tx);
+    let term_changed = crate::term::poll(now, tx);
+    let snapshot_changed = crate::snapshot::poll(s, now, tx);
+    let three_d_changed = crate::three_d::take_pending_ui_updates();
+    let typst_raster_changed = crate::typst_doc::preview::poll_raster_cache();
+    let typst_docs_changed = crate::typst_doc::preview::poll_live_docs(tx);
     meta_changed
         || composer_changed
         || sidebar_changed
@@ -192,6 +209,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || session_changed
         || pane_req_changed
         || status_changed
+        || web_changed
+        || term_changed
+        || snapshot_changed
+        || three_d_changed
+        || typst_raster_changed
+        || typst_docs_changed
 }
 
 /// Global keyboard shortcut preview: pane shortcuts run before sidebar shortcuts.
@@ -291,7 +314,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .system_material(SystemMaterial::Sidebar)
         .fill(t.background)
         .on_key_preview(on_key_preview)
-        .child(frame);
+        .child(frame)
+        .child(crate::snapshot::host_view(s, cx));
 
     if s.pickers.create_project_open {
         root = root.child(crate::new_chat::pickers::project_create_dialog(s, cx));

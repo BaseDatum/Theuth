@@ -12,6 +12,8 @@
 //! - [`poll`] — advances focused cursor blink timers via `Tx::wake_after` (returns `true` only
 //!   when a cursor's visible phase flips).
 
+#![allow(dead_code)]
+
 mod blink;
 mod draw;
 mod input;

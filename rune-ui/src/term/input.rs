@@ -147,11 +147,11 @@ pub(crate) fn handle_key<S: 'static>(
         if !alt_screen {
             let scroll_op = match ev.key {
                 Key::PageUp => {
-                    let page = isize::from(inner_rc.borrow().rows.saturating_sub(1).max(1));
+                    let page = inner_rc.borrow().rows.saturating_sub(1).max(1) as isize;
                     Some(ScrollOp::Delta(-page))
                 }
                 Key::PageDown => {
-                    let page = isize::from(inner_rc.borrow().rows.saturating_sub(1).max(1));
+                    let page = inner_rc.borrow().rows.saturating_sub(1).max(1) as isize;
                     Some(ScrollOp::Delta(page))
                 }
                 Key::Home => Some(ScrollOp::Top),

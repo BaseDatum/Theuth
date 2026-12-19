@@ -608,7 +608,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let e = poll_copy_resets(s, now, tx);
     let f = job_card::poll(s, now, tx);
     let g = citations::poll(s, now, tx);
-    a || b || c || d || e || f || g
+    let h = mcp_app_card::poll(s, now, tx);
+    let i = model3d_card::poll(s, now, tx);
+    a || b || c || d || e || f || g || h || i
 }
 
 pub fn ensure_loaded(s: &mut State, session_id: &str) {

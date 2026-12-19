@@ -10,6 +10,8 @@
 //! - [`preview`] (owned by `gaps-typst-preview`): live paged SVG preview, thumbnail strip, and
 //!   slide presentation mode.
 
+#![allow(dead_code, unused_imports)]
+
 pub mod complete;
 pub mod editor;
 pub mod preview;

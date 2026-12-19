@@ -2858,12 +2858,7 @@ fn render_model3d(
     key: &str,
     session_id: &str,
 ) -> El {
-    let source = if let Some(code) = prop_str(props, "code").filter(|v| !v.trim().is_empty()) {
-        code.to_owned()
-    } else {
-        serde_json::to_string(props).unwrap_or_default()
-    };
-    model3d_card::view(s, cx, key, &source, session_id).min_w(0.0)
+    model3d_card::view_surface_model(s, cx, key, props, session_id).min_w(0.0)
 }
 
 fn render_scene3d(
@@ -2873,12 +2868,7 @@ fn render_scene3d(
     key: &str,
     session_id: &str,
 ) -> El {
-    let source = if let Some(scene) = props.get("scene") {
-        serde_json::to_string(scene).unwrap_or_default()
-    } else {
-        serde_json::to_string(props).unwrap_or_default()
-    };
-    model3d_card::view(s, cx, key, &source, session_id).min_w(0.0)
+    model3d_card::view_surface_scene(s, cx, key, props, session_id).min_w(0.0)
 }
 
 // ---------------------------------------------------------------------------

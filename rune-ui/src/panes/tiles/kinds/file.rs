@@ -25,6 +25,39 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
         .filter(|p| !p.is_empty())
         .unwrap_or(tile.key.as_str());
 
+    let is_typst = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("typ"));
+    if is_typst && !path.is_empty() {
+        let host_session = host::host_session_of(s, tile);
+        let body = crate::session::typst_card::view_file_doc_pane(
+            s,
+            cx,
+            std::path::Path::new(path),
+            &tile.title,
+            host_session,
+        );
+        let subtitle_override = if tile.subtitle.is_none() {
+            Some(path.to_string())
+        } else {
+            None
+        };
+        return tile_frame::view_with_options(
+            s,
+            cx,
+            tile,
+            ctx.is_first_panel,
+            ctx.tiled,
+            Vec::new(),
+            body,
+            tile_frame::TileFrameOptions {
+                subtitle_override,
+                ..Default::default()
+            },
+        );
+    }
+
     let content = tile
         .props
         .get("content")

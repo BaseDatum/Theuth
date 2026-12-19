@@ -18,7 +18,7 @@ use crate::session::cells::store::{
     self, ActiveAsk, CellSpec, CellViewState, GateWarningEntry, Lang, LineGuard, LineMarkKind,
 };
 use crate::session::cells::{CellRunState, kernel_strip, live_terminal, outputs};
-use crate::theme::{font, radius, text_px, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{font, radius, text_px, text_xs, tok, weight};
 use crate::theme_kit::kit;
 use crate::ui::{
     ButtonProps, ButtonSize, ButtonVariant, DropdownEntry, DropdownMenuItemProps,

@@ -358,9 +358,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
                     CustomFenceKind::Typst => {
                         typst_card::view(s, cx, &fence_key, &body, ctx.session_id)
                     }
-                    CustomFenceKind::Model3d => {
-                        model3d_card::view(s, cx, &fence_key, &body, ctx.session_id)
-                    }
+                    CustomFenceKind::Model3d => model3d_card::view_fence(
+                        s,
+                        cx,
+                        &fence_key,
+                        &body,
+                        fence_streaming,
+                        false,
+                        None,
+                        ctx.session_id,
+                    ),
                     CustomFenceKind::Widget => {
                         if let Ok(spec) = serde_json::from_str::<serde_json::Value>(&body) {
                             surface::widgets::view_widget(

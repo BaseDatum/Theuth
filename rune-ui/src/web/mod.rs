@@ -18,6 +18,8 @@
 //! - Custom `theuth-page` protocol for inline HTML (with optional `base_url`) and local files.
 //! - Offscreen [`web_snapshot`] returning PNG bytes without blocking the UI thread.
 
+#![allow(dead_code)]
+
 use std::path::PathBuf;
 
 use rune::{Cx, El, Tx, Waker};

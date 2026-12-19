@@ -178,9 +178,7 @@ pub fn on_resolved(id: &str) {
 /// Handle events emitted by one hidden preview `crate::web::web_view`.
 fn on_web_event(_s: &mut State, run_id: &str, ev: WebEvent, tx: &mut Tx) {
     let now = Instant::now();
-    let mut next_wake: Option<Duration> = None;
-
-    {
+    let delay = {
         let Ok(mut st) = store().lock() else {
             return;
         };
@@ -223,12 +221,10 @@ fn on_web_event(_s: &mut State, run_id: &str, ev: WebEvent, tx: &mut Tx) {
         }
 
         let due = run.due_at();
-        next_wake = Some(due.saturating_duration_since(now));
-    }
+        due.saturating_duration_since(now)
+    };
 
-    if let Some(delay) = next_wake {
-        tx.wake_after(delay.max(Duration::from_millis(16)));
-    }
+    tx.wake_after(delay.max(Duration::from_millis(16)));
 }
 
 /// Advance settle/timeout deadlines for active page-preview probes.

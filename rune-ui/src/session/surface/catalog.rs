@@ -428,10 +428,28 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             }
         }
         "Model3D" => {
-            let has_code = obj.get("code").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-            let has_path = obj.get("path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-            if !has_code && !has_path {
-                return Err("Model3D: requires `code` or `path`".to_owned());
+            let has_artifact = obj
+                .get("artifact")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 512);
+            let has_code = obj
+                .get("code")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_artifact && !has_code && !has_path {
+                return Err("Model3D: requires `artifact`, `code`, or `path`".to_owned());
+            }
+            if let Some(view) = obj.get("view").and_then(Value::as_str) {
+                if !matches!(
+                    view.trim().to_ascii_lowercase().as_str(),
+                    "iso" | "front" | "back" | "left" | "right" | "top" | "bottom" | "bot" | "hero"
+                ) {
+                    return Err(format!("Model3D: invalid view preset `{view}`"));
+                }
             }
             if let Some(h) = obj.get("height").and_then(Value::as_f64) {
                 if !(160.0..=1200.0).contains(&h) {
@@ -440,10 +458,14 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             }
         }
         "Scene3D" => {
+            let has_spec = obj.get("spec").is_some_and(|v| v.is_object() || v.is_string());
             let has_scene = obj.get("scene").is_some_and(|v| !v.is_null());
-            let has_path = obj.get("path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-            if !has_scene && !has_path {
-                return Err("Scene3D: requires `scene` or `path`".to_owned());
+            let has_path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_spec && !has_scene && !has_path {
+                return Err("Scene3D: requires `spec`, `scene`, or `path`".to_owned());
             }
             if let Some(h) = obj.get("height").and_then(Value::as_f64) {
                 if !(160.0..=1200.0).contains(&h) {

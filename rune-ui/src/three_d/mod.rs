@@ -10,6 +10,8 @@
 //! published asynchronously to a Rune [`NativeSurface`](rune::native_surface::NativeSurface)
 //! so 60 fps camera orbit/pan/zoom performs zero Rune view commits.
 
+#![allow(dead_code)]
+
 pub mod camera;
 pub mod geometry;
 pub mod gpu;
@@ -415,7 +417,7 @@ pub fn viewer<S: 'static>(
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .gap(sp(2.5))
-            .p(sp(4.0))
+            .padding(sp(4.0))
             .fill(bg_color.alpha(0.92))
             .child(
                 row()

@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
-    Align, Color, Cursor, Cx, El, PdfPreview, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row,
-    spacer, text,
+    Color, Cursor, Cx, El, PdfPreview, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer,
+    text,
 };
 use rune_kit::Markdown;
 
@@ -997,7 +997,7 @@ fn render_artifact_body(
         return model3d_card::view_model(
             s,
             cx,
-            &art.id,
+            art.path.as_deref().unwrap_or(&art.id),
             &art.name,
             art.preview.as_deref(),
             session_id,
@@ -1086,7 +1086,15 @@ fn render_artifact_body(
                 "pdf" => render_pdf_viewer(s, cx, t, panel_key, bytes.clone()),
                 "html" => {
                     let html = String::from_utf8_lossy(bytes);
-                    view_html_page(s, cx, panel_key, &art.title, &html, session_id, 900.0)
+                    crate::session::artifact_card::view_html_page_uncapped(
+                        s,
+                        cx,
+                        panel_key,
+                        &art.title,
+                        &html,
+                        art.path.as_deref(),
+                        session_id,
+                    )
                 }
                 "scene" => {
                     let src = String::from_utf8_lossy(bytes);
@@ -1497,283 +1505,17 @@ fn render_binary_fallback(
 // HtmlPage structured preview + Source toggle (port of `HtmlPage.tsx`)
 // ---------------------------------------------------------------------------
 
-/// Structured native HTML preview + Page/Source segmented toggle (`HtmlPage.tsx`).
+/// Live HTML page viewer delegating to `artifact_card::view_html_page` (`HtmlPage.tsx`).
 pub fn view_html_page(
     s: &State,
     cx: &mut Cx<State>,
     key: &str,
     title: &str,
     html: &str,
-    _session_id: &str,
+    session_id: &str,
     max_height: f32,
 ) -> El {
-    let t = tok(cx);
-    let src_key = format!("html:src:{key}");
-    let show_src = s.ui.is_open(&src_key);
-
-    let extracted_title = extract_html_tag(html, "title").unwrap_or_else(|| title.to_owned());
-    let has_script = html.contains("<script");
-    let has_style = html.contains("<style");
-    let has_svg = html.contains("<svg");
-
-    let sk_page = src_key.clone();
-    let sk_src = src_key.clone();
-    let html_copy = html.to_owned();
-    let html_dl = html.to_owned();
-    let dl_stem = extracted_title
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>();
-
-    let bar = row()
-        .key(format!("html:bar:{key}"))
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(sp(1.5))
-        .px(sp(3.0))
-        .py(sp(1.5))
-        .fill(t.bg_layer_2)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(icons::globe(13.0, t.fg_accent))
-        .child(
-            text(&extracted_title)
-                .font(text_xs(weight::SEMIBOLD))
-                .color(t.fg_primary)
-                .truncate(),
-        )
-        .child(if has_script {
-            badge(cx, "Interactive HTML", BadgeVariant::Outline)
-        } else {
-            badge(cx, "HTML", BadgeVariant::Secondary)
-        })
-        .child(spacer())
-        .child(
-            row()
-                .items_center()
-                .gap(2.0)
-                .padding(2.0)
-                .radius(radius::SM)
-                .fill(t.bg_layer_3)
-                .child(
-                    button_with(
-                        cx,
-                        ButtonContent::Text("Page".into()),
-                        ButtonProps::new(
-                            if !show_src {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            },
-                            ButtonSize::Xs,
-                        )
-                        .key(format!("html:tabp:{key}")),
-                    )
-                    .press_on_return()
-                    .on_press(move |st: &mut State, _tx: &mut Tx| {
-                        st.ui.close(&sk_page);
-                    }),
-                )
-                .child(
-                    button_with(
-                        cx,
-                        ButtonContent::Text("Source".into()),
-                        ButtonProps::new(
-                            if show_src {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            },
-                            ButtonSize::Xs,
-                        )
-                        .key(format!("html:tabs:{key}")),
-                    )
-                    .press_on_return()
-                    .on_press(move |st: &mut State, _tx: &mut Tx| {
-                        st.ui.open(&sk_src);
-                    }),
-                ),
-        )
-        .child(tooltip(
-            button_with(
-                cx,
-                ButtonContent::Icon(icons::copy(12.0, t.fg_secondary)),
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                    .key(format!("html:copy:{key}"))
-                    .a11y_label("Copy HTML"),
-            )
-            .press_on_return()
-            .on_press(move |_st: &mut State, tx: &mut Tx| {
-                tx.copy(html_copy.clone());
-            }),
-            "Copy HTML",
-        ))
-        .child(tooltip(
-            button_with(
-                cx,
-                ButtonContent::Icon(icons::download(12.0, t.fg_secondary)),
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                    .key(format!("html:dl:{key}"))
-                    .a11y_label("Save HTML"),
-            )
-            .press_on_return()
-            .on_press(move |_st: &mut State, tx: &mut Tx| {
-                save_bytes_dialog(
-                    tx,
-                    &format!("{}.html", if dl_stem.is_empty() { "page" } else { &dl_stem }),
-                    "HTML Page",
-                    "html",
-                    html_dl.as_bytes().to_vec(),
-                );
-            }),
-            "Save HTML…",
-        ));
-
-    let body = if show_src {
-        render_code_view(cx, t, &format!("htmlsrc:{key}"), "html", html)
-    } else {
-        // Render embedded inline <svg> if present, plus clean Markdown projection of HTML prose.
-        let mut preview_col = col()
-            .key(format!("html:prev:{key}"))
-            .w_full()
-            .min_w(0.0)
-            .padding(sp(4.0))
-            .gap(sp(2.5))
-            .fill(t.bg_page);
-
-        if has_svg {
-            if let Some(svg_frag) = extract_raw_svg(html) {
-                preview_col = preview_col.child(
-                    col()
-                        .w_full()
-                        .center()
-                        .padding(sp(2.0))
-                        .radius(radius::SM)
-                        .border(1.0, t.border_subtle)
-                        .fill(t.bg_layer_1)
-                        .child(svg_preview_el(t, &format!("html:svg:{key}"), &svg_frag, 960)),
-                );
-            }
-        }
-
-        let prose_md = html_to_readable_markdown(html);
-        if !prose_md.trim().is_empty() {
-            let kit = theme_kit::kit(cx);
-            preview_col = preview_col.child(Markdown::new(prose_md).selectable(true).build(&kit));
-        } else {
-            preview_col = preview_col.child(
-                row()
-                    .items_center()
-                    .gap(sp(2.0))
-                    .child(icons::code(14.0, t.fg_tertiary))
-                    .child(
-                        text(format!(
-                            "Self-contained HTML document ({}{})",
-                            format_bytes(html.len() as u64),
-                            if has_style { ", styled" } else { "" }
-                        ))
-                        .font(text_xs(weight::NORMAL))
-                        .color(t.fg_secondary),
-                    ),
-            );
-        }
-
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .max_h(max_height)
-            .scroll(ScrollSpec::default())
-            .child(preview_col)
-    };
-
-    col()
-        .key(format!("html:card:{key}"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(bar)
-        .child(body)
-}
-
-fn extract_html_tag(html: &str, tag: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let start_idx = lower.find(&open)?;
-    let content_start = lower[start_idx..].find('>')? + start_idx + 1;
-    let content_end = lower[content_start..].find(&close)? + content_start;
-    let inner = html[content_start..content_end].trim();
-    if inner.is_empty() {
-        None
-    } else {
-        Some(inner.to_owned())
-    }
-}
-
-fn extract_raw_svg(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<svg")?;
-    let end = lower[start..].find("</svg>")? + start + 6;
-    Some(html[start..end].to_owned())
-}
-
-fn html_to_readable_markdown(html: &str) -> String {
-    // Strip <script>, <style>, <svg>, <head> blocks and convert core structural tags to Markdown.
-    let mut cleaned = html.to_owned();
-    for tag in ["script", "style", "head", "svg"] {
-        loop {
-            let lower = cleaned.to_ascii_lowercase();
-            let Some(s) = lower.find(&format!("<{tag}")) else { break };
-            let end_tag = format!("</{tag}>");
-            if let Some(e_rel) = lower[s..].find(&end_tag) {
-                cleaned.replace_range(s..s + e_rel + end_tag.len(), "\n");
-            } else {
-                break;
-            }
-        }
-    }
-    let mut out = String::with_capacity(cleaned.len().min(8192));
-    let mut in_tag = false;
-    let mut tag_buf = String::new();
-    for ch in cleaned.chars() {
-        if ch == '<' {
-            in_tag = true;
-            tag_buf.clear();
-        } else if ch == '>' && in_tag {
-            in_tag = false;
-            let name = tag_buf
-                .trim()
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            match name.as_str() {
-                "h1" => out.push_str("\n# "),
-                "h2" => out.push_str("\n## "),
-                "h3" => out.push_str("\n### "),
-                "li" => out.push_str("\n- "),
-                "p" | "div" | "tr" | "br" | "br/" | "section" | "article" => out.push('\n'),
-                "td" | "th" => out.push_str("  "),
-                _ => {}
-            }
-        } else if !in_tag {
-            out.push(ch);
-        } else {
-            tag_buf.push(ch);
-        }
-    }
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&nbsp;", " ")
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    crate::session::artifact_card::view_html_page(s, cx, key, title, html, session_id, max_height)
 }
 
 // ---------------------------------------------------------------------------

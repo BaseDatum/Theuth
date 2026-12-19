@@ -9,10 +9,31 @@ use crate::panes::tiles::tile_frame;
 use crate::panes::TileRecord;
 
 pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext) -> El {
-    let target = tile
+    if let Some(url) = tile
         .props
         .get("url")
-        .or_else(|| tile.props.get("profile"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+    {
+        let web_id = tile
+            .props
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(tile.id.as_str());
+        return crate::panes::web_frame::view_tile_url(
+            s,
+            cx,
+            web_id,
+            &tile.host_session,
+            url,
+            &tile.title,
+            ctx.is_first_panel,
+        );
+    }
+    let target = tile
+        .props
+        .get("profile")
         .or_else(|| tile.props.get("targetId"))
         .and_then(|v| v.as_str())
         .filter(|v| !v.is_empty())
