@@ -1867,10 +1867,43 @@ impl<T: Transport> Worker<T> {
         }
         let batch = std::mem::take(&mut self.event_batch);
         self.event_batch_since = None;
-        self.handle.update(move |s, tx| {
+        self.handle.update_if(move |s, tx| {
+            let all_bg_streaming = batch.iter().all(|ev| match ev {
+                crate::wire::Event::AgentEvents(
+                    crate::wire::types::AgentEvent::TextDelta { session, .. }
+                    | crate::wire::types::AgentEvent::ReasoningDelta { session, .. }
+                    | crate::wire::types::AgentEvent::ReasoningDone { session, .. }
+                    | crate::wire::types::AgentEvent::ToolCallProgress { session, .. }
+                    | crate::wire::types::AgentEvent::ToolCallPending { session, .. }
+                    | crate::wire::types::AgentEvent::ToolCallStarted { session, .. }
+                    | crate::wire::types::AgentEvent::ToolCallFinished { session, .. },
+                ) => {
+                    !s.session.slices.contains_key(session.as_str())
+                        && !matches!(&s.route, crate::app::Route::Session(cur) if cur == session)
+                }
+                _ => false,
+            });
+            let rows_v = s.sidebar.store.rows_version;
+            let notice_id = s.status.current_notice.as_ref().map(|n| n.id.clone());
+            let blip = s.status.events_blip_until_ms;
+            let now_ms = crate::composer_meta::money::now_ms();
+            let eff_before =
+                crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_ms);
+
             for ev in batch {
                 crate::app::on_event(s, &ev, tx);
             }
+
+            if !all_bg_streaming {
+                return true;
+            }
+            let now_after = crate::composer_meta::money::now_ms();
+            let eff_after =
+                crate::status::model::live_state(s.conn, s.status.last_rx_ms, now_after);
+            s.sidebar.store.rows_version != rows_v
+                || s.status.current_notice.as_ref().map(|n| n.id.as_str()) != notice_id.as_deref()
+                || s.status.events_blip_until_ms != blip
+                || eff_after != eff_before
         });
     }
 

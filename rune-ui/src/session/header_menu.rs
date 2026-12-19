@@ -1055,12 +1055,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let open = s.ui.is_open(&menu_key) || sheet_forces_open;
 
     let slice = s.session.slices.get(session_id);
-    let row_summary = s
-        .sidebar
-        .store
-        .sessions
-        .iter()
-        .find(|x| x.id == session_id);
+    let row_summary = if s.sidebar.store.index.len() == s.sidebar.store.sessions.len() {
+        s.sidebar
+            .store
+            .index
+            .get(session_id, &s.sidebar.store.sessions)
+    } else {
+        s.sidebar
+            .store
+            .sessions
+            .iter()
+            .find(|x| x.id == session_id)
+    };
 
     let title = slice
         .map(|sl| sl.title.as_str())
@@ -1099,12 +1105,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let offline = (parked_offline || owner_unreachable || cache.approvals_offline)
         && owner_label.is_some();
 
-    let finished_subs = finished_subagent_count(
-        session_id,
-        &s.sidebar.store.sessions,
-        &s.sidebar.store.activities,
-        &s.sidebar.store.pending,
-    );
+    let finished_subs = if open {
+        finished_subagent_count(
+            session_id,
+            &s.sidebar.store.sessions,
+            &s.sidebar.store.activities,
+            &s.sidebar.store.pending,
+        )
+    } else {
+        0
+    };
     let show_cli = can_open_in_cli(s) && here;
 
     // Trigger button (`size-9 rounded-lg text-fg-secondary`)

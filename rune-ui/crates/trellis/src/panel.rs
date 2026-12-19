@@ -597,7 +597,10 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
         && ws.options.on_missing_type == MissingTypePolicy::Placeholder
     {
         view_placeholder(&missing_type_name, tokens)
-    } else if selected_id.is_empty() {
+    } else if selected_id.is_empty()
+        || placement.layout_width < 1.0
+        || placement.layout_height < 1.0
+    {
         el().w_full().h_full()
     } else {
         renderer.render_content(state, cx, &render_ctx)

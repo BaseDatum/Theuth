@@ -406,7 +406,7 @@ fn render_sparkline_and_rate(s: &State, cx: &Cx<State>, down: bool, rate: f32) -
     };
 
     let rate_text = format!("{} ev/s", format_rate(rate));
-    let rate_el = text(rate_text)
+    let mut rate_el = text(rate_text)
         .key("status/rate")
         .font(status_mono_style(weight::NORMAL))
         .font_features([(*b"tnum", 1)])
@@ -414,6 +414,10 @@ fn render_sparkline_and_rate(s: &State, cx: &Cx<State>, down: bool, rate: f32) -
         .min_w(42.0)
         .shrink_by(0.0)
         .unselectable();
+    if !rune::is_headless() {
+        store::sync_rate_live(rate);
+        rate_el = rate_el.live_text(store::rate_live_text());
+    }
 
     row()
         .key("status/rate-group")

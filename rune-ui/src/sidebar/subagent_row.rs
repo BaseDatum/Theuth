@@ -40,7 +40,11 @@ pub fn subagent_row(
     depth: usize,
 ) -> El {
     let sessions = &s.sidebar.store.sessions;
-    let opens = open_target(&agent.id, sessions).to_owned();
+    let opens = if s.sidebar.store.index.len() == sessions.len() {
+        s.sidebar.store.index.open_target(&agent.id).to_owned()
+    } else {
+        open_target(&agent.id, sessions).to_owned()
+    };
     let active = matches!(&s.route, Route::Session(cur) if cur == &agent.id || cur == &opens);
 
     let observed = agent.observed.as_ref();

@@ -3,14 +3,14 @@
 //! Ports `components/sidebar/Desks.tsx` and `lib/desks.ts`.
 //! Owned by the `sidebar-desks` lane.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use rune::{Color, Cursor, Cx, El, Side, Tx, col, el, row, text};
 
 use crate::app::{Route, State, navigate};
 use crate::sidebar::agent_tree::{agent_tree_row, fetch_tree};
 use crate::sidebar::chrome::sidebar_popout_button;
-use crate::sidebar::session_tree::{is_session_running, subtrees};
+use crate::sidebar::session_tree::{SessionIndex, is_session_running};
 use crate::sidebar::store::refresh_sessions;
 use crate::theme::{self, Tok, text_px, text_xs, weight};
 use crate::ui::{TooltipOptions, tooltip_with};
@@ -274,9 +274,12 @@ pub fn desks_section(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let t = *theme::tok(cx);
     let dark = cx.system_dark();
     let sessions = &s.sidebar.store.sessions;
-    let by_id: BTreeMap<&str, &SessionSummary> =
-        sessions.iter().map(|sess| (sess.id.as_str(), sess)).collect();
-    let subs = subtrees(sessions);
+    let fallback_index = if s.sidebar.store.index.len() == sessions.len() {
+        None
+    } else {
+        Some(SessionIndex::build(sessions))
+    };
+    let index = fallback_index.as_ref().unwrap_or(&s.sidebar.store.index);
 
     let names: Vec<&str> = desks.iter().map(|d| d.name.as_str()).collect();
     let labels = desk_labels(&names);
@@ -291,10 +294,7 @@ pub fn desks_section(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let route_open_idx = active_session.and_then(|act| {
         desks.iter().position(|d| {
             d.id.as_deref().is_some_and(|desk_id| {
-                desk_id == act
-                    || subs
-                        .get(desk_id)
-                        .is_some_and(|kids| kids.iter().any(|k| k == act))
+                desk_id == act || index.subtree(desk_id).iter().any(|k| k == act)
             })
         })
     });
@@ -349,8 +349,7 @@ pub fn desks_section(s: &State, cx: &mut Cx<State>) -> Option<El> {
             t,
             desk,
             &labels[idx],
-            &by_id,
-            &subs,
+            index,
             is_active,
             is_opening,
         );
@@ -373,8 +372,7 @@ pub fn desks_section(s: &State, cx: &mut Cx<State>) -> Option<El> {
                 desk_id,
                 &open_desk_ref.name,
                 active_session,
-                &by_id,
-                &subs,
+                index,
             ) {
                 section = section.child(tree_el);
             }
@@ -390,11 +388,11 @@ fn desk_tile(
     t: Tok,
     desk: &Desk,
     monogram: &str,
-    by_id: &BTreeMap<&str, &SessionSummary>,
-    subs: &BTreeMap<String, Vec<String>>,
+    index: &SessionIndex,
     active: bool,
     opening: bool,
 ) -> El {
+    let sessions = &s.sidebar.store.sessions;
     let activities = &s.sidebar.store.activities;
     let pending = &s.sidebar.store.pending;
 
@@ -402,7 +400,7 @@ fn desk_tile(
     let session_running = desk
         .id
         .as_deref()
-        .and_then(|id| by_id.get(id).copied())
+        .and_then(|id| index.get(id, sessions))
         .is_some_and(|sess| is_session_running(sess, activities, pending));
     let busy = desk.working || session_running;
 
@@ -410,12 +408,11 @@ fn desk_tile(
     let (sub_running, stream_running) = desk
         .id
         .as_deref()
-        .and_then(|id| subs.get(id))
-        .map(|kid_ids| {
+        .map(|id| {
             let mut total_live = 0usize;
             let mut streams_live = 0usize;
-            for kid_id in kid_ids {
-                if let Some(kid) = by_id.get(kid_id.as_str()).copied() {
+            for kid_id in index.subtree(id) {
+                if let Some(kid) = index.get(kid_id, sessions) {
                     if is_session_running(kid, activities, pending) {
                         total_live += 1;
                         if kid.kind == SessionKind::Stream {
@@ -577,15 +574,9 @@ fn desk_tree(
     desk_id: &str,
     desk_name: &str,
     active_session: Option<&str>,
-    by_id: &BTreeMap<&str, &SessionSummary>,
-    subs: &BTreeMap<String, Vec<String>>,
+    index: &SessionIndex,
 ) -> Option<El> {
     let sessions = &s.sidebar.store.sessions;
-    let archived_non_stream: BTreeSet<&str> = sessions
-        .iter()
-        .filter(|sess| sess.archived && sess.kind != SessionKind::Stream)
-        .map(|sess| sess.id.as_str())
-        .collect();
 
     let loaded_agents = s.sidebar.tree.agents_by_root.get(desk_id);
     let is_loading = s.sidebar.tree.loading_roots.contains(desk_id);
@@ -599,7 +590,9 @@ fn desk_tree(
             .filter(|a| {
                 !matches!(a.kind, SessionKind::Advisor | SessionKind::System)
                     && (a.kind == SessionKind::Stream
-                        || !archived_non_stream.contains(a.id.as_str()))
+                        || !index
+                            .get(&a.id, sessions)
+                            .is_some_and(|sess| sess.archived && sess.kind != SessionKind::Stream))
             })
             .collect();
         let total = visible.len();
@@ -614,18 +607,15 @@ fn desk_tree(
         let any_stream = visible.iter().any(|a| a.kind == SessionKind::Stream);
         (total, streams, others, any_stream)
     } else {
-        let kid_sessions: Vec<&SessionSummary> = subs
-            .get(desk_id)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(|id| by_id.get(id.as_str()).copied())
-                    .filter(|sess| {
-                        !matches!(sess.kind, SessionKind::Advisor | SessionKind::System)
-                            && (sess.kind == SessionKind::Stream || !sess.archived)
-                    })
-                    .collect()
+        let kid_sessions: Vec<&SessionSummary> = index
+            .subtree(desk_id)
+            .iter()
+            .filter_map(|id| index.get(id, sessions))
+            .filter(|sess| {
+                !matches!(sess.kind, SessionKind::Advisor | SessionKind::System)
+                    && (sess.kind == SessionKind::Stream || !sess.archived)
             })
-            .unwrap_or_default();
+            .collect();
         let total = kid_sessions.len();
         let streams = kid_sessions
             .iter()
@@ -745,9 +735,13 @@ fn desk_tree(
 
     if loaded_agents.is_some() || is_loading {
         tree_col = tree_col.child(agent_tree_row(s, t, dark, desk_id));
-    } else if let Some(kid_ids) = subs.get(desk_id) {
-        let fallback_rows = fallback_desk_sessions(s, t, desk_id, kid_ids, by_id, active_session);
-        tree_col = tree_col.child(fallback_rows);
+    } else {
+        let kid_ids = index.subtree(desk_id);
+        if !kid_ids.is_empty() {
+            let fallback_rows =
+                fallback_desk_sessions(s, t, desk_id, kid_ids, index, active_session);
+            tree_col = tree_col.child(fallback_rows);
+        }
     }
 
     Some(tree_col)
@@ -760,16 +754,17 @@ fn fallback_desk_sessions(
     t: Tok,
     desk_id: &str,
     kid_ids: &[String],
-    by_id: &BTreeMap<&str, &SessionSummary>,
+    index: &SessionIndex,
     active_session: Option<&str>,
 ) -> El {
     let radius_sm = (t.radius - 4.0).max(4.0);
+    let sessions = &s.sidebar.store.sessions;
     let activities = &s.sidebar.store.activities;
     let pending = &s.sidebar.store.pending;
 
     let mut kids: Vec<&SessionSummary> = kid_ids
         .iter()
-        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .filter_map(|id| index.get(id, sessions))
         .filter(|sess| {
             !matches!(sess.kind, SessionKind::Advisor | SessionKind::System)
                 && (sess.kind == SessionKind::Stream || !sess.archived)

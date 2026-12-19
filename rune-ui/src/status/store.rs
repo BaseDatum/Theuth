@@ -20,15 +20,17 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use rune::{Color, LineCap, LineJoin, Live, LiveShape, Shape, ShapeGradient, StrokeStyle, Tx};
+use rune::{
+    Color, LineCap, LineJoin, Live, LiveShape, LiveText, Shape, ShapeGradient, StrokeStyle, Tx,
+};
 
 use crate::app::State;
 use crate::composer_meta::money::now_ms as wall_now_ms;
 use crate::rpc::{ConnState, METHOD_NOT_FOUND_CODE};
 use crate::status::model::{
-    LIVE_MS, RATE_BUCKETS, SPARK_COMPACT_W, SPARK_ENERGY_EPS, SPARK_FULL_W, SPARK_H,
-    is_active_share, is_down, live_state, pill_time_left, seconds_until, soonest_expiry_ms,
-    spark_energy, spark_paths,
+    LIVE_MS, RATE_BUCKETS, SPARK_COMPACT_W, SPARK_ENERGY_EPS, SPARK_FULL_W, SPARK_H, event_rate,
+    format_rate, is_active_share, is_down, live_state, pill_time_left, seconds_until,
+    soonest_expiry_ms, spark_energy, spark_paths,
 };
 use crate::status::{DesktopViewingInfo, NoticeItem, NoticeKind, StatusPopover};
 use crate::wire::Event;
@@ -301,6 +303,7 @@ thread_local! {
 
 static SPARKLINE_SHAPE: OnceLock<LiveShape> = OnceLock::new();
 static SPARKLINE_WIDTH: OnceLock<Live<f32>> = OnceLock::new();
+static RATE_LIVE_TEXT: OnceLock<LiveText> = OnceLock::new();
 
 /// Shared `LiveShape` for the Plucked-Cord sparkline so 60 Hz wave oscillations paint
 /// directly without triggering `view()` commits (and never trip `scroll-commit-poll`).
@@ -312,6 +315,18 @@ pub(crate) fn sparkline_live_shape() -> &'static LiveShape {
 /// reflows smoothly in-place without triggering `view()` commits.
 pub(crate) fn sparkline_live_width() -> &'static Live<f32> {
     SPARKLINE_WIDTH.get_or_init(|| Live::new(SPARK_FULL_W))
+}
+
+/// Shared `LiveText` for the `ev/s` mono readout so 1 Hz bucket rolls update in place
+/// without forcing a full-app `view()` commit.
+pub(crate) fn rate_live_text() -> &'static LiveText {
+    RATE_LIVE_TEXT.get_or_init(|| LiveText::new("0.0 ev/s"))
+}
+
+/// Sync the shared `LiveText` readout from `rate` (only writes when the formatted text changes).
+pub(crate) fn sync_rate_live(rate: f32) {
+    let label = format!("{} ev/s", format_rate(rate));
+    rate_live_text().set(label);
 }
 
 fn populate_sparkline_shape(
@@ -1142,6 +1157,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.status.last_roll_ms = now_ms;
 
         if open > 0 || had_nonzero {
+            let old_active = event_rate(&s.status.buckets) > 0.0;
             if elapsed_secs >= RATE_BUCKETS {
                 s.status.buckets.fill(0);
                 s.status.buckets[RATE_BUCKETS - 1] = open;
@@ -1153,7 +1169,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 s.status.buckets[RATE_BUCKETS - 1] = open;
             }
-            dirty = true;
+            let new_rate = event_rate(&s.status.buckets);
+            let new_active = new_rate > 0.0;
+            sync_rate_live(new_rate);
+            let live_ok = push_sparkline_live_from_poll(s, spark_w_now);
+            if !live_ok || old_active != new_active {
+                dirty = true;
+            }
         }
     }
 

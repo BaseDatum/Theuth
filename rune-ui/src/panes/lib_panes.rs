@@ -1166,12 +1166,19 @@ pub fn open_chat(s: &mut State, session_id: String, tx: &mut Tx) {
 }
 
 fn session_title_for(s: &State, session_id: &str) -> Option<String> {
-    s.sidebar
-        .store
-        .sessions
-        .iter()
-        .find(|row| row.id == session_id)
-        .map(|row| row.title.clone())
+    let row = if s.sidebar.store.index.len() == s.sidebar.store.sessions.len() {
+        s.sidebar
+            .store
+            .index
+            .get(session_id, &s.sidebar.store.sessions)
+    } else {
+        s.sidebar
+            .store
+            .sessions
+            .iter()
+            .find(|row| row.id == session_id)
+    };
+    row.map(|row| row.title.clone())
         .filter(|t| !t.trim().is_empty())
 }
 

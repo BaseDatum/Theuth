@@ -505,11 +505,11 @@ pub fn build_app() -> App<State> {
         if started.swap(true, Ordering::AcqRel) {
             return;
         }
+        crate::bg::warm_local_tz();
+        crate::sidebar::prefs::hydrate_async();
         let rpc_handle = handle.clone();
         handle.update(move |s, tx| {
             tx.instant();
-            crate::bg::warm_local_tz();
-            crate::sidebar::prefs::hydrate_async();
             s.rpc.start(rpc_handle);
             start_lanes(s);
         });
