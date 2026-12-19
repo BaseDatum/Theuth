@@ -518,7 +518,7 @@ fn render_widget_node(
             let val = resolve_template(value, data);
             let mut out = col()
                 .key(key)
-                .w_full()
+                .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
                 .child(

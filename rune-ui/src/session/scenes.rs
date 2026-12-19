@@ -1691,23 +1691,49 @@ pub fn scene_session_surface_core(s: &mut State) {
     });
 
     let openui_body = concat!(
-        "root = Card(\n",
-        "  title: \"OpenUI Live Summary\",\n",
-        "  children: [\n",
-        "    Text(content: \"Declarative OpenUI block rendered in-process without a webview.\"),\n",
-        "    Badge(label: \"Streaming Ready\", tone: \"success\")\n",
-        "  ]\n",
-        ")"
+        "root = Card([\n",
+        "  CardHeader(\"OpenUI Live Summary\", \"In-process native Rune renderer\"),\n",
+        "  TextContent(\"Declarative OpenUI block rendered in-process without a webview.\"),\n",
+        "  TagBlock([Tag(\"Streaming Ready\", \"success\"), Tag(\"Zero WebView\", \"info\")])\n",
+        "])"
     );
 
     let widget_body = serde_json::to_string_pretty(&json!({
-        "widget": "latency_probe",
-        "title": "Engine RPC Latency",
-        "status": "healthy",
-        "metrics": [
-            { "label": "p50", "value": "3.1 ms" },
-            { "label": "p99", "value": "11.4 ms" }
-        ]
+        "name": "Engine RPC Latency",
+        "family": "medium",
+        "layout": {
+            "type": "Stack",
+            "dir": "v",
+            "align": "leading",
+            "gap": 8,
+            "children": [
+                {
+                    "type": "Stack",
+                    "dir": "h",
+                    "align": "center",
+                    "gap": 8,
+                    "children": [
+                        { "type": "Text", "text": "Engine RPC Latency", "style": "headline" },
+                        { "type": "Spacer" },
+                        { "type": "Text", "text": "healthy", "style": "caption", "tone": "success" }
+                    ]
+                },
+                {
+                    "type": "Stack",
+                    "dir": "h",
+                    "gap": 18,
+                    "children": [
+                        { "type": "Metric", "label": "p50", "value": "3.1 ms", "delta": "-0.4 ms", "trend": "down" },
+                        { "type": "Metric", "label": "p99", "value": "11.4 ms", "delta": "-1.2 ms", "trend": "down" }
+                    ]
+                },
+                {
+                    "type": "Sparkline",
+                    "values": [4.2, 3.8, 3.5, 3.9, 3.2, 3.1, 2.9, 3.1]
+                }
+            ]
+        },
+        "data": {}
     }))
     .unwrap_or_default();
 

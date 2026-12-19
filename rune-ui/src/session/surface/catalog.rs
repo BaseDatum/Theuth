@@ -202,13 +202,26 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             }
         }
         "Text" => {
-            require_str(kind, obj, "content")?;
+            if obj.get("text").and_then(Value::as_str).is_none()
+                && obj.get("content").and_then(Value::as_str).is_none()
+            {
+                return Err("Text: missing string prop `text`".to_owned());
+            }
         }
         "Badge" => {
-            require_str(kind, obj, "label")?;
+            if obj.get("text").and_then(Value::as_str).is_none()
+                && obj.get("label").and_then(Value::as_str).is_none()
+            {
+                return Err("Badge: missing string prop `text`".to_owned());
+            }
         }
         "Alert" => {
-            require_str(kind, obj, "title")?;
+            if obj.get("message").and_then(Value::as_str).is_none()
+                && obj.get("title").and_then(Value::as_str).is_none()
+                && obj.get("body").and_then(Value::as_str).is_none()
+            {
+                return Err("Alert: missing string prop `message`".to_owned());
+            }
         }
         "Table" => {
             let cols = require_array(kind, obj, "columns")?;
@@ -245,8 +258,9 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
         }
         "Progress" => {
             let val = require_number(kind, obj, "value")?;
-            if !(0.0..=100.0).contains(&val) {
-                return Err(format!("Progress: value {val} out of range 0..=100"));
+            let max = obj.get("max").and_then(Value::as_f64).unwrap_or(100.0);
+            if val < 0.0 || (max > 0.0 && val > max.max(100.0)) {
+                return Err(format!("Progress: value {val} out of range"));
             }
         }
         "Bars" => {
@@ -256,9 +270,13 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             }
         }
         "Timeline" => {
-            let events = require_array(kind, obj, "events")?;
-            if events.is_empty() {
-                return Err("Timeline: events must not be empty".to_owned());
+            let arr = obj
+                .get("items")
+                .or_else(|| obj.get("events"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Timeline: missing array prop `items`".to_owned())?;
+            if arr.is_empty() {
+                return Err("Timeline: items must not be empty".to_owned());
             }
         }
         "Checklist" => {
@@ -280,37 +298,61 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             }
         }
         "Steps" => {
-            let steps = require_array(kind, obj, "steps")?;
+            let steps = obj
+                .get("items")
+                .or_else(|| obj.get("steps"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Steps: missing array prop `items`".to_owned())?;
             if steps.is_empty() {
-                return Err("Steps: steps must not be empty".to_owned());
+                return Err("Steps: items must not be empty".to_owned());
             }
         }
         "Callout" => {
-            require_str(kind, obj, "body")?;
+            if obj.get("text").and_then(Value::as_str).is_none()
+                && obj.get("body").and_then(Value::as_str).is_none()
+            {
+                return Err("Callout: missing string prop `text`".to_owned());
+            }
         }
         "Code" => {
-            require_str(kind, obj, "code")?;
+            if obj.get("text").and_then(Value::as_str).is_none()
+                && obj.get("code").and_then(Value::as_str).is_none()
+            {
+                return Err("Code: missing string prop `text`".to_owned());
+            }
         }
         "Diff" => {
             require_str(kind, obj, "before")?;
             require_str(kind, obj, "after")?;
         }
         "Excerpt" => {
-            require_str(kind, obj, "code")?;
+            if obj.get("text").and_then(Value::as_str).is_none()
+                && obj.get("code").and_then(Value::as_str).is_none()
+            {
+                return Err("Excerpt: missing string prop `text`".to_owned());
+            }
             let path = require_non_empty_str(kind, obj, "path")?;
             if path.contains("..") {
                 return Err("Excerpt: path cannot contain `..`".to_owned());
             }
-            if let Some(n) = obj.get("startLine").and_then(Value::as_i64) {
+            if let Some(n) = obj
+                .get("start")
+                .or_else(|| obj.get("startLine"))
+                .and_then(Value::as_i64)
+            {
                 if n < 1 {
-                    return Err("Excerpt: startLine must be >= 1".to_owned());
+                    return Err("Excerpt: start must be >= 1".to_owned());
                 }
             }
         }
         "Tree" => {
-            let nodes = require_array(kind, obj, "nodes")?;
+            let nodes = obj
+                .get("items")
+                .or_else(|| obj.get("nodes"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Tree: missing array prop `items`".to_owned())?;
             if nodes.is_empty() {
-                return Err("Tree: nodes must not be empty".to_owned());
+                return Err("Tree: items must not be empty".to_owned());
             }
         }
         "Glossary" => {
@@ -335,11 +377,15 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
                 return Err("LinkList: items must not be empty".to_owned());
             }
             for item in items {
-                let Some(href) = item.get("href").and_then(Value::as_str) else {
-                    return Err("LinkList: item missing `href`".to_owned());
+                let Some(href) = item
+                    .get("url")
+                    .or_else(|| item.get("href"))
+                    .and_then(Value::as_str)
+                else {
+                    return Err("LinkList: item missing `url`".to_owned());
                 };
                 if !is_http_url(href) {
-                    return Err(format!("LinkList: disallowed href `{href}`"));
+                    return Err(format!("LinkList: disallowed url `{href}`"));
                 }
             }
         }
@@ -362,15 +408,23 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
             require_str(kind, obj, "name")?;
         }
         "FileList" => {
-            let files = require_array(kind, obj, "files")?;
+            let files = obj
+                .get("items")
+                .or_else(|| obj.get("files"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "FileList: missing array prop `items`".to_owned())?;
             if files.is_empty() {
-                return Err("FileList: files must not be empty".to_owned());
+                return Err("FileList: items must not be empty".to_owned());
             }
         }
         "Calendar" => {
-            let items = require_array(kind, obj, "items")?;
+            let items = obj
+                .get("days")
+                .or_else(|| obj.get("items"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Calendar: missing array prop `days`".to_owned())?;
             if items.is_empty() {
-                return Err("Calendar: items must not be empty".to_owned());
+                return Err("Calendar: days must not be empty".to_owned());
             }
         }
         "Model3D" => {
@@ -403,10 +457,21 @@ pub fn validate_element(kind: &str, props: &Value, children: &[String]) -> Resul
         }
         "StreamControls" | "ResultBanner" => {}
         // Diagram components — validate structural minimums, delegate rendering to surface::diagrams.
-        "Graph" | "GraphDelta" => {
+        "Graph" => {
             let nodes = require_array(kind, obj, "nodes")?;
             if nodes.is_empty() || nodes.len() > 40 {
                 return Err(format!("{kind}: nodes count must be 1..=40"));
+            }
+        }
+        "GraphDelta" => {
+            let has_before_after = obj.get("before").is_some_and(Value::is_object)
+                && obj.get("after").is_some_and(Value::is_object);
+            let has_nodes = obj
+                .get("nodes")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            if !has_before_after && !has_nodes {
+                return Err("GraphDelta: requires `before` and `after` objects".to_owned());
             }
         }
         "Sequence" => {

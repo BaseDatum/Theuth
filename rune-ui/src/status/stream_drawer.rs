@@ -247,12 +247,17 @@ fn build_drawer_inner(
                 .child(
                     el().px(5.5)
                         .py(1.0)
+                        .max_w(64.0)
+                        .min_w(0.0)
+                        .clip_x()
                         .radius(999.0)
                         .fill(color.alpha(0.16))
                         .child(
                             text(label.to_string())
                                 .font(text_px(10.5, 14.5, weight::SEMIBOLD).family(font::MONO))
-                                .color(color),
+                                .color(color)
+                                .min_w(0.0)
+                                .truncate(),
                         ),
                 )
                 .child(

@@ -90,11 +90,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
             }),
     );
 
-    for lane in &geom.lanes {
+    for (idx, lane) in geom.lanes.iter().enumerate() {
         let color = stream_color(&t, &lane.label);
         let selected = open_id == Some(lane.stream_id.as_str());
         let desk_c = session_id.to_string();
         let stream_c = lane.stream_id.clone();
+        let short_tag = if lane.label.chars().count() <= 3 {
+            lane.label.clone()
+        } else {
+            format!("s{}", idx + 1)
+        };
 
         header_row = header_row.child(
             row()
@@ -103,6 +108,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .justify_center()
                 .w(14.0)
                 .h(16.0)
+                .clip_x()
                 .radius(4.0)
                 .fill(if selected {
                     color.alpha(0.18)
@@ -120,9 +126,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .child(
-                    text(lane.label.clone())
+                    text(short_tag)
                         .font(text_px(9.5, 13.5, weight::SEMIBOLD).family(font::MONO))
-                        .color(if selected { color } else { color.alpha(0.85) }),
+                        .color(if selected { color } else { color.alpha(0.85) })
+                        .truncate(),
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     toggle_stream(s, &desk_c, &stream_c);
@@ -268,8 +275,17 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     col()
         .key(format!("status/stream-rail/{session_id}"))
         .w(geom.width)
+        .min_h(0.0)
         .gap(4.0)
         .pt(6.0)
         .child(header_row)
-        .child(track)
+        .child(
+            col()
+                .key(format!("status/stream-rail-scroll/{session_id}"))
+                .grow(1.0)
+                .min_h(0.0)
+                .w(geom.width)
+                .scroll(rune::ScrollSpec::default())
+                .child(track),
+        )
 }

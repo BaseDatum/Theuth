@@ -899,7 +899,19 @@ struct FishboneCat {
 }
 
 fn render_fishbone(s: &State, t: &Tok, props: &serde_json::Value, key: &str) -> El {
-    let raw_cats = array_field(props, "categories");
+    let raw_cats = {
+        let c = array_field(props, "categories");
+        if !c.is_empty() {
+            c
+        } else {
+            let b = array_field(props, "branches");
+            if !b.is_empty() {
+                b
+            } else {
+                array_field(props, "causes")
+            }
+        }
+    };
     if raw_cats.is_empty() {
         return empty_state("Empty fishbone diagram", t, key);
     }
@@ -914,6 +926,7 @@ fn render_fishbone(s: &State, t: &Tok, props: &serde_json::Value, key: &str) -> 
             .map(str::to_owned)
             .unwrap_or_else(|| format!("cat-{i}"));
         let label = str_field(item, "label")
+            .or_else(|| str_field(item, "category"))
             .or_else(|| str_field(item, "name"))
             .unwrap_or(&id)
             .to_owned();

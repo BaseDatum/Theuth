@@ -1219,6 +1219,7 @@ fn render_timeline_axis(s: &State, t: &Tok, props: &serde_json::Value, key: &str
     for (idx, item) in raw_items.enumerate() {
         let date_val = item
             .get("date")
+            .or_else(|| item.get("when"))
             .or_else(|| item.get("at"))
             .or_else(|| item.get("start"));
         let Some(at_ms) = date_val.and_then(parse_time_ms) else {

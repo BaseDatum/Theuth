@@ -180,47 +180,41 @@ pub fn view(
     }
 
     // Mount active sheet / dialog portal when opened for this session
+    // (Memory, Loadout, ContextView, Tools, Messaging, Jobs are mounted by header::view).
     if let Some((ref open_sid, sheet_kind)) = s.session.open_sheet
         && open_sid == session_id
     {
         let sheet_key = format!("session/{session_id}/sheet/{sheet_kind:?}");
         let overlay = match sheet_kind {
-            OpenSheet::HeaderMenu => header_menu::view(s, cx, session_id),
-            OpenSheet::ShareChat => share_chat::view_dialog(s, cx, session_id),
-            OpenSheet::Broadcast => chrome::view_broadcast_dialog(s, cx, session_id),
-            OpenSheet::Memory
-            | OpenSheet::Loadout
-            | OpenSheet::ContextView
-            | OpenSheet::Tools
-            | OpenSheet::Approvals
-            | OpenSheet::Messaging
-            | OpenSheet::Jobs => {
-                let (inner, width) = match sheet_kind {
-                    OpenSheet::Memory => (memory_panel::view(s, cx, session_id), 440.0),
-                    OpenSheet::Loadout => (loadout::view(s, cx, session_id), 460.0),
-                    OpenSheet::ContextView => (context_view::view_context(s, cx, session_id), 520.0),
-                    OpenSheet::Tools => (sheets::view_tools_sheet(s, cx, session_id), 460.0),
-                    OpenSheet::Approvals => (sheets::view_approvals_sheet(s, cx, session_id), 440.0),
-                    OpenSheet::Messaging => (sheets::view_messaging_sheet(s, cx, session_id), 440.0),
-                    OpenSheet::Jobs => (sheets::view_jobs_sheet(s, cx, session_id), 460.0),
-                    _ => unreachable!(),
-                };
-                crate::ui::sheet_with(
+            OpenSheet::HeaderMenu => Some(header_menu::view(s, cx, session_id)),
+            OpenSheet::ShareChat => Some(share_chat::view_dialog(s, cx, session_id)),
+            OpenSheet::Broadcast => Some(chrome::view_broadcast_dialog(s, cx, session_id)),
+            OpenSheet::Approvals => {
+                let body = sheets::view_approvals_sheet(s, cx, session_id);
+                Some(crate::ui::sheet_with(
                     cx,
                     sheet_key,
                     true,
-                    inner,
+                    body,
                     crate::ui::SheetProps::default()
                         .side(crate::ui::SheetSide::Right)
-                        .width(width)
+                        .width(440.0)
                         .gap(0.0)
                         .on_close(|st: &mut State, _tx: &mut Tx| {
                             st.session.open_sheet = None;
                         }),
-                )
+                ))
             }
+            OpenSheet::Memory
+            | OpenSheet::Loadout
+            | OpenSheet::ContextView
+            | OpenSheet::Tools
+            | OpenSheet::Messaging
+            | OpenSheet::Jobs => None,
         };
-        shell = shell.child(overlay);
+        if let Some(ov) = overlay {
+            shell = shell.child(ov);
+        }
     }
 
     shell

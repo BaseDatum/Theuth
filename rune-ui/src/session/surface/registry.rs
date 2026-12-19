@@ -102,8 +102,12 @@ fn render_node_inner(
         "Heading" => render_heading(cx, &node.props, &node_key),
         "Text" => render_text(cx, &node.props, &node_key),
         "Badge" => {
-            let label = prop_str(&node.props, "label").unwrap_or("");
-            let tone = prop_str(&node.props, "tone").unwrap_or("neutral");
+            let label = prop_str(&node.props, "text")
+                .or_else(|| prop_str(&node.props, "label"))
+                .unwrap_or("");
+            let tone = prop_str(&node.props, "variant")
+                .or_else(|| prop_str(&node.props, "tone"))
+                .unwrap_or("neutral");
             render_tag(cx, label, tone).key(node_key)
         }
         "Alert" => render_alert(cx, &node.props, &node_key),
@@ -694,11 +698,17 @@ fn render_heading(cx: &Cx<State>, props: &Value, key: &str) -> El {
 
 fn render_text(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
-    let content = prop_str(props, "content").unwrap_or("");
+    let content = prop_str(props, "text")
+        .or_else(|| prop_str(props, "content"))
+        .unwrap_or("");
     let variant = prop_str(props, "variant").unwrap_or("body");
     let align = prop_str(props, "align").unwrap_or("left");
 
     let inner = match variant {
+        "lead" => text(content)
+            .font(sans(14.5, 22.0, 400.0))
+            .color(t.fg_primary)
+            .wrap(),
         "muted" => text(content)
             .font(sans(12.5, 19.0, 400.0))
             .color(t.fg_secondary)
@@ -737,8 +747,12 @@ fn render_text(cx: &Cx<State>, props: &Value, key: &str) -> El {
 fn render_alert(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let title = prop_str(props, "title").unwrap_or("");
-    let body = prop_str(props, "body").filter(|s| !s.is_empty());
-    let tone = prop_str(props, "tone").unwrap_or("info");
+    let body = prop_str(props, "message")
+        .or_else(|| prop_str(props, "body"))
+        .filter(|s| !s.is_empty());
+    let tone = prop_str(props, "type")
+        .or_else(|| prop_str(props, "tone"))
+        .unwrap_or("info");
     let (bg, border, fg) = tone_colors(t, tone);
     let icon = match tone {
         "success" => icons::check_circle_2(15.0, fg),
@@ -747,12 +761,15 @@ fn render_alert(cx: &Cx<State>, props: &Value, key: &str) -> El {
         _ => icons::info(15.0, fg),
     };
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(3.0).child(
-        text(title)
-            .font(sans(12.5, 18.0, 600.0))
-            .color(fg)
-            .wrap(),
-    );
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(3.0);
+    if !title.is_empty() {
+        text_col = text_col.child(
+            text(title)
+                .font(sans(12.5, 18.0, 600.0))
+                .color(fg)
+                .wrap(),
+        );
+    }
     if let Some(body) = body {
         text_col = text_col.child(
             text(body)
@@ -779,9 +796,13 @@ fn render_alert(cx: &Cx<State>, props: &Value, key: &str) -> El {
 
 fn render_callout(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
-    let tone = prop_str(props, "tone").unwrap_or("note");
+    let tone = prop_str(props, "variant")
+        .or_else(|| prop_str(props, "tone"))
+        .unwrap_or("note");
     let title = prop_str(props, "title").filter(|s| !s.is_empty());
-    let body = prop_str(props, "body").unwrap_or("");
+    let body = prop_str(props, "text")
+        .or_else(|| prop_str(props, "body"))
+        .unwrap_or("");
     let (bg, border, fg) = match tone {
         "tip" => (t.status_success_bg, t.status_success_border, t.status_success_fg),
         "warning" => (t.status_warning_bg, t.status_warning_border, t.status_warning_fg),
@@ -1473,7 +1494,7 @@ fn render_sparkline(cx: &Cx<State>, props: &Value, key: &str) -> El {
         _ => t.fg_accent,
     };
 
-    let w = 160.0_f32;
+    let w = 112.0_f32;
     let h = prop_f64(props, "height").unwrap_or(34.0).clamp(18.0, 96.0) as f32;
     let min_v = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max_v = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -1500,9 +1521,10 @@ fn render_sparkline(cx: &Cx<State>, props: &Value, key: &str) -> El {
         .key(key)
         .w_full()
         .min_w(0.0)
+        .clip_x()
         .items_center()
         .justify_between()
-        .gap(10.0)
+        .gap(8.0)
         .px(10.0)
         .py(8.0)
         .radius(8.0)
@@ -1510,20 +1532,23 @@ fn render_sparkline(cx: &Cx<State>, props: &Value, key: &str) -> El {
         .border(1.0, t.border_subtle);
 
     if label.is_some() || display_val.is_some() {
-        let mut left = col().min_w(0.0).gap(2.0);
+        let mut left = col().grow(1.0).min_w(0.0).gap(2.0);
         if let Some(l) = label {
             left = left.child(
                 text(l)
                     .font(sans(11.0, 15.0, 500.0))
                     .color(t.fg_secondary)
-                    .wrap(),
+                    .min_w(0.0)
+                    .truncate(),
             );
         }
         if let Some(v) = display_val {
             left = left.child(
                 text(v)
                     .font(tnum(sans(14.0, 18.0, 600.0)))
-                    .color(t.fg_primary),
+                    .color(t.fg_primary)
+                    .min_w(0.0)
+                    .truncate(),
             );
         }
         r = r.child(left);
@@ -1614,7 +1639,8 @@ fn render_calendar(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let title = prop_str(props, "title").filter(|s| !s.is_empty());
     let items = props
-        .get("items")
+        .get("days")
+        .or_else(|| props.get("items"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -1646,11 +1672,23 @@ fn render_calendar(cx: &Cx<State>, props: &Value, key: &str) -> El {
     }
 
     for (idx, item) in items.iter().enumerate() {
-        let date = item.get("date").and_then(Value::as_str).unwrap_or("");
-        let ev_title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        let date = item
+            .get("date")
+            .or_else(|| item.get("day"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let ev_title = item
+            .get("title")
+            .or_else(|| item.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let time = item.get("time").and_then(Value::as_str).filter(|s| !s.is_empty());
         let detail = item.get("detail").and_then(Value::as_str).filter(|s| !s.is_empty());
-        let tone = item.get("tone").and_then(Value::as_str).unwrap_or("info");
+        let tone = item
+            .get("tone")
+            .or_else(|| item.get("state"))
+            .and_then(Value::as_str)
+            .unwrap_or("info");
         let (bg, border, fg) = tone_colors(t, tone);
 
         let date_chip = row()
@@ -1710,7 +1748,8 @@ fn render_calendar(cx: &Cx<State>, props: &Value, key: &str) -> El {
 fn render_timeline(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let events = props
-        .get("events")
+        .get("items")
+        .or_else(|| props.get("events"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -1719,7 +1758,8 @@ fn render_timeline(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let len = events.len();
     for (idx, ev) in events.iter().enumerate() {
         let time = ev
-            .get("time")
+            .get("when")
+            .or_else(|| ev.get("time"))
             .or_else(|| ev.get("date"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
@@ -1850,7 +1890,8 @@ fn render_checklist(cx: &Cx<State>, props: &Value, key: &str) -> El {
 fn render_steps(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let steps = props
-        .get("steps")
+        .get("items")
+        .or_else(|| props.get("steps"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -1942,8 +1983,12 @@ fn highlight_code_el(cx: &Cx<State>, code: &str, language: Option<&str>) -> El {
 
 fn render_code(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
-    let code = prop_str(props, "code").unwrap_or("");
-    let language = prop_str(props, "language").filter(|v| !v.is_empty());
+    let code = prop_str(props, "text")
+        .or_else(|| prop_str(props, "code"))
+        .unwrap_or("");
+    let language = prop_str(props, "lang")
+        .or_else(|| prop_str(props, "language"))
+        .filter(|v| !v.is_empty());
     let title = prop_str(props, "title").filter(|v| !v.is_empty());
     let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
 
@@ -2144,9 +2189,15 @@ fn render_diff(cx: &Cx<State>, props: &Value, key: &str) -> El {
 pub fn render_excerpt(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let path = prop_str(props, "path").unwrap_or("file");
-    let code = prop_str(props, "code").unwrap_or("");
-    let start_line = prop_i64(props, "startLine").unwrap_or(1).max(1) as usize;
-    let language = prop_str(props, "language")
+    let code = prop_str(props, "text")
+        .or_else(|| prop_str(props, "code"))
+        .unwrap_or("");
+    let start_line = prop_i64(props, "start")
+        .or_else(|| prop_i64(props, "startLine"))
+        .unwrap_or(1)
+        .max(1) as usize;
+    let language = prop_str(props, "lang")
+        .or_else(|| prop_str(props, "language"))
         .filter(|v| !v.is_empty())
         .or_else(|| infer_lang_from_path(path));
     let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
@@ -2355,7 +2406,8 @@ fn infer_lang_from_path(path: &str) -> Option<&'static str> {
 
 fn render_tree(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
     let nodes = props
-        .get("nodes")
+        .get("items")
+        .or_else(|| props.get("nodes"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -2617,9 +2669,14 @@ fn render_link_list(cx: &Cx<State>, props: &Value, key: &str) -> El {
             .or_else(|| item.get("title"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let href = item.get("href").and_then(Value::as_str).unwrap_or("");
+        let href = item
+            .get("url")
+            .or_else(|| item.get("href"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let desc = item
-            .get("description")
+            .get("note")
+            .or_else(|| item.get("description"))
             .or_else(|| item.get("detail"))
             .and_then(Value::as_str)
             .filter(|v| !v.is_empty());
@@ -2698,7 +2755,8 @@ fn render_tags(cx: &Cx<State>, props: &Value, key: &str) -> El {
 fn render_file_list(cx: &Cx<State>, props: &Value, key: &str) -> El {
     let t = tok(cx);
     let files = props
-        .get("files")
+        .get("items")
+        .or_else(|| props.get("files"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -2722,6 +2780,7 @@ fn render_file_list(cx: &Cx<State>, props: &Value, key: &str) -> El {
         let mut head = row()
             .w_full()
             .min_w(0.0)
+            .clip_x()
             .items_center()
             .justify_between()
             .gap(8.0)
@@ -2731,13 +2790,15 @@ fn render_file_list(cx: &Cx<State>, props: &Value, key: &str) -> El {
                     .gap(6.0)
                     .min_w(0.0)
                     .grow(1.0)
+                    .clip_x()
                     .child(icons::file(13.0, t.fg_tertiary))
                     .child(
                         text(path)
                             .font(mono(12.0, 17.0, 500.0))
                             .color(t.fg_primary)
+                            .grow(1.0)
                             .min_w(0.0)
-                            .wrap(),
+                            .truncate(),
                     ),
             );
 

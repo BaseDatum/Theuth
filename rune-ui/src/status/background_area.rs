@@ -465,7 +465,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     if (open || eased > 0.01) && has_drawer_content {
         let cards = build_drawer_cards(s, cx, session_id);
         if !cards.is_empty() {
-            let max_h = tray_items::tray_max_height(cx.window_size().1);
+            let vh = cx.window_size().1;
+            let max_h = tray_items::tray_max_height(vh)
+                .min((vh - 460.0).max(160.0))
+                .min(320.0);
             let animated_max_h = (max_h * eased.max(0.05)).max(1.0);
             let mut list = col()
                 .key(format!("status/horizon-cards/{session_id}"))

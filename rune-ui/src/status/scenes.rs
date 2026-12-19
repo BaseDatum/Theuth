@@ -556,21 +556,21 @@ fn seed_streams_state(s: &mut State, sid: &str, open_drawer: bool) {
             streams: vec![
                 StreamSummary {
                     stream_id: "stream-01".into(),
-                    label: "Audit dark-mode contrast".into(),
+                    label: "s1".into(),
                     status: "running".into(),
                     anchor_entry_id: Some("st-e2".into()),
                     unread: 0,
                 },
                 StreamSummary {
                     stream_id: "stream-02".into(),
-                    label: "Verify sparkline buckets".into(),
+                    label: "s2".into(),
                     status: "done".into(),
                     anchor_entry_id: Some("st-e2".into()),
                     unread: 2,
                 },
                 StreamSummary {
                     stream_id: "stream-03".into(),
-                    label: "Check overflow script".into(),
+                    label: "s3".into(),
                     status: "done".into(),
                     anchor_entry_id: Some("st-e3".into()),
                     unread: 0,

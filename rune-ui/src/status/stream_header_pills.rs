@@ -77,6 +77,7 @@ fn view_stream_pill(
         .px(7.0)
         .max_w(if show_subtitle { 164.0 } else { 88.0 })
         .min_w(0.0)
+        .clip_x()
         .radius(999.0)
         .fill(if selected {
             color.alpha(0.16)
@@ -105,7 +106,8 @@ fn view_stream_pill(
             text(label)
                 .font(text_px(11.0, 15.0, weight::SEMIBOLD).family(font::MONO))
                 .color(if selected { color } else { t.fg_primary })
-                ,
+                .min_w(0.0)
+                .truncate(),
         );
 
     if show_subtitle {
@@ -113,6 +115,7 @@ fn view_stream_pill(
             text(task_label)
                 .font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_secondary)
+                .min_w(0.0)
                 .truncate(),
         );
     }

@@ -95,7 +95,7 @@ fn dispatch_tool_card(
     // 4. Media cards tagged in `meta.media_kind` / `meta.mediaKind`
     if let Some(media_kind) = json_str(meta, &["media_kind", "mediaKind"]) {
         match media_kind {
-            "image" => return media_image::view(s, cx, ctx, entry),
+            "image" | "gallery" | "image_gallery" => return media_image::view(s, cx, ctx, entry),
             "compare" => return media_compare::view(s, cx, ctx, entry),
             "audio" | "video" => return media_player::view(s, cx, ctx, entry),
             _ => {}

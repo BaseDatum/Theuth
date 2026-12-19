@@ -108,6 +108,38 @@ fn seed_pane_session_slices(s: &mut State) {
                 stamp: Some("16:00".into()),
             },
         },
+        Entry {
+            id: "p1-e4".into(),
+            seq: Some(4),
+            ts_ms: SCENE_NOW_MS - 30_000,
+            removed: false,
+            kind: EntryKind::Tool {
+                call_id: "call-art-01".into(),
+                name: "show".into(),
+                input: json!({
+                    "title": "Surface 3 Layout Brief",
+                    "kind": "markdown",
+                    "content": "# Surface 3 Layout Brief\n\n- **Trellis Core**: pure content-agnostic layout tree, 22 unit tests\n- **Theuth Adapter**: 24 tile kinds, per-space layouts, floating dock\n- **Split Gutters**: 1 px hairline with 6 px hit target and smooth reflow\n"
+                }),
+                output: Some(json!({
+                    "id": "call-art-01",
+                    "title": "Surface 3 Layout Brief",
+                    "mime": "text/markdown",
+                    "content": "# Surface 3 Layout Brief\n\n- **Trellis Core**: pure content-agnostic layout tree, 22 unit tests\n- **Theuth Adapter**: 24 tile kinds, per-space layouts, floating dock\n- **Split Gutters**: 1 px hairline with 6 px hit target and smooth reflow\n"
+                })),
+                status: ToolStatus::Done,
+                started_ms: SCENE_NOW_MS - 30_000,
+                ended_ms: Some(SCENE_NOW_MS - 29_900),
+                meta: json!({
+                    "artifact": {
+                        "id": "call-art-01",
+                        "title": "Surface 3 Layout Brief",
+                        "mime": "text/markdown",
+                        "content": "# Surface 3 Layout Brief\n\n- **Trellis Core**: pure content-agnostic layout tree, 22 unit tests\n- **Theuth Adapter**: 24 tile kinds, per-space layouts, floating dock\n- **Split Gutters**: 1 px hairline with 6 px hit target and smooth reflow\n"
+                    }
+                }),
+            },
+        },
     ];
     let rows_1 = vec![
         Row::Entry {
@@ -631,8 +663,8 @@ pub fn scene_panes_drag_overlay(s: &mut State) {
     s.panes.ws.is_dark = false;
     s.panes.ws.reduced_motion = true;
     s.panes.ws.settled = true;
-    // Expanded 256 px sidebar leaves 944 x 778 px for the workspace.
-    s.panes.ws.set_viewport(944.0, 778.0);
+    // Expanded 256 px sidebar leaves 1184 x 878 px for the workspace at 1440x900.
+    s.panes.ws.set_viewport(1184.0, 878.0);
     s.panes.ws.set_document(doc, false);
     s.panes.ws.focus("panel-main");
 
@@ -646,16 +678,16 @@ pub fn scene_panes_drag_overlay(s: &mut State) {
             title: "Audit virtualizer jump offsets".into(),
         },
         label: "Audit virtualizer jump offsets".into(),
-        pointer_x: 980.0,
+        pointer_x: 920.0,
         pointer_y: 340.0,
         target: Some(SidebarDragTarget {
             leaf: "sess-01".into(),
             edge: DropEdge::Right,
             rect: Rect {
-                x: 472.0,
+                x: 0.0,
                 y: 0.0,
-                w: 472.0,
-                h: 778.0,
+                w: 1184.0,
+                h: 878.0,
             },
         }),
     });

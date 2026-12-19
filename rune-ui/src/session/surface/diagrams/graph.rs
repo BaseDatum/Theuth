@@ -3210,9 +3210,77 @@ fn collect_tree_ancestors_descendants(
     found
 }
 
+fn parse_flat_tree_items(items: &[serde_json::Value]) -> Option<TreeNode> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut stack: Vec<(usize, TreeNode)> = Vec::new();
+    let mut roots: Vec<TreeNode> = Vec::new();
+
+    for (idx, item) in items.iter().enumerate() {
+        let depth = item
+            .get("depth")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let label = str_field(item, "label")
+            .or_else(|| str_field(item, "name"))
+            .or_else(|| str_field(item, "id"))
+            .unwrap_or("node")
+            .to_owned();
+        let id = str_field(item, "id")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("t-{idx}"));
+        let detail = str_field(item, "detail").map(str::to_owned);
+        let state = UnitState::parse(str_field(item, "state"));
+        let node = TreeNode {
+            id,
+            label,
+            detail,
+            state,
+            children: Vec::new(),
+        };
+
+        while stack.last().is_some_and(|(d, _)| *d >= depth) {
+            let (_, finished) = stack.pop().unwrap();
+            if let Some((_, parent)) = stack.last_mut() {
+                parent.children.push(finished);
+            } else {
+                roots.push(finished);
+            }
+        }
+        stack.push((depth, node));
+    }
+    while let Some((_, finished)) = stack.pop() {
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.children.push(finished);
+        } else {
+            roots.push(finished);
+        }
+    }
+    if roots.len() == 1 {
+        roots.into_iter().next()
+    } else if !roots.is_empty() {
+        Some(TreeNode {
+            id: "root".into(),
+            label: "Root".into(),
+            detail: None,
+            state: UnitState::Default,
+            children: roots,
+        })
+    } else {
+        None
+    }
+}
+
 fn render_tree_diagram(s: &State, t: &Tok, props: &serde_json::Value, key: &str) -> El {
-    let root_val = props.get("root").unwrap_or(props);
-    let Some(root_node) = parse_tree_node(root_val, "r") else {
+    let parsed = if let Some(root_val) = props.get("root") {
+        parse_tree_node(root_val, "r")
+    } else if let Some(items) = props.get("items").and_then(|v| v.as_array()) {
+        parse_flat_tree_items(items)
+    } else {
+        parse_tree_node(props, "r")
+    };
+    let Some(root_node) = parsed else {
         return empty_state("Empty tree", t, key);
     };
     let layout_mode = str_field(props, "layout").unwrap_or("nodes");

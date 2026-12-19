@@ -323,7 +323,9 @@ fn build_stage(
 
     let inner = el()
         .key(format!("{tf_key}:inner"))
-        .padding(sp(4.0))
+        .pt(38.0)
+        .px(sp(3.0))
+        .pb(sp(3.0))
         .transform_matrix([tf.scale, 0.0, 0.0, tf.scale, tf.tx, tf.ty])
         .child(body);
 
