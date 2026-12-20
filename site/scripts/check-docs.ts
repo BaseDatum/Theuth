@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { glob } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
+import { docsSlugs } from '../src/lib/docs-slugs'
 import { createGetUrl, getSlugs } from 'fumadocs-core/source'
 
 const ROOT = new URL('..', import.meta.url).pathname
@@ -12,6 +13,18 @@ const problems: string[] = []
 
 const files = await Array.fromAsync(glob('**/*.mdx', { cwd: DOCS }))
 const urls = new Set(files.map((f) => getUrl(getSlugs(f))))
+
+// The `docs/*` route resolves its splat with docsSlugs: the index with or without its slash, and nested pages too.
+for (const [splat, url] of [
+  [undefined, '/docs'],
+  ['', '/docs'],
+  ['/', '/docs'],
+  ['getting-started', '/docs/getting-started'],
+  ['getting-started/', '/docs/getting-started'],
+] as const) {
+  const resolved = getUrl(docsSlugs(splat))
+  if (resolved !== url || !urls.has(resolved)) problems.push(`docs/* splat ${JSON.stringify(splat)}: resolves to ${resolved}`)
+}
 
 for (const file of files) {
   const text = readFileSync(join(DOCS, file), 'utf8')

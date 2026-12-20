@@ -150,6 +150,9 @@ for (const url of urls) {
   if (!html.includes('<article')) problems.push(`${url}: no article body`)
   if (!hasJsonLdType(html, 'TechArticle')) problems.push(`${url}: no TechArticle JSON-LD`)
   if (!hasJsonLdType(html, 'BreadcrumbList')) problems.push(`${url}: no BreadcrumbList JSON-LD`)
+  // Client navigation renders from this file (routes/docs.tsx): the browser bundle has page bodies only.
+  const file = pages.find((page) => page.url === url)?.file ?? ''
+  if (!readIfExists(join(DIST, `${url}.data`)).includes(file)) problems.push(`${url}: no prerendered .data for ${file}`)
   if (url === '/docs/getting-started/why-theuth' && !hasJsonLdType(html, 'FAQPage'))
     problems.push(`${url}: no FAQPage JSON-LD`)
 }

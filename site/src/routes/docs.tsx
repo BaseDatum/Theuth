@@ -1,54 +1,82 @@
-import type { InferPageType } from 'fumadocs-core/source'
+import { type SerializedPageTree, deserializePageTree } from 'fumadocs-core/source/client'
 import { DocsLayout } from 'fumadocs-ui/layouts/docs'
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/layouts/docs/page'
-import { use } from 'react'
-import { type ClientLoaderFunctionArgs, type LoaderFunctionArgs, type MetaFunction, useParams } from 'react-router'
+import { HomeLayout } from 'fumadocs-ui/layouts/home'
+import { use, useMemo } from 'react'
+import { type ClientLoaderFunctionArgs, type LoaderFunctionArgs, type MetaFunction, useLoaderData } from 'react-router'
 import { mdxComponents } from '../components/mdx'
 import { NotFound } from '../components/not-found'
+import { docsSlugs } from '../lib/docs-slugs'
 import { SITE, baseOptions } from '../lib/layout.shared'
-import { source } from '../lib/source'
+import { docs, source } from '../lib/source'
 
-type Page = InferPageType<typeof source>
+/** What the page needs besides its body: frontmatter and the page tree exist only on the server (prerender). */
+type Page = { path: string; url: string; slugs: string[]; title: string; description: string }
+type DocsData = { page: Page | null; tree: SerializedPageTree | null }
 
-/** `/docs/a/b/` and `/docs/a/b` are the same page; the relay redirects directory URLs to the slash form. */
-const pageFor = (splat: string | undefined) => source.getPage((splat ?? '').split('/').filter(Boolean))
-
-export const meta: MetaFunction = ({ params }) => {
-  const page = pageFor(params['*'])
+export const meta: MetaFunction<typeof clientLoader> = ({ loaderData }) => {
+  const page = loaderData?.page
   if (!page) return [{ title: 'Not found · theuth docs' }, { name: 'robots', content: 'noindex' }]
-  const title = page.slugs.length === 0 ? 'theuth docs' : `${page.data.title} · theuth docs`
+  const title = page.slugs.length === 0 ? 'theuth docs' : `${page.title} · theuth docs`
   const url = SITE + page.url
   return [
     { title },
-    { name: 'description', content: page.data.description },
+    { name: 'description', content: page.description },
     { tagName: 'link', rel: 'canonical', href: url },
     { property: 'og:type', content: 'article' },
     { property: 'og:title', content: title },
-    { property: 'og:description', content: page.data.description },
+    { property: 'og:description', content: page.description },
     { property: 'og:url', content: url },
     { property: 'og:image', content: `${SITE}/og.jpg` },
     { name: 'twitter:card', content: 'summary' },
   ]
 }
 
+/** The body of a page: the only part of the collection the browser bundle carries (fumadocs-mdx `client()`). */
+const bodyOf = (page: Page) => docs.client().getPage(page.path)
+
 /**
- * Both loaders only warm the page's body chunk so render never suspends: at prerender the HTML carries the article
- * inline (a suspended boundary would be streamed as a hidden segment); on client navigation RR awaits `clientLoader`
- * and never fetches `.data` files, which the plain static server could not answer for unknown pages anyway.
+ * Runs at prerender only and lands in the page's HTML and its `.data` file. fumadocs-mdx's browser runtime has no
+ * files (`toFumadocsSource()` is empty there), so `source` must never be read on the client: everything the page
+ * needs from it travels in this data. Preloading the body keeps render from suspending.
  */
-export async function loader({ params }: LoaderFunctionArgs) {
-  await pageFor(params['*'])?.data.preload()
-  return null
+export async function loader({ params }: LoaderFunctionArgs): Promise<DocsData> {
+  const found = source.getPage(docsSlugs(params['*']))
+  const page = found
+    ? {
+        path: found.path,
+        url: found.url,
+        slugs: found.slugs,
+        title: found.data.title,
+        description: found.data.description ?? '',
+      }
+    : null
+  if (page) await bodyOf(page)?.preload()
+  return { page, tree: await source.serializePageTree(source.getPageTree()) }
 }
-export async function clientLoader({ params }: ClientLoaderFunctionArgs) {
-  await pageFor(params['*'])?.data.preload()
-  return null
+
+/**
+ * Client navigation reads the prerendered `.data` file. Paths that were not prerendered get the relay's `index.html`
+ * fallback instead, which does not decode: those are the 404s.
+ */
+export async function clientLoader({ serverLoader }: ClientLoaderFunctionArgs): Promise<DocsData> {
+  const data = await serverLoader<typeof loader>().catch(() => null)
+  if (!data?.page) return { page: null, tree: data?.tree ?? null }
+  await bodyOf(data.page)?.preload()
+  return data
 }
 
 export default function Docs() {
-  const page = pageFor(useParams()['*'])
+  const { page, tree: serialized } = useLoaderData<typeof clientLoader>()
+  const tree = useMemo(() => serialized && deserializePageTree(serialized), [serialized])
+  if (!tree)
+    return (
+      <HomeLayout {...baseOptions}>
+        <NotFound />
+      </HomeLayout>
+    )
   return (
-    <DocsLayout {...baseOptions} tree={source.pageTree}>
+    <DocsLayout {...baseOptions} tree={tree}>
       {page ? <Content page={page} /> : <NotFound />}
     </DocsLayout>
   )
@@ -130,14 +158,14 @@ function structuredData(page: Page) {
       .join(' ')
     breadcrumbs.push({ name, item: `${SITE}/docs/${section}` })
   }
-  if (page.slugs.length > 0) breadcrumbs.push({ name: page.data.title, item: url })
+  if (page.slugs.length > 0) breadcrumbs.push({ name: page.title, item: url })
 
   const graph: Record<string, unknown>[] = [
     {
       '@type': 'TechArticle',
       '@id': `${url}#article`,
-      headline: page.data.title,
-      description: page.data.description,
+      headline: page.title,
+      description: page.description,
       url,
       mainEntityOfPage: url,
       inLanguage: 'en',
@@ -172,14 +200,16 @@ function structuredData(page: Page) {
 
 function Content({ page }: { page: Page }) {
   // Preloaded by the loaders; `load()` is memoised and status-tracked, so `use` unwraps without suspending.
-  const { toc } = use(page.data.load())
-  const Mdx = page.data.body
+  // A page the loader found is a file of the collection, so the client always has its body.
+  const body = bodyOf(page)!
+  const { toc } = use(body.load())
+  const Mdx = body.body
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData(page) }} />
       <DocsPage toc={toc}>
-        <DocsTitle>{page.data.title}</DocsTitle>
-        <DocsDescription>{page.data.description}</DocsDescription>
+        <DocsTitle>{page.title}</DocsTitle>
+        <DocsDescription>{page.description}</DocsDescription>
         <DocsBody>
           <Mdx components={mdxComponents} />
         </DocsBody>
