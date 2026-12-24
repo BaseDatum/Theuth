@@ -159892,6 +159892,13 @@
             },
             "type": "array"
           },
+          "org": {
+            "description": "Optional organisation tag (`org:` in `agents/<name>.md`, design 255);\npresentation-only grouping in the Agents view.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "paused": {
             "description": "Receives no wakes while true.",
             "type": "boolean"
@@ -161623,6 +161630,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "org": {
+            "description": "Optional organisation tag (`org:` in `agents/<name>.md`, design 255);\npresentation-only grouping in the Agents view.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "paused": {
             "description": "Receives no wakes while true.",
@@ -165364,6 +165378,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "org": {
+            "description": "Optional organisation tag (`org:` in `agents/<name>.md`, design 255);\npresentation-only grouping in the Agents view.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "paused": {
             "description": "Receives no wakes while true.",

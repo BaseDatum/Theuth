@@ -181,7 +181,7 @@ describe('groupNodesByOrg & flattenGroupRows', () => {
     ])
     expect(flattenGroupRows(groups[0]!.nodes).map((r) => [r.node.key, r.depth, nodeOrg(r.node)])).toEqual([
       ['cos-4aday', 0, '4aDay'],
-      ['X/lead', 0, '4aDay'],
+      ['X/lead', 0, '4aday'],
       ['X/worker', 1, '4aDay'],
     ])
   })

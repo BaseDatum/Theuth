@@ -207,3 +207,65 @@ Clean up `$DEMO_DIR` when done.
    - `OrgChart` places `OrgBadge` inline in the existing chip row (not as an extra stacked row) so cards stay within `CARD.h = 112` and SVG elbow edges do not clip behind cards. Verify visually on a card with `OrgBadge` + `ActivityChip` + `BudgetBar`.
 5. **Dual-view `localStorage` edge case:**
    - If a user previously saved `theuth.agents-view = 'org'` before adding `org:` tags, opening `/agents` respects their explicit `'org'` choice (showing `OrgChart` with `OrgBadge`s and the new `Groups` toggle button right in the toolbar). When `localStorage` has no saved value, `/agents` opens in `Groups` view when `hasAnyOrg` is `true` and in `Org chart` view when `hasAnyOrg` is `false`.
+
+---
+
+## Integration result (2026-12-24)
+
+Integrator: omp Opus 5.5, worktree `theuth-integ-1224` (branch `integ-1224` from `bd/main` 4f2ab27e0), machine 333.
+Merged `plan-orgtag`, then `orgtag-l1` cb54ab908, `-l2` b506fefc1, `-l3` f23a547a5, `-l4` 9f8847a0b; all four merges were clean.
+Runbook deviations, by the integration order: one shared warm target (`CARGO_TARGET_DIR=<worktree>/target`, `CARGO_BUILD_JOBS=6`), no `/tmp` slot loop.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| lane stubs (`todo!(` / `TODO: L` in the changed code) | none |
+| `cargo fmt -p roster -p app --check` | one rustfmt diff in `roster/src/org.rs` tests (L1); formatted |
+| `cargo test -p roster --lib` | 286 passed, 0 failed |
+| `cargo test -p app --lib agent_draft` | 7 passed, 0 failed |
+| `cargo clippy -p roster -p app --tests --no-deps -- -D warnings` | clean |
+| `just wire-schema-accept` | `openrpc-v1.json` +21 lines: `org: ["string","null"]` on the three `method.roster.{input,output,receiver}.AgentFile` schemas only, in no `required`; `methods.json` unchanged |
+| `just ts-desktop` + `bun run check` (`tsc -b --noEmit`) | 0 errors (after `bun install` in `packages/apps`, whose missing `node_modules` caused unrelated errors) |
+| vitest: the 12 runbook files | 12 files, 109 tests, 1 failure fixed (below) |
+| vitest: all of `src/components/agents/` + `tasks/home.test.ts` | 25 files, 176 passed |
+| `swift test --filter TheuthKitTests` (companion) | 24 passed |
+| `cargo build -p theuth --bin t` | ok |
+| `just check-ios` | see the commit message |
+
+Test fixed: `org-groups.test.ts` "remote agents group into matching orgs…" expected `nodeOrg(X/lead) == '4aDay'`, but X/lead's own tag
+is `'4aday'`. `nodeOrg` returns the node's own tag with its casing kept (design D2; `OrgBadge` shows the agent's own tag), while the
+group header uses the canonical label (D8). The group key, label and count assertions are unchanged; only that row's expected value is corrected to `'4aday'`.
+
+### Live demonstration (isolated engine, `--data-dir /tmp/orgtag-demo-*`, RPC 127.0.0.1:47611)
+
+Note for anyone repeating this from inside a theuth session: the inherited `THEUTH_RPC__LISTEN` (the owner engine's port) and
+`THEUTH_DATA_DIR` must be unset, or the engine collides with the owner's port. The debug `t` (3.4 GB) aborts at dyld
+("map cache into shared region failed", the same >2 GiB issue `scripts/wire-schema.sh` documents), so the demo ran a `strip`ped, ad-hoc-signed copy.
+
+`agents_list` over JSON-RPC, seeded with the runbook's four files:
+
+```
+  theuth       status=idle       org=(absent on wire)
+  cos-4aday    status=idle       org='4aDay'
+  eng-4aday    status=idle       org='4aDay'
+  pm-gsc       status=idle       org='gsc'
+  usage-watch  status=idle       org=(absent on wire)
+```
+
+`agent_put` with pm-gsc `org: "GSC"` wrote `org: "GSC"` to the file's front matter, and `agent_get` returned `"org": "GSC"`. `agent_put` with `org: null` removed the
+`org:` line, and `agent_get` omitted the key. `"  Ops  "` was stored as `org: "Ops"`, `"   "` cleared it, and `"bad\u0007org"` was refused with
+`-32602 org: control characters are not allowed`.
+
+UI: Vite dev (`VITE_THEUTH_URL/TOKEN`) against that engine, in headless Chromium:
+- 1280×800: radios `Groups | Org chart | List`, Groups selected by default. Sections in order `4aDay 2`, `GSC 1`, `Ungrouped 2`;
+  `OrgBadge`s `4aDay`, `4aDay`, `GSC`, none on `theuth` or `Usage Watch`.
+- Collapsing `4aDay` set `aria-expanded="false"`, and after a reload it stayed collapsed with `localStorage['theuth.agents-org-collapsed'] = ["4aday"]`.
+- List view: the same three headers; Engineer is indented under Chief of Staff and Usage Watch under theuth. Org chart view: the
+  `reports_to` tree with `4aDay` and `GSC` pills in the chip row, and cards that are not clipped.
+- `/agents/usage-watch/runtime`: Organisation `Ops`, then Save changes, wrote `org: "Ops"` to `usage-watch.md`. `/agents` then showed
+  `4aDay 2, GSC 1, Ops 1, Ungrouped 1`.
+- 390×844: the grouped list with 44 px headers (`h=44` on each `[data-org-toggle]`).
+- Zero-org fallback: with every `org:` line removed and the saved view cleared, the radios are `Org chart | List`, with no groups, no badges and no "Ungrouped".
+
+The iOS Simulator was not run. The narrow viewport above is the shared UI's mobile layout.

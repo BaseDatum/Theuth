@@ -54,10 +54,7 @@ mod tests {
             normalize_org(Some("  4aDay  ".into())),
             Ok(Some("4aDay".into()))
         );
-        assert_eq!(
-            normalize_org(Some("GSC".into())),
-            Ok(Some("GSC".into()))
-        );
+        assert_eq!(normalize_org(Some("GSC".into())), Ok(Some("GSC".into())));
         assert_eq!(
             normalize_org(Some("  日本語  ".into())),
             Ok(Some("日本語".into()))
