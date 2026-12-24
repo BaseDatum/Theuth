@@ -157,7 +157,16 @@ export function BudgetBar({ agent: a, withText = true, className }: { agent: Age
 
 /** Optional presentation-only organisation tag pill (`org:` in `agents/<name>.md`, design 255). */
 export function OrgBadge({ org, className }: { org: string | null | undefined; className?: string }): React.ReactElement | null {
-  void org
-  void className
-  throw new Error('TODO: L3-ui-agents-view')
+  const label = org?.trim()
+  if (!label) return null
+  return (
+    <Badge
+      variant="secondary"
+      data-slot="org-badge"
+      className={cn('max-w-28 truncate font-normal', className)}
+      title={`Org: ${label}`}
+    >
+      {label}
+    </Badge>
+  )
 }

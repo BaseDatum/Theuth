@@ -13,7 +13,7 @@ import {
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
-import { AgentAvatar } from './identity'
+import { AgentAvatar, OrgBadge } from './identity'
 import { useAgentActions } from './queries'
 
 /**
@@ -38,6 +38,7 @@ export function HiringInbox({ agents }: { agents: AgentSummary[] }) {
             <AgentAvatar name={a.file.name} title={a.file.title} size={28} />
             <Link to="/agents/$name/$tab" params={{ name: a.file.name, tab: 'overview' }} className="min-w-0 flex-1 hover:underline">
               <b>{a.file.title}</b> <span className="font-mono text-fg-tertiary">{a.file.name}</span>
+              {a.file.org && <OrgBadge org={a.file.org} className="ml-1.5 align-middle" />}
               <span className="block truncate text-fg-secondary">
                 proposed by {a.file.proposed_by ?? '—'} · reports to {a.file.reports_to}
                 {a.file.budget.type === 'monthly' && ` · ${a.file.budget.amount} ${a.file.budget.currency}/month`}

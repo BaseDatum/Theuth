@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
 import { HealthDot, HealthHover } from './HealthPopover'
 import type { HealthIndex } from './health'
-import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip, statusDot } from './identity'
+import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, OrgBadge, PausedChip, RemoteChip, statusDot } from './identity'
+import { nodeOrg } from './org-groups'
 import { CARD_STRIP_CAP, dotLabel, stateText } from './sessions'
 import { CARD, type Node, type NodeInfo, layout } from './tree'
 import { useAgentSessions, useLingering } from './useAgentSessions'
@@ -86,7 +87,7 @@ export function OrgChart({ root, info, health }: { root: Node; info: (n: Node) =
       </svg>
       <div className="absolute top-0 left-0" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`, transformOrigin: '0 0' }}>
         {l.cards.map((p) => (
-          <Card key={p.node.key} node={p.node} info={info(p.node)} health={health} style={{ left: p.x, top: p.y, width: CARD.w, minHeight: CARD.h }} />
+          <AgentCard key={p.node.key} node={p.node} info={info(p.node)} health={health} style={{ left: p.x, top: p.y, width: CARD.w, minHeight: CARD.h }} />
         ))}
       </div>
       <div className="absolute top-2 right-2 flex flex-col gap-1 rounded-lg border border-border-subtle bg-background p-1">
@@ -105,13 +106,36 @@ export function OrgChart({ root, info, health }: { root: Node; info: (n: Node) =
 }
 
 /** One agent: the card body links to the detail page; under it the live-sessions strip (100 D4) — a sibling, so a dot tap opens the session, not the agent. */
-function Card({ node, info, health, style }: { node: Node; info: NodeInfo; health: HealthIndex; style: React.CSSProperties }) {
+export function AgentCard({
+  node,
+  info,
+  health,
+  style,
+  className,
+}: {
+  node: Node
+  info: NodeInfo
+  health: HealthIndex
+  style?: React.CSSProperties
+  className?: string
+}) {
   const { name, agent: a, remote: r, on } = node
   const title = a?.file.title ?? r?.title ?? name
+  const org = nodeOrg(node)
+  const positioned = style !== undefined
   // 182: another machine's agent — no page, desk or switch here; the file's status, dimmed.
   if (r)
     return (
-      <div draggable={false} onPointerDown={(e) => e.stopPropagation()} className="absolute flex flex-col gap-1.5 rounded-lg border border-dashed border-border-subtle bg-background p-2.5 text-sm opacity-[.72]" style={style}>
+      <div
+        draggable={false}
+        onPointerDown={(e) => e.stopPropagation()}
+        className={cn(
+          positioned ? 'absolute' : 'relative min-h-[112px]',
+          'flex flex-col gap-1.5 rounded-lg border border-dashed border-border-subtle bg-background p-2.5 text-sm opacity-[.72]',
+          className,
+        )}
+        style={style}
+      >
         <div className="flex items-center gap-2">
           <AgentAvatar name={name} title={title} size={32} />
           <span className="min-w-0 flex-1">
@@ -124,6 +148,7 @@ function Card({ node, info, health, style }: { node: Node; info: NodeInfo; healt
         </div>
         <div className="flex items-center gap-1.5 text-xs text-fg-secondary">
           <RemoteChip status={r.status} />
+          <OrgBadge org={org} />
           <span className="ml-auto shrink-0 tabular-nums">{info.open ?? '—'} open</span>
         </div>
       </div>
@@ -134,7 +159,12 @@ function Card({ node, info, health, style }: { node: Node; info: NodeInfo; healt
       <div
         draggable={false}
         onPointerDown={(e) => e.stopPropagation()}
-        className={cn('absolute flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-background p-2.5 text-sm shadow-xs hover:bg-layer-2', a?.file.paused && 'opacity-60')}
+        className={cn(
+          positioned ? 'absolute' : 'relative min-h-[112px]',
+          'flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-background p-2.5 text-sm shadow-xs hover:bg-layer-2',
+          a?.file.paused && 'opacity-60',
+          className,
+        )}
         style={style}
       >
         <Link to="/agents/$name/$tab" params={{ name, tab: 'overview' }} draggable={false} className="flex flex-col gap-1.5">
@@ -154,6 +184,7 @@ function Card({ node, info, health, style }: { node: Node; info: NodeInfo; healt
           </div>
           <div className="flex items-center gap-1.5 text-xs text-fg-secondary">
             {a && (a.status === 'paused' ? <PausedChip agent={a} /> : a.file.paused ? <span className="text-fg-tertiary">paused</span> : <ActivityChip status={a.status} waiting={a.waiting_on} />)}
+            <OrgBadge org={org} />
             {a && <span className="ml-auto shrink-0 tabular-nums">{info.open ?? a.open_tasks} open</span>}
           </div>
           {a && <BudgetBar agent={a} />}

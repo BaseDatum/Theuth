@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { List, Network, UserPlus } from 'lucide-react'
+import { ChevronDown, ChevronRight, LayoutGrid, List, Network, UserPlus } from 'lucide-react'
 import { useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -13,21 +13,40 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import { HiringInbox } from './HiringInbox'
-import { OrgChart } from './OrgChart'
+import { AgentCard, OrgChart } from './OrgChart'
 import { HealthButton } from './HealthPopover'
 import { type HealthIndex, useHealthIndex } from './health'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip } from './identity'
 import { proposed } from './hiring'
 import { AgentSessionRows } from './AgentSessionRows'
 import { MemoryBadge } from './MemoryBadge'
+import {
+  type OrgGroup,
+  flattenGroupRows,
+  groupNodesByOrg,
+  hasAnyOrg,
+  loadCollapsedOrgs,
+  saveCollapsedOrgs,
+  toggleCollapsedOrg,
+} from './org-groups'
 import { type Node, type NodeInfo, tree } from './tree'
 
 const VIEW_KEY = 'theuth.agents-view'
-type View = 'org' | 'list'
+type View = 'groups' | 'org' | 'list'
+
+function loadSavedView(): View | null {
+  try {
+    const v = localStorage.getItem(VIEW_KEY)
+    return v === 'groups' || v === 'org' || v === 'list' ? v : null
+  } catch {
+    return null
+  }
+}
 
 /**
- * `/agents` (67 §12, paperclip's Agents page): the roster as an org chart by `reports_to` rooted at the built-in
- * `theuth`, or as a list; "Hire an agent" leads to the wizard; proposed agents wait in the Hiring inbox on top.
+ * `/agents` (67 §12, paperclip's Agents page): the roster grouped by `org` (design 255) when tags are present,
+ * as an org chart by `reports_to` rooted at the built-in `theuth`, or as a list; "Hire an agent" leads to the wizard;
+ * proposed agents wait in the Hiring inbox on top.
  */
 export function AgentsView() {
   const sidebar = useSidebar()
@@ -39,10 +58,21 @@ export function AgentsView() {
   // The one `team_health` request: the cards and rows below read their agent's stats from it.
   const health = useHealthIndex()
   const remote = remoteAgents(roster.data ?? [], mesh.data, tasks.data ?? [])
-  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'org'))
+  const [savedView, setSavedView] = useState<View | null>(loadSavedView)
+  const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsedOrgs)
+  const onToggleOrg = (key: string) =>
+    setCollapsed((prev) => {
+      const next = toggleCollapsedOrg(prev, key)
+      saveCollapsedOrgs(next)
+      return next
+    })
   const list = agents.data ?? []
   // Proposed agents are hires awaiting approval: they wait in the inbox, not on the chart.
-  const root = tree(list.filter((a) => a.status !== 'proposed' && a.file.proposed_by === null), remote, mesh.data?.self_name ?? null)
+  const visible = list.filter((a) => a.status !== 'proposed' && a.file.proposed_by === null)
+  const grouped = hasAnyOrg(visible, remote)
+  const effectiveView: View = grouped ? (savedView ?? 'groups') : savedView === 'list' ? 'list' : 'org'
+  const root = tree(visible, remote, mesh.data?.self_name ?? null)
+  const groups = grouped ? groupNodesByOrg(visible, remote, mesh.data?.self_name ?? null) : []
   // One row/card per (agent, engine): the count and "where" are per node, the open count by task home.
   const info = (n: Node): NodeInfo => ({
     open: n.remote ? n.remote.open : tasks.data && mesh.data ? openOn(tasks.data, mesh.data, mesh.data.self_id, n.name) : undefined,
@@ -63,16 +93,25 @@ export function AgentsView() {
           type="single"
           variant="outline"
           size="sm"
-          value={view}
+          value={effectiveView}
           onValueChange={(v) => {
             if (v) {
-              setView(v as View)
-              localStorage.setItem(VIEW_KEY, v)
+              setSavedView(v as View)
+              try {
+                localStorage.setItem(VIEW_KEY, v)
+              } catch {
+                // ignore storage errors
+              }
             }
           }}
           aria-label="Agent view"
           className="hidden sm:flex"
         >
+          {grouped && (
+            <ToggleGroupItem value="groups" aria-label="Groups">
+              <LayoutGrid />
+            </ToggleGroupItem>
+          )}
           <ToggleGroupItem value="org" aria-label="Org chart">
             <Network />
           </ToggleGroupItem>
@@ -99,8 +138,138 @@ export function AgentsView() {
           Only the built-in <b>theuth</b> so far. Hire an agent to give it a report — or ask theuth to propose one.
         </p>
       )}
-      {agents.data && (view === 'org' && !sidebar.isMobile ? <OrgChart root={root} info={info} health={health} /> : <Table root={root} info={info} health={health} />)}
+      {agents.data &&
+        (!grouped ? (
+          effectiveView === 'org' && !sidebar.isMobile ? (
+            <OrgChart root={root} info={info} health={health} />
+          ) : (
+            <Table root={root} info={info} health={health} />
+          )
+        ) : sidebar.isMobile || effectiveView === 'list' ? (
+          <GroupedTable groups={groups} collapsed={collapsed} onToggle={onToggleOrg} info={info} health={health} />
+        ) : effectiveView === 'groups' ? (
+          <OrgGroupsGrid groups={groups} collapsed={collapsed} onToggle={onToggleOrg} info={info} health={health} />
+        ) : (
+          <OrgChart root={root} info={info} health={health} />
+        ))}
     </article>
+  )
+}
+
+/** Accessible collapsible header shared by grouped cards and grouped table views (design 255). */
+function OrgSectionHeader({
+  group,
+  collapsed,
+  onToggle,
+}: {
+  group: OrgGroup
+  collapsed: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      data-org-toggle={group.key}
+      onClick={onToggle}
+      className="flex min-h-11 w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-layer-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9"
+    >
+      {collapsed ? (
+        <ChevronRight className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+      ) : (
+        <ChevronDown className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+      )}
+      <span className="truncate text-xs font-semibold tracking-wide text-fg-secondary">{group.label}</span>
+      <span data-org-count className="rounded-full bg-layer-2 px-2 py-0.5 text-xs font-medium text-fg-tertiary tabular-nums">
+        {group.count}
+      </span>
+    </button>
+  )
+}
+
+/** Collapsible org sections of responsive Agent cards (default wide-viewport view when `org:` tags are present). */
+function OrgGroupsGrid({
+  groups,
+  collapsed,
+  onToggle,
+  info,
+  health,
+}: {
+  groups: readonly OrgGroup[]
+  collapsed: ReadonlySet<string>
+  onToggle: (key: string) => void
+  info: (n: Node) => NodeInfo
+  health: HealthIndex
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border-subtle">
+      {groups.map((group) => {
+        const isCollapsed = collapsed.has(group.key)
+        const rows = isCollapsed ? [] : flattenGroupRows(group.nodes)
+        return (
+          <section key={group.key} data-org-group={group.key}>
+            <div className="bg-layer-1/60">
+              <OrgSectionHeader group={group} collapsed={isCollapsed} onToggle={() => onToggle(group.key)} />
+            </div>
+            {!isCollapsed && (
+              <div className="grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {rows.map(({ node }) => (
+                  <AgentCard key={node.key} node={node} info={info(node)} health={health} />
+                ))}
+              </div>
+            )}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Collapsible org sections rendered as table rows indented by intra-org `reports_to` (List view and mobile/iOS). */
+function GroupedTable({
+  groups,
+  collapsed,
+  onToggle,
+  info,
+  health,
+}: {
+  groups: readonly OrgGroup[]
+  collapsed: ReadonlySet<string>
+  onToggle: (key: string) => void
+  info: (n: Node) => NodeInfo
+  health: HealthIndex
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-auto">
+      <table className="w-full text-sm">
+        <thead className="sticky top-0 z-10 bg-background text-left text-xs text-fg-tertiary">
+          <tr className="[&>th]:px-3 [&>th]:py-2 [&>th]:font-medium">
+            <th>Agent</th>
+            <th className="hidden md:table-cell">Active</th>
+            <th className="hidden md:table-cell">Activity</th>
+            <th className="hidden md:table-cell">Reports to</th>
+            <th className="text-right">Open</th>
+            <th className="hidden w-40 lg:table-cell">Budget</th>
+          </tr>
+        </thead>
+        {groups.map((group) => {
+          const isCollapsed = collapsed.has(group.key)
+          const rows = isCollapsed ? [] : flattenGroupRows(group.nodes)
+          return (
+            <tbody key={group.key} data-org-group={group.key}>
+              <tr className="border-t border-border-subtle bg-layer-1/60">
+                <td colSpan={6} className="p-0">
+                  <OrgSectionHeader group={group} collapsed={isCollapsed} onToggle={() => onToggle(group.key)} />
+                </td>
+              </tr>
+              {rows.map(({ node, depth }) => (
+                <Row key={node.key} node={node} depth={depth} info={info(node)} health={health} />
+              ))}
+            </tbody>
+          )
+        })}
+      </table>
+    </div>
   )
 }
 
