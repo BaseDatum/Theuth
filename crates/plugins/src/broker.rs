@@ -2,6 +2,7 @@
 //! own headless session, human-only asks), `input` (`ChannelVia::Plugin`), `ping` (design §6.4,
 //! §10.3). Grant and rate checks happen in the actor before these run.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ fn agents_missing() -> PipeError {
 /// `plugin: <name>` headless session (no pseudo-project), no model turn ever; capped at the
 /// grant's `max_risk` so the registry refuses anything above it. The held session is reused only
 /// while its cap equals `cap` (review R13).
-async fn headless(
+pub(crate) async fn headless(
     slot: &SessionSlot,
     plugin: &str,
     cap: tools::Risk,
@@ -132,8 +133,58 @@ pub(crate) async fn call(
     Ok(json!({ "content": out.content, "is_error": out.is_error, "structured": out.structured }))
 }
 
+/// Validate plugin-supplied attachment paths for `input`: every path must be absolute,
+/// canonicalize to an existing regular file strictly inside `data_dir`, and be at most
+/// [`agent::user::MAX_FILE`] bytes (design 255 §3.3).
+pub(crate) fn validate_input_files(
+    data_dir: &Path,
+    raw: &[String],
+) -> Result<Vec<PathBuf>, PipeError> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canonical_dir = std::fs::canonicalize(data_dir).map_err(|_| {
+        PipeError::params("/files", "file must reside inside the plugin's data directory")
+    })?;
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let p = Path::new(item);
+        if !p.is_absolute() {
+            return Err(PipeError::params("/files", "file path must be absolute"));
+        }
+        let canonical = std::fs::canonicalize(p)
+            .map_err(|e| PipeError::params("/files", format!("file not accessible: {e}")))?;
+        if !canonical.starts_with(&canonical_dir) {
+            return Err(PipeError::params(
+                "/files",
+                "file must reside inside the plugin's data directory",
+            ));
+        }
+        let meta = std::fs::metadata(&canonical)
+            .map_err(|e| PipeError::params("/files", format!("file not accessible: {e}")))?;
+        if !meta.is_file() {
+            return Err(PipeError::params("/files", "file must be a regular file"));
+        }
+        if meta.len() > agent::user::MAX_FILE {
+            return Err(PipeError::params(
+                "/files",
+                format!(
+                    "file exceeds maximum size of {} bytes",
+                    agent::user::MAX_FILE
+                ),
+            ));
+        }
+        out.push(canonical);
+    }
+    Ok(out)
+}
+
 /// Run a granted, rate-admitted `input`: a `SendInput` stamped `via: plugin`.
-pub(crate) async fn input(plugin: String, params: Value) -> Result<Value, PipeError> {
+pub(crate) async fn input(
+    plugin: String,
+    data_dir: PathBuf,
+    params: Value,
+) -> Result<Value, PipeError> {
     let Some(text) = params
         .get("text")
         .and_then(Value::as_str)
@@ -153,6 +204,39 @@ pub(crate) async fn input(plugin: String, params: Value) -> Result<Value, PipeEr
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|_| PipeError::params("/delivery", "steer or next_turn"))?,
     };
+    let chat = match params.get("chat") {
+        None | Some(Value::Null) => agent::ChannelChat::Dm,
+        Some(Value::String(s)) => match s.as_str() {
+            "dm" => agent::ChannelChat::Dm,
+            "group" => agent::ChannelChat::Group,
+            _ => return Err(PipeError::params("/chat", "expected dm or group")),
+        },
+        Some(_) => return Err(PipeError::params("/chat", "expected dm or group")),
+    };
+    let from = match params.get("from") {
+        None | Some(Value::Null) => Some(plugin),
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(format!("{plugin}: {}", s.trim())),
+        Some(Value::String(_)) => Some(plugin),
+        Some(_) => return Err(PipeError::params("/from", "`from` must be a string")),
+    };
+    let title = match params.get("title") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Some(_) => return Err(PipeError::params("/title", "`title` must be a string")),
+    };
+    let raw_files: Vec<String> = match params.get("files") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| PipeError::params("/files", "`files` must be an array of paths"))?,
+    };
+    let files = validate_input_files(&data_dir, &raw_files)?;
     let agents = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
         .ok()
         .flatten()
@@ -161,14 +245,14 @@ pub(crate) async fn input(plugin: String, params: Value) -> Result<Value, PipeEr
         .ask(agent::SendInput {
             session,
             text: text.to_owned(),
-            files: Vec::new(),
+            files,
             delivery,
             id: None,
             channel: Some(agent::ChannelOrigin {
                 via: agent::ChannelVia::Plugin,
-                chat: agent::ChannelChat::Dm,
-                from: Some(plugin),
-                title: None,
+                chat,
+                from,
+                title,
             }),
             origin: Some(agent::InputOrigin::Harness),
         })
@@ -212,5 +296,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!((tool.as_str(), args), ("knowledge_search", json!({"q": 1})));
+    }
+
+    #[test]
+    fn validate_input_files_enforces_data_dir_containment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("plugin-data").join("demo");
+        let inbox = data_dir.join("inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let ok_file = inbox.join("photo.png");
+        std::fs::write(&ok_file, b"png-bytes").unwrap();
+
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+
+        let valid = validate_input_files(&data_dir, &[ok_file.display().to_string()]).unwrap();
+        assert_eq!(valid, vec![std::fs::canonicalize(&ok_file).unwrap()]);
+
+        assert!(validate_input_files(&data_dir, &[]).unwrap().is_empty());
+
+        let err = validate_input_files(&data_dir, &["inbox/photo.png".into()]).unwrap_err();
+        assert_eq!(err.code, -32602);
+
+        let err = validate_input_files(&data_dir, &[outside.display().to_string()]).unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert_eq!(
+            err.message,
+            "file must reside inside the plugin's data directory"
+        );
+
+        let traversal = inbox.join("..").join("..").join("..").join("outside.txt");
+        let err = validate_input_files(&data_dir, &[traversal.display().to_string()]).unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert_eq!(
+            err.message,
+            "file must reside inside the plugin's data directory"
+        );
+
+        let err = validate_input_files(&data_dir, &[inbox.display().to_string()]).unwrap_err();
+        assert_eq!(err.code, -32602);
+
+        let missing = inbox.join("missing.png");
+        let err = validate_input_files(&data_dir, &[missing.display().to_string()]).unwrap_err();
+        assert_eq!(err.code, -32602);
     }
 }

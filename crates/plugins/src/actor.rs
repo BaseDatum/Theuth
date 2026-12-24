@@ -95,6 +95,7 @@ struct Entry {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     line: ptools::Line,
     tools: Vec<String>,
+    channel: Option<String>,
     session: broker::SessionSlot,
     emit_rl: RateLimit,
     query_rl: RateLimit,
@@ -285,6 +286,7 @@ impl PluginsActor {
             stderr_tail: Arc::default(),
             line: Arc::new(RwLock::new(None)),
             tools: Vec::new(),
+            channel: None,
             session: Arc::default(),
             emit_rl: RateLimit::new(
                 cfg.emit_per_s,
@@ -336,6 +338,33 @@ impl PluginsActor {
             .into_iter()
             .map(|c| (c.name, c.describe))
             .collect()
+    }
+
+    /// Check whether another loaded plugin already declares the same channel name (design 255 D3).
+    fn channel_clashes(&self, name: &str, m: &Manifest) -> Vec<CheckIssue> {
+        let Some(ch) = &m.capabilities.channel else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (other, entry) in &self.plugins {
+            if other == name {
+                continue;
+            }
+            if entry
+                .manifest()
+                .and_then(|om| om.capabilities.channel.as_ref())
+                .is_some_and(|och| och.name == ch.name)
+            {
+                out.push(CheckIssue {
+                    path: "/capabilities".into(),
+                    message: format!(
+                        "channel `{}` is already provided by plugin `{other}`",
+                        ch.name
+                    ),
+                });
+            }
+        }
+        out
     }
 
     /// Topic checks that need the catalog (design §4.3): `subscribe.topic` must be public.
@@ -584,6 +613,7 @@ impl PluginsActor {
             Ok(Ok((parsed, requested, files, sha))) => {
                 let mut issues = self.catalog_issues(&parsed.manifest);
                 issues.extend(ptools::clashes(&parsed.manifest).await);
+                issues.extend(self.channel_clashes(name, &parsed.manifest));
                 if let Err(err) = manifest::check_name(name) {
                     issues.push(CheckIssue {
                         path: "/name".into(),
@@ -914,6 +944,7 @@ impl PluginsActor {
             });
         }
         self.register_tools(name, &parsed);
+        self.register_channel(name, &req);
         tokio::spawn(host::supervise(launch));
         self.set_state(name, PluginRunState::Starting, None).await;
     }
@@ -938,6 +969,36 @@ impl PluginsActor {
             .collect();
         e.tools = names;
         tokio::spawn(ptools::sync(self.rt.clone(), name.to_owned(), gone, tools));
+    }
+
+    /// Register (or update) this plugin's `agent::UserSink` when `capabilities.channel` is granted.
+    fn register_channel(&mut self, name: &str, req: &Grants) {
+        let Some(e) = self.plugins.get_mut(name) else {
+            return;
+        };
+        let want = req.capabilities.channel.as_ref().map(|c| c.name.as_str());
+        if e.channel.as_deref() != want
+            && let Some(prev) = e.channel.take()
+        {
+            tokio::spawn(crate::channel_sink::unregister(prev));
+        }
+        if let Some(ch) = &req.capabilities.channel {
+            e.channel = Some(ch.name.clone());
+            let sink = Arc::new(crate::channel_sink::PluginUserSink::new(
+                ch.name.clone(),
+                name.to_owned(),
+                e.line.clone(),
+                self.cfg.request_timeout_ms,
+            ));
+            tokio::spawn(crate::channel_sink::register(self.rt.clone(), sink));
+        }
+    }
+
+    /// Unregister this plugin's `agent::UserSink`, if any.
+    fn unregister_channel(&mut self, name: &str) {
+        if let Some(ch) = self.plugins.get_mut(name).and_then(|e| e.channel.take()) {
+            tokio::spawn(crate::channel_sink::unregister(ch));
+        }
     }
 
     /// A covered manifest change that leaves the spawn recipe (`run`, `cwd`, `env`) and the code
@@ -978,6 +1039,7 @@ impl PluginsActor {
             t.granted = req.subscribe.clone();
         }
         self.register_tools(name, &parsed);
+        self.register_channel(name, &req);
         if changed {
             self.log_to(name, "host", "grants changed while running: `granted` sent");
             conn.notify("granted", json!({ "grants": grants_view(&req) }));
@@ -1135,8 +1197,68 @@ impl PluginsActor {
                 let inflight = e.inflight.clone();
                 inflight.fetch_add(1, Ordering::Relaxed);
                 let plugin = name.to_owned();
+                let data_dir = self.paths.data.join(name);
                 tokio::spawn(async move {
-                    let r = broker::input(plugin, params).await;
+                    let r = broker::input(plugin, data_dir, params).await;
+                    inflight.fetch_sub(1, Ordering::Relaxed);
+                    conn.reply(id, r);
+                });
+            }
+            crate::psecrets::METHOD_SECRET_REQUEST => {
+                let Some(grant) = granted.capabilities.secrets.clone() else {
+                    self.log_to(name, "host", "not granted: capability secrets");
+                    conn.reply(id, Err(PipeError::not_granted("capability", "secrets")));
+                    return;
+                };
+                let inflight = e.inflight.clone();
+                inflight.fetch_add(1, Ordering::Relaxed);
+                let (slot, plugin) = (e.session.clone(), name.to_owned());
+                tokio::spawn(async move {
+                    let r = crate::psecrets::request(slot, plugin, grant, params).await;
+                    inflight.fetch_sub(1, Ordering::Relaxed);
+                    conn.reply(id, r);
+                });
+            }
+            crate::psecrets::METHOD_SECRET_GET => {
+                let Some(grant) = granted.capabilities.secrets.clone() else {
+                    self.log_to(name, "host", "not granted: capability secrets");
+                    conn.reply(id, Err(PipeError::not_granted("capability", "secrets")));
+                    return;
+                };
+                let inflight = e.inflight.clone();
+                inflight.fetch_add(1, Ordering::Relaxed);
+                let rt = self.rt.clone();
+                tokio::spawn(async move {
+                    let r = crate::psecrets::get(rt, grant, params).await;
+                    inflight.fetch_sub(1, Ordering::Relaxed);
+                    conn.reply(id, r);
+                });
+            }
+            crate::psecrets::METHOD_SECRET_SET => {
+                let Some(grant) = granted.capabilities.secrets.clone() else {
+                    self.log_to(name, "host", "not granted: capability secrets");
+                    conn.reply(id, Err(PipeError::not_granted("capability", "secrets")));
+                    return;
+                };
+                let inflight = e.inflight.clone();
+                inflight.fetch_add(1, Ordering::Relaxed);
+                let plugin = name.to_owned();
+                tokio::spawn(async move {
+                    let r = crate::psecrets::set(plugin, grant, params).await;
+                    inflight.fetch_sub(1, Ordering::Relaxed);
+                    conn.reply(id, r);
+                });
+            }
+            crate::psecrets::METHOD_SECRET_DELETE => {
+                let Some(grant) = granted.capabilities.secrets.clone() else {
+                    self.log_to(name, "host", "not granted: capability secrets");
+                    conn.reply(id, Err(PipeError::not_granted("capability", "secrets")));
+                    return;
+                };
+                let inflight = e.inflight.clone();
+                inflight.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let r = crate::psecrets::delete(grant, params).await;
                     inflight.fetch_sub(1, Ordering::Relaxed);
                     conn.reply(id, r);
                 });
@@ -1491,7 +1613,7 @@ fn pace_of<'a>(e: &'a mut Entry, placement: &str, cfg: &PluginsConfig) -> &'a mu
     })
 }
 
-/// `hello.params.grants` / `granted.params.grants` (design §6.2).
+/// `hello.params.grants` / `granted.params.grants` (design §6.2, 255 §3.2).
 pub(crate) fn grants_view(g: &Grants) -> Value {
     json!({
         "subscribe": g.subscribe,
@@ -1502,6 +1624,8 @@ pub(crate) fn grants_view(g: &Grants) -> Value {
             "notify": g.capabilities.notify,
             "input": g.capabilities.input,
             "call": g.capabilities.call,
+            "channel": g.capabilities.channel,
+            "secrets": g.capabilities.secrets,
         },
     })
 }
@@ -1705,6 +1829,7 @@ impl Message<FolderChanged> for PluginsActor {
                     // Folder removed by hand: stop and forget it (the grant stays until uninstall).
                     self.stop(&name, AfterStop::Gone);
                     self.unregister_tools(&name).await;
+                    self.unregister_channel(&name);
                     if let Ok(mut i) = self.inbox.lock() {
                         i.forget(&name);
                     }
@@ -1758,8 +1883,12 @@ impl Message<ProcessEnded> for PluginsActor {
         self.board.drop_plugin(&m.name);
         let name = m.name.clone();
         match stopping {
-            Some(AfterStop::Disable) => self.set_state(&name, PluginRunState::Disabled, None).await,
+            Some(AfterStop::Disable) => {
+                self.unregister_channel(&name);
+                self.set_state(&name, PluginRunState::Disabled, None).await;
+            }
             Some(AfterStop::Gone) => {
+                self.unregister_channel(&name);
                 self.set_state(&name, PluginRunState::Stopping, None).await;
                 if !self.paths.plugins.join(&name).exists() {
                     self.plugins.remove(&name);
@@ -1790,7 +1919,10 @@ impl Message<ProcessEnded> for PluginsActor {
                     .backoff
                     .after_exit(policy, m.kind, m.ran_for, Instant::now())
                 {
-                    Next::Exited => self.set_state(&name, PluginRunState::Exited, m.error).await,
+                    Next::Exited => {
+                        self.unregister_channel(&name);
+                        self.set_state(&name, PluginRunState::Exited, m.error).await;
+                    }
                     Next::Retry(delay) => {
                         let epoch = e.epoch;
                         let me = me.clone();
@@ -1821,6 +1953,7 @@ impl Message<ProcessEnded> for PluginsActor {
                                 },
                             );
                         }
+                        self.unregister_channel(&name);
                         self.set_state(&name, PluginRunState::Failed, m.error).await;
                     }
                 }
@@ -1962,6 +2095,10 @@ impl Message<ShutdownAll> for PluginsActor {
                     .map(|r| r.conn.gone.clone())
             })
             .collect();
+        let all_names: Vec<String> = self.plugins.keys().cloned().collect();
+        for n in &all_names {
+            self.unregister_channel(n);
+        }
         for n in &names {
             self.stop(n, AfterStop::Gone);
         }
@@ -2044,6 +2181,7 @@ impl Message<CheckPath> for PluginsActor {
             let req = manifest::requested(&parsed.manifest, &self.tool_risk(&name));
             let mut errors = self.catalog_issues(&parsed.manifest);
             errors.extend(ptools::clashes(&parsed.manifest).await);
+            errors.extend(self.channel_clashes(&name, &parsed.manifest));
             errors.extend(self.secret_issues(&req).await);
             let describe = self.describe();
             report.lines = manifest::card_lines(
@@ -2235,9 +2373,11 @@ impl Message<SetEnabled> for PluginsActor {
         } else if self.plugins.get(&m.name).is_some_and(|e| e.run.is_some()) {
             self.stop(&m.name, AfterStop::Disable);
             self.unregister_tools(&m.name).await;
+            self.unregister_channel(&m.name);
             self.set_state(&m.name, PluginRunState::Stopping, None)
                 .await;
         } else {
+            self.unregister_channel(&m.name);
             self.set_state(&m.name, PluginRunState::Disabled, None)
                 .await;
         }
@@ -2318,6 +2458,7 @@ impl Message<Uninstall> for PluginsActor {
         }
         self.stop(&m.name, AfterStop::Gone);
         self.unregister_tools(&m.name).await;
+        self.unregister_channel(&m.name);
         let trash = self.paths.plugins.join(".trash").join(format!(
             "{}-{}",
             m.name,
@@ -3065,5 +3206,80 @@ mod tests {
         assert_ne!(new_offers[0].content_sha256, offer_b.content_sha256);
 
         actor.ask(ShutdownAll).await.unwrap();
+    }
+
+    #[test]
+    fn grants_view_includes_channel_and_secrets() {
+        let mut g = Grants::default();
+        g.capabilities.channel = Some(ChannelGrant {
+            name: "bridge".into(),
+            label: "Bridge".into(),
+            icon: "message-square".into(),
+        });
+        g.capabilities.secrets = Some(SecretsGrant {
+            prefix: "plugin.bridge.".into(),
+        });
+        let v = grants_view(&g);
+        assert_eq!(
+            v["capabilities"]["channel"],
+            json!({
+                "name": "bridge",
+                "label": "Bridge",
+                "icon": "message-square",
+            })
+        );
+        assert_eq!(
+            v["capabilities"]["secrets"],
+            json!({
+                "prefix": "plugin.bridge.",
+            })
+        );
+    }
+
+    #[test]
+    fn channel_clashes_detects_duplicate_channel_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(Default::default(), tmp.path().to_path_buf());
+        let mut actor = PluginsActor::new(rt, PluginsConfig::default());
+
+        let mut first = manifest::parse(
+            "name: alpha\nversion: 0.1.0\ndescription: alpha\nprotocol: 1\nrun: [sh, run.sh]\n",
+        )
+        .unwrap();
+        first.manifest.capabilities.channel = Some(ChannelGrant {
+            name: "bridge".into(),
+            label: "Bridge".into(),
+            icon: "message-square".into(),
+        });
+        let mut entry = actor.new_entry("alpha");
+        entry.parsed = Some(first);
+        actor.plugins.insert("alpha".into(), entry);
+
+        let mut second = manifest::parse(
+            "name: beta\nversion: 0.1.0\ndescription: beta\nprotocol: 1\nrun: [sh, run.sh]\n",
+        )
+        .unwrap();
+        second.manifest.capabilities.channel = Some(ChannelGrant {
+            name: "bridge".into(),
+            label: "Bridge 2".into(),
+            icon: "message-square".into(),
+        });
+
+        let clashes = actor.channel_clashes("beta", &second.manifest);
+        assert_eq!(
+            clashes,
+            vec![CheckIssue {
+                path: "/capabilities".into(),
+                message: "channel `bridge` is already provided by plugin `alpha`".into(),
+            }]
+        );
+        assert!(actor.channel_clashes("alpha", &second.manifest).is_empty());
+
+        second.manifest.capabilities.channel = Some(ChannelGrant {
+            name: "other-bridge".into(),
+            label: "Other".into(),
+            icon: "message-square".into(),
+        });
+        assert!(actor.channel_clashes("beta", &second.manifest).is_empty());
     }
 }
