@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use agent::{Outbound, UserSink};
 
+use crate::error::PluginsError;
 use crate::ptools::Line;
-use crate::types::{ChannelDeliverParams, ChannelDeliverResult};
+use crate::types::{ChannelDeliverFile, ChannelDeliverParams, ChannelDeliverResult};
 
 /// Built-in channel names that an external plugin may never shadow (design 255 D3).
 pub const BUILTIN_CHANNELS: &[&str] = &["slack", "signal", "telegram", "whatsapp"];
@@ -38,14 +39,34 @@ pub(crate) struct PluginUserSink {
 impl PluginUserSink {
     /// Construct a sink bound to `plugin`'s live connection slot.
     pub(crate) fn new(channel: String, plugin: String, line: Line, request_timeout_ms: u64) -> Self {
-        let _ = (channel, plugin, line, request_timeout_ms);
-        todo!("Lane A2: construct PluginUserSink with timeout = max(request_timeout_ms, 60_000)")
+        let timeout = Duration::from_millis(request_timeout_ms).max(CHANNEL_DELIVER_TIMEOUT);
+        Self {
+            channel,
+            plugin,
+            line,
+            timeout,
+        }
     }
 
     /// Build [`ChannelDeliverParams`] from an [`Outbound`] message.
     pub(crate) fn build_params(&self, m: &Outbound, fallback: bool) -> ChannelDeliverParams {
-        let _ = (m, fallback);
-        todo!("Lane A2: map Outbound + fallback to ChannelDeliverParams")
+        ChannelDeliverParams {
+            channel: self.channel.clone(),
+            fallback,
+            sessions: m.sessions.iter().map(ToString::to_string).collect(),
+            origin: m.origin.clone(),
+            text: m.text.clone(),
+            files: m
+                .files
+                .iter()
+                .map(|f| ChannelDeliverFile {
+                    path: f.path.display().to_string(),
+                    name: f.name.clone(),
+                    mime: f.mime.clone(),
+                    bytes: f.bytes,
+                })
+                .collect(),
+        }
     }
 
     /// Map a plugin's [`ChannelDeliverResult`] into `UserSink::deliver`'s return contract.
@@ -53,8 +74,17 @@ impl PluginUserSink {
         channel: &str,
         res: ChannelDeliverResult,
     ) -> Result<Option<String>, String> {
-        let _ = (channel, res);
-        todo!("Lane A2: delivered=true -> Ok(Some(where)), error=Some(e) -> Err(e), else Ok(None)")
+        if res.delivered {
+            let dest = res
+                .destination
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| channel.to_owned());
+            Ok(Some(dest))
+        } else if let Some(err) = res.error {
+            Err(err)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -65,19 +95,259 @@ impl UserSink for PluginUserSink {
     }
 
     async fn deliver(&self, m: &Outbound, fallback: bool) -> Result<Option<String>, String> {
-        let _ = (m, fallback);
-        todo!("Lane A2: send channel/deliver over self.line and map result")
+        let Some(conn) = self.line.read().ok().and_then(|l| l.clone()) else {
+            return Err(format!(
+                "{}: plugin {} is not running",
+                self.channel, self.plugin
+            ));
+        };
+        let params = serde_json::to_value(self.build_params(m, fallback)).map_err(|e| {
+            format!(
+                "{}: failed to encode channel/deliver params: {e}",
+                self.channel
+            )
+        })?;
+        let raw = match tokio::time::timeout(
+            self.timeout,
+            conn.request(METHOD_CHANNEL_DELIVER, params),
+        )
+        .await
+        {
+            Ok(Ok(v)) => v,
+            Ok(Err(PluginsError::NotRunning { .. } | PluginsError::Exited { .. })) => {
+                return Err(format!(
+                    "{}: plugin {} is not running",
+                    self.channel, self.plugin
+                ));
+            }
+            Ok(Err(PluginsError::Timeout { .. })) | Err(_) => {
+                return Err(format!("{}: delivery timed out", self.channel));
+            }
+            Ok(Err(e)) => return Err(e.to_string()),
+        };
+        let parsed: ChannelDeliverResult = serde_json::from_value(raw).map_err(|e| {
+            format!("{}: invalid channel/deliver response: {e}", self.channel)
+        })?;
+        Self::map_result(&self.channel, parsed)
     }
 }
 
 /// Register `sink` with `agent::UserChannels` (`USER_ACTOR`) once it is available.
 pub(crate) async fn register(rt: runtime::Runtime, sink: Arc<PluginUserSink>) {
-    let _ = (rt, sink);
-    todo!("Lane A2: lookup_when USER_ACTOR and ask RegisterUserSink")
+    let Some(users) = rt
+        .lookup_when::<agent::UserChannels>(agent::USER_ACTOR)
+        .await
+    else {
+        return;
+    };
+    let sink: Arc<dyn UserSink> = sink;
+    let _ = users.ask(agent::RegisterUserSink(sink)).await;
 }
 
 /// Unregister `channel` from `agent::UserChannels` (`USER_ACTOR`) if running.
 pub(crate) async fn unregister(channel: String) {
-    let _ = channel;
-    todo!("Lane A2: lookup USER_ACTOR and ask UnregisterUserSink")
+    if let Ok(Some(users)) =
+        kameo::actor::ActorRef::<agent::UserChannels>::lookup(agent::USER_ACTOR)
+    {
+        let _ = users.ask(agent::UnregisterUserSink(channel)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::RwLock;
+
+    use agent::OutboundFile;
+    use kameo::actor::Spawn as _;
+    use runtime::SessionId;
+
+    use super::*;
+
+    fn sample_outbound() -> Outbound {
+        Outbound {
+            sessions: vec![SessionId::new()],
+            origin: "session deadbeef · Build status".into(),
+            text: "Build passed".into(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn build_params_maps_outbound_and_files() {
+        let line: Line = Arc::new(RwLock::new(None));
+        let sink = PluginUserSink::new("demo".into(), "demo-plugin".into(), line.clone(), 5_000);
+        assert_eq!(sink.timeout, CHANNEL_DELIVER_TIMEOUT);
+        let longer = PluginUserSink::new("demo".into(), "demo-plugin".into(), line, 90_000);
+        assert_eq!(longer.timeout, Duration::from_secs(90));
+
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        let outbound = Outbound {
+            sessions: vec![s1, s2],
+            origin: "session deadbeef · Report".into(),
+            text: "See attached".into(),
+            files: vec![OutboundFile {
+                path: PathBuf::from("/tmp/report.pdf"),
+                name: "report.pdf".into(),
+                mime: "application/pdf".into(),
+                bytes: 4096,
+            }],
+        };
+        let params = sink.build_params(&outbound, true);
+        assert_eq!(params.channel, "demo");
+        assert!(params.fallback);
+        assert_eq!(params.sessions, vec![s1.to_string(), s2.to_string()]);
+        assert_eq!(params.origin, "session deadbeef · Report");
+        assert_eq!(params.text, "See attached");
+        assert_eq!(
+            params.files,
+            vec![ChannelDeliverFile {
+                path: "/tmp/report.pdf".into(),
+                name: "report.pdf".into(),
+                mime: "application/pdf".into(),
+                bytes: 4096,
+            }]
+        );
+    }
+
+    #[test]
+    fn map_result_handles_delivered_unmatched_and_error() {
+        assert_eq!(
+            PluginUserSink::map_result(
+                "demo",
+                ChannelDeliverResult {
+                    delivered: true,
+                    destination: Some("demo: alice".into()),
+                    error: None,
+                }
+            ),
+            Ok(Some("demo: alice".into()))
+        );
+        assert_eq!(
+            PluginUserSink::map_result(
+                "demo",
+                ChannelDeliverResult {
+                    delivered: true,
+                    destination: None,
+                    error: None,
+                }
+            ),
+            Ok(Some("demo".into()))
+        );
+        assert_eq!(
+            PluginUserSink::map_result(
+                "demo",
+                ChannelDeliverResult {
+                    delivered: true,
+                    destination: Some("   ".into()),
+                    error: None,
+                }
+            ),
+            Ok(Some("demo".into()))
+        );
+        assert_eq!(
+            PluginUserSink::map_result(
+                "demo",
+                ChannelDeliverResult {
+                    delivered: false,
+                    destination: None,
+                    error: None,
+                }
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            PluginUserSink::map_result(
+                "demo",
+                ChannelDeliverResult {
+                    delivered: false,
+                    destination: None,
+                    error: Some("demo: not connected".into()),
+                }
+            ),
+            Err("demo: not connected".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn deliver_returns_not_running_when_line_is_empty() {
+        let line: Line = Arc::new(RwLock::new(None));
+        let sink = PluginUserSink::new("demo".into(), "demo-plugin".into(), line, 10_000);
+        let err = sink.deliver(&sample_outbound(), false).await.unwrap_err();
+        assert_eq!(err, "demo: plugin demo-plugin is not running");
+    }
+
+    #[tokio::test]
+    async fn register_and_unregister_with_user_channels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(Default::default(), tmp.path().to_path_buf());
+        let users = agent::UserChannels::spawn(agent::UserChannels::default());
+        users.register(agent::USER_ACTOR).unwrap();
+
+        let outbox = crate::proc::Outbox::new(16);
+        let conn = crate::host::Conn::new("demo-plugin", outbox.clone(), Duration::from_secs(5));
+        let (client, server) = tokio::io::duplex(4096);
+        let writer = tokio::spawn(crate::proc::write_loop(outbox.clone(), client));
+        let responder_conn = conn.clone();
+        let responder = tokio::spawn(async move {
+            use tokio::io::AsyncBufReadExt as _;
+            let mut reader = tokio::io::BufReader::new(server);
+            let mut buf = String::new();
+            if reader.read_line(&mut buf).await.unwrap_or(0) > 0
+                && let Ok(msg) = serde_json::from_str::<serde_json::Value>(&buf)
+                && let Some(id) = msg.get("id").cloned()
+            {
+                assert_eq!(msg["method"], METHOD_CHANNEL_DELIVER);
+                assert_eq!(msg["params"]["channel"], "demo");
+                responder_conn.resolve(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "delivered": true,
+                        "where": "demo: alice"
+                    }
+                }));
+            }
+        });
+
+        let line: Line = Arc::new(RwLock::new(Some(conn)));
+        let sink = Arc::new(PluginUserSink::new(
+            "demo".into(),
+            "demo-plugin".into(),
+            line,
+            10_000,
+        ));
+        register(rt, sink).await;
+
+        let delivered = users
+            .ask(agent::Deliver {
+                m: sample_outbound(),
+                via: Some("demo".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(delivered, vec!["demo: alice".to_owned()]);
+
+        outbox.close();
+        let _ = responder.await;
+        let _ = writer.await;
+
+        unregister("demo".into()).await;
+        let err = users
+            .ask(agent::Deliver {
+                m: sample_outbound(),
+                via: Some("demo".into()),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                kameo::error::SendError::HandlerError(ref msg)
+                    if msg == "no user channel named demo"
+            ),
+            "expected HandlerError(\"no user channel named demo\"), got {err:?}"
+        );
+    }
 }
