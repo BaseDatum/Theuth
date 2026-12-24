@@ -2,13 +2,711 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Network World Map</title>
+<style>
+  :root {
+    --wm-bg: var(--background, #0f1115);
+    --wm-fg: var(--foreground, #e5e7eb);
+    --wm-card: var(--card, #161922);
+    --wm-border: var(--border, #2a2f3d);
+    --wm-muted: var(--muted, #1f2430);
+    --wm-muted-fg: var(--muted-foreground, #9ca3af);
+    --wm-primary: var(--primary, #38bdf8);
+    --wm-chart-1: var(--chart-1, #38bdf8);
+    --wm-chart-2: var(--chart-2, #818cf8);
+    --wm-threat: #ef4444;
+    --wm-radius: var(--radius, 8px);
+    --wm-sans: var(--font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif);
+    --wm-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: var(--wm-bg);
+    color: var(--wm-fg);
+    font-family: var(--wm-sans);
+    overflow: hidden;
+  }
+  .map-shell {
+    position: relative;
+    width: 100%;
+    height: 416px;
+    background: var(--wm-card);
+    border: 1px solid var(--wm-border);
+    border-radius: var(--wm-radius);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .map-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+  }
+  svg#world-svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--wm-bg);
+  }
+  .graticule {
+    fill: none;
+    stroke: var(--wm-border);
+    stroke-width: 0.45;
+    stroke-opacity: 0.45;
+  }
+  .country {
+    fill: var(--wm-muted);
+    stroke: var(--wm-border);
+    stroke-width: 0.55;
+    stroke-linejoin: round;
+    transition: fill 220ms ease, fill-opacity 220ms ease;
+  }
+  .country:hover {
+    stroke: var(--wm-fg);
+    stroke-width: 0.9;
+  }
+  .country.active {
+    fill: var(--wm-chart-1);
+  }
+  .country.threat {
+    fill: var(--wm-threat);
+  }
+  .country.origin-country {
+    stroke: var(--wm-chart-2);
+    stroke-width: 1.05;
+  }
+  .arc {
+    fill: none;
+    stroke: var(--wm-chart-1);
+    stroke-linecap: round;
+    stroke-opacity: 0.82;
+    stroke-dasharray: 6 4;
+    animation: wm-flow 3.2s linear infinite;
+    cursor: pointer;
+  }
+  .arc.threat {
+    stroke: var(--wm-threat);
+    stroke-opacity: 0.95;
+  }
+  .arc:hover {
+    stroke-opacity: 1;
+  }
+  @keyframes wm-flow {
+    from { stroke-dashoffset: 40; }
+    to { stroke-dashoffset: 0; }
+  }
+  .origin-halo {
+    fill: var(--wm-chart-2);
+    fill-opacity: 0.22;
+    stroke: var(--wm-chart-2);
+    stroke-width: 1.1;
+  }
+  .origin-dot {
+    fill: var(--wm-chart-2);
+    stroke: var(--wm-bg);
+    stroke-width: 1.4;
+  }
+  .dest-dot {
+    fill: var(--wm-chart-1);
+    stroke: var(--wm-bg);
+    stroke-width: 1.1;
+    cursor: pointer;
+  }
+  .dest-dot.threat {
+    fill: var(--wm-threat);
+  }
+  .overlay-top {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .legend-card {
+    background: var(--wm-card);
+    border: 1px solid var(--wm-border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--wm-fg);
+    opacity: 0.94;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    pointer-events: auto;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    display: inline-block;
+  }
+  .swatch-origin { background: var(--wm-chart-2); }
+  .swatch-dest { background: var(--wm-chart-1); }
+  .swatch-threat { background: var(--wm-threat); }
+  .engines-bar {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    pointer-events: auto;
+  }
+  .engine-pill {
+    background: var(--wm-card);
+    border: 1px solid var(--wm-border);
+    border-radius: 999px;
+    padding: 3px 8px;
+    font-size: 10.5px;
+    font-family: var(--wm-mono);
+    color: var(--wm-fg);
+    opacity: 0.94;
+  }
+  .map-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--wm-border);
+    background: var(--wm-card);
+    font-size: 11px;
+    color: var(--wm-muted-fg);
+  }
+  .footer-stats {
+    font-family: var(--wm-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .footer-attribution {
+    white-space: nowrap;
+    font-weight: 500;
+  }
+</style>
 </head>
 <body>
-<div id="map-root">IP geolocation by DB-IP.com</div>
+<div class="map-shell" id="map-root">
+  <div class="map-stage">
+    <svg id="world-svg" viewBox="0 0 960 480" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Network traffic world map">
+      <g id="graticule-layer"></g>
+      <g id="countries-layer"></g>
+      <g id="arcs-layer"></g>
+      <g id="markers-layer"></g>
+    </svg>
+    <div class="overlay-top">
+      <div class="legend-card" id="legend">
+        <span class="legend-item"><span class="swatch swatch-origin"></span><span id="origin-label">This machine</span></span>
+        <span class="legend-item"><span class="swatch swatch-dest"></span><span id="dest-summary">0 destinations</span></span>
+        <span class="legend-item" id="threat-legend" style="display:none;"><span class="swatch swatch-threat"></span><span id="threat-summary">0 threats</span></span>
+      </div>
+      <div class="engines-bar" id="engines-bar">
+        <span class="engine-pill">local</span>
+      </div>
+    </div>
+  </div>
+  <div class="map-footer">
+    <span class="footer-stats" id="footer-stats">Waiting for live network frame…</span>
+    <span class="footer-attribution" id="footer-attribution">IP geolocation by DB-IP.com</span>
+  </div>
+</div>
 <script>
-// Frozen contract stub (lane L5-network-deck replaces this file with full SVG TopoJSON + arc renderer).
-const WORLD_TOPOLOGY = /*__WORLD_TOPOJSON__*/null;
+(function() {
+  "use strict";
+
+  const WORLD_TOPOLOGY = /*__WORLD_TOPOJSON__*/null;
+  const DEFAULT_ATTRIBUTION = "IP geolocation by DB-IP.com";
+  const MAP_W = 960;
+  const MAP_H = 480;
+
+  // ISO 3166-1 alpha-2 -> [3-digit ISO numeric string, lon, lat]
+  const ISO2_TO_NUM_CENTROID = {
+    US: ["840", -98.5, 39.8],
+    CA: ["124", -106.3, 56.1],
+    MX: ["484", -102.5, 23.6],
+    BR: ["076", -51.9, -14.2],
+    AR: ["032", -63.6, -38.4],
+    CL: ["152", -71.5, -35.7],
+    CO: ["170", -74.3, 4.6],
+    PE: ["604", -75.0, -9.2],
+    VE: ["862", -66.6, 6.4],
+    EC: ["218", -78.2, -1.8],
+    UY: ["858", -55.8, -32.5],
+    PA: ["591", -80.8, 8.5],
+    CR: ["188", -83.8, 9.7],
+    GB: ["826", -2.5, 54.5],
+    IE: ["372", -8.2, 53.4],
+    FR: ["250", 2.2, 46.2],
+    DE: ["276", 10.4, 51.2],
+    NL: ["528", 5.3, 52.1],
+    BE: ["056", 4.5, 50.5],
+    LU: ["442", 6.1, 49.8],
+    CH: ["756", 8.2, 46.8],
+    AT: ["040", 14.6, 47.5],
+    IT: ["380", 12.6, 41.9],
+    ES: ["724", -3.7, 40.5],
+    PT: ["620", -8.2, 39.4],
+    SE: ["752", 18.6, 60.1],
+    NO: ["578", 8.5, 60.5],
+    DK: ["208", 9.5, 56.3],
+    FI: ["246", 25.7, 61.9],
+    IS: ["352", -19.0, 64.9],
+    PL: ["616", 19.1, 51.9],
+    CZ: ["203", 15.5, 49.8],
+    SK: ["703", 19.7, 48.7],
+    HU: ["348", 19.5, 47.2],
+    RO: ["642", 25.0, 45.9],
+    BG: ["100", 25.5, 42.7],
+    GR: ["300", 21.8, 39.1],
+    HR: ["191", 15.2, 45.1],
+    SI: ["705", 14.9, 46.2],
+    RS: ["688", 21.0, 44.0],
+    EE: ["233", 25.0, 58.6],
+    LV: ["428", 24.6, 56.9],
+    LT: ["440", 23.9, 55.2],
+    BY: ["112", 28.0, 53.7],
+    UA: ["804", 31.2, 48.4],
+    RU: ["643", 95.0, 61.5],
+    TR: ["792", 35.2, 39.0],
+    CY: ["196", 33.4, 35.1],
+    IL: ["376", 34.9, 31.0],
+    JO: ["400", 36.2, 30.6],
+    AE: ["784", 53.8, 23.4],
+    SA: ["682", 45.1, 23.9],
+    QA: ["634", 51.2, 25.3],
+    KW: ["414", 47.5, 29.3],
+    OM: ["512", 55.9, 21.5],
+    IQ: ["368", 43.7, 33.2],
+    IR: ["364", 53.7, 32.4],
+    ZA: ["710", 22.9, -30.6],
+    EG: ["818", 30.8, 26.8],
+    MA: ["504", -7.1, 31.8],
+    DZ: ["012", 1.7, 28.0],
+    TN: ["788", 9.5, 33.9],
+    NG: ["566", 8.7, 9.1],
+    KE: ["404", 37.9, -0.0],
+    ET: ["231", 40.5, 9.1],
+    GH: ["288", -1.0, 7.9],
+    TZ: ["834", 34.9, -6.4],
+    IN: ["356", 78.9, 20.6],
+    PK: ["586", 69.3, 30.4],
+    BD: ["050", 90.4, 23.7],
+    LK: ["144", 80.8, 7.9],
+    KZ: ["398", 66.9, 48.0],
+    UZ: ["860", 64.6, 41.4],
+    CN: ["156", 104.2, 35.9],
+    HK: ["344", 114.2, 22.3],
+    TW: ["158", 121.0, 23.7],
+    JP: ["392", 138.3, 36.2],
+    KR: ["410", 127.8, 35.9],
+    KP: ["408", 127.5, 40.3],
+    MN: ["496", 103.8, 46.9],
+    SG: ["702", 103.8, 1.35],
+    MY: ["458", 101.9, 4.2],
+    TH: ["764", 100.9, 15.9],
+    VN: ["704", 108.3, 14.1],
+    ID: ["360", 113.9, -0.8],
+    PH: ["608", 121.8, 12.9],
+    KH: ["116", 104.9, 12.6],
+    MM: ["104", 95.9, 21.9],
+    AU: ["036", 133.8, -25.3],
+    NZ: ["554", 174.9, -40.9],
+    PG: ["598", 143.9, -6.3],
+    FJ: ["242", 178.1, -17.7]
+  };
+
+  const svg = document.getElementById("world-svg");
+  const SVG_NS = svg.namespaceURI;
+  const graticuleLayer = document.getElementById("graticule-layer");
+  const countriesLayer = document.getElementById("countries-layer");
+  const arcsLayer = document.getElementById("arcs-layer");
+  const markersLayer = document.getElementById("markers-layer");
+  const originLabelEl = document.getElementById("origin-label");
+  const destSummaryEl = document.getElementById("dest-summary");
+  const threatLegendEl = document.getElementById("threat-legend");
+  const threatSummaryEl = document.getElementById("threat-summary");
+  const enginesBarEl = document.getElementById("engines-bar");
+  const footerStatsEl = document.getElementById("footer-stats");
+  const footerAttrEl = document.getElementById("footer-attribution");
+
+  const countryPathsByNum = Object.create(null);
+  const countryNamesByNum = Object.create(null);
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      const keys = Object.keys(attrs);
+      for (let i = 0; i < keys.length; i++) {
+        el.setAttribute(keys[i], String(attrs[keys[i]]));
+      }
+    }
+    return el;
+  }
+
+  function project(lon, lat) {
+    const clampedLon = Math.max(-180, Math.min(180, lon));
+    const clampedLat = Math.max(-90, Math.min(90, lat));
+    const px = ((clampedLon + 180) / 360) * MAP_W;
+    const py = ((90 - clampedLat) / 180) * MAP_H;
+    return [px, py];
+  }
+
+  function fmtBytes(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let idx = 0;
+    let cur = v;
+    while (cur >= 1024 && idx < units.length - 1) {
+      cur /= 1024;
+      idx += 1;
+    }
+    return (cur >= 100 || idx === 0 ? cur.toFixed(0) : cur.toFixed(1)) + " " + units[idx];
+  }
+
+  function drawGraticule() {
+    const parts = [];
+    for (let lon = -150; lon <= 150; lon += 30) {
+      const p0 = project(lon, 90);
+      const p1 = project(lon, -90);
+      parts.push("M" + p0[0].toFixed(1) + "," + p0[1].toFixed(1) + "L" + p1[0].toFixed(1) + "," + p1[1].toFixed(1));
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const p0 = project(-180, lat);
+      const p1 = project(180, lat);
+      parts.push("M" + p0[0].toFixed(1) + "," + p0[1].toFixed(1) + "L" + p1[0].toFixed(1) + "," + p1[1].toFixed(1));
+    }
+    graticuleLayer.appendChild(svgEl("path", { class: "graticule", d: parts.join("") }));
+  }
+
+  function decodeArcs(topology) {
+    const rawArcs = Array.isArray(topology.arcs) ? topology.arcs : [];
+    const tf = topology.transform;
+    const sx = tf && Array.isArray(tf.scale) ? Number(tf.scale[0]) : 1;
+    const sy = tf && Array.isArray(tf.scale) ? Number(tf.scale[1]) : 1;
+    const tx = tf && Array.isArray(tf.translate) ? Number(tf.translate[0]) : 0;
+    const ty = tf && Array.isArray(tf.translate) ? Number(tf.translate[1]) : 0;
+    const out = new Array(rawArcs.length);
+    for (let i = 0; i < rawArcs.length; i++) {
+      const arc = rawArcs[i];
+      const pts = new Array(arc.length);
+      let x = 0;
+      let y = 0;
+      for (let j = 0; j < arc.length; j++) {
+        if (tf) {
+          x += arc[j][0];
+          y += arc[j][1];
+          pts[j] = [x * sx + tx, y * sy + ty];
+        } else {
+          pts[j] = [arc[j][0], arc[j][1]];
+        }
+      }
+      out[i] = pts;
+    }
+    return out;
+  }
+
+  function ringToPath(ringIndices, decodedArcs) {
+    const coords = [];
+    for (let i = 0; i < ringIndices.length; i++) {
+      const idx = ringIndices[i];
+      const arc = idx < 0 ? decodedArcs[~idx] : decodedArcs[idx];
+      if (!arc || arc.length === 0) continue;
+      if (idx < 0) {
+        for (let k = arc.length - 1; k >= 0; k--) {
+          if (coords.length > 0 && k === arc.length - 1) continue;
+          coords.push(arc[k]);
+        }
+      } else {
+        for (let k = 0; k < arc.length; k++) {
+          if (coords.length > 0 && k === 0) continue;
+          coords.push(arc[k]);
+        }
+      }
+    }
+    if (coords.length < 2) return "";
+    const segs = [];
+    let prevLon = null;
+    for (let i = 0; i < coords.length; i++) {
+      const lon = coords[i][0];
+      const lat = coords[i][1];
+      const pt = project(lon, lat);
+      const jump = prevLon !== null && Math.abs(lon - prevLon) > 180;
+      segs.push((i === 0 || jump ? "M" : "L") + pt[0].toFixed(1) + "," + pt[1].toFixed(1));
+      prevLon = lon;
+    }
+    return segs.join("");
+  }
+
+  function renderBaseMap() {
+    drawGraticule();
+    if (!WORLD_TOPOLOGY || !WORLD_TOPOLOGY.objects || !WORLD_TOPOLOGY.objects.countries) {
+      return;
+    }
+    const decodedArcs = decodeArcs(WORLD_TOPOLOGY);
+    const geoms = WORLD_TOPOLOGY.objects.countries.geometries || [];
+    for (let i = 0; i < geoms.length; i++) {
+      const g = geoms[i];
+      if (!g || !g.arcs) continue;
+      const numId = g.id !== undefined && g.id !== null ? String(g.id).padStart(3, "0") : "";
+      const name = (g.properties && g.properties.name) ? String(g.properties.name) : numId;
+      const dParts = [];
+      if (g.type === "Polygon") {
+        for (let r = 0; r < g.arcs.length; r++) {
+          const seg = ringToPath(g.arcs[r], decodedArcs);
+          if (seg) dParts.push(seg);
+        }
+      } else if (g.type === "MultiPolygon") {
+        for (let p = 0; p < g.arcs.length; p++) {
+          const poly = g.arcs[p];
+          for (let r = 0; r < poly.length; r++) {
+            const seg = ringToPath(poly[r], decodedArcs);
+            if (seg) dParts.push(seg);
+          }
+        }
+      }
+      if (dParts.length === 0) continue;
+      const path = svgEl("path", {
+        class: "country",
+        "data-num": numId,
+        "data-name": name,
+        d: dParts.join("")
+      });
+      const title = svgEl("title");
+      title.textContent = name;
+      path.appendChild(title);
+      countriesLayer.appendChild(path);
+      if (numId) {
+        if (!countryPathsByNum[numId]) countryPathsByNum[numId] = [];
+        countryPathsByNum[numId].push(path);
+        countryNamesByNum[numId] = name;
+      }
+    }
+  }
+
+  function clearGroup(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function resetCountryStyles() {
+    const nums = Object.keys(countryPathsByNum);
+    for (let i = 0; i < nums.length; i++) {
+      const list = countryPathsByNum[nums[i]];
+      const baseName = countryNamesByNum[nums[i]] || nums[i];
+      for (let j = 0; j < list.length; j++) {
+        const el = list[j];
+        el.setAttribute("class", "country");
+        el.style.fillOpacity = "";
+        if (el.firstChild) el.firstChild.textContent = baseName;
+      }
+    }
+  }
+
+  function resolveGeoPayload(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.geo && typeof raw.geo === "object") return raw.geo;
+    return raw;
+  }
+
+  function renderData(raw) {
+    const geo = resolveGeoPayload(raw);
+    resetCountryStyles();
+    clearGroup(arcsLayer);
+    clearGroup(markersLayer);
+
+    if (!geo) {
+      footerStatsEl.textContent = "Waiting for live network frame…";
+      footerAttrEl.textContent = DEFAULT_ATTRIBUTION;
+      return;
+    }
+
+    const attr = typeof geo.attribution === "string" && geo.attribution.trim()
+      ? geo.attribution.trim()
+      : DEFAULT_ATTRIBUTION;
+    footerAttrEl.textContent = attr;
+
+    // Engines pills
+    const engines = Array.isArray(geo.engines) && geo.engines.length > 0 ? geo.engines : ["local"];
+    clearGroup(enginesBarEl);
+    for (let i = 0; i < engines.length; i++) {
+      const pill = document.createElement("span");
+      pill.className = "engine-pill";
+      pill.textContent = String(engines[i]);
+      enginesBarEl.appendChild(pill);
+    }
+
+    // Origin coordinates
+    const orig = geo.origin && typeof geo.origin === "object" ? geo.origin : {};
+    const origCode = typeof orig.country === "string" ? orig.country.trim().toUpperCase() : "";
+    const origEntry = origCode && ISO2_TO_NUM_CENTROID[origCode] ? ISO2_TO_NUM_CENTROID[origCode] : null;
+    const origLon = typeof orig.lon === "number" && Number.isFinite(orig.lon)
+      ? orig.lon
+      : (origEntry ? origEntry[1] : -98.5);
+    const origLat = typeof orig.lat === "number" && Number.isFinite(orig.lat)
+      ? orig.lat
+      : (origEntry ? origEntry[2] : 39.8);
+    const origLabel = typeof orig.label === "string" && orig.label.trim()
+      ? orig.label.trim()
+      : (origCode ? "This machine (" + origCode + ")" : "This machine");
+    originLabelEl.textContent = origLabel;
+
+    if (origEntry && countryPathsByNum[origEntry[0]]) {
+      const origPaths = countryPathsByNum[origEntry[0]];
+      for (let i = 0; i < origPaths.length; i++) {
+        origPaths[i].classList.add("origin-country");
+      }
+    }
+
+    const oPt = project(origLon, origLat);
+
+    // Aggregate destinations by ISO-2 code
+    const rawDests = Array.isArray(geo.destinations) ? geo.destinations : [];
+    const byCode = Object.create(null);
+    let totalBytes = 0;
+    let totalFlows = 0;
+    for (let i = 0; i < rawDests.length; i++) {
+      const item = rawDests[i];
+      if (!item || typeof item !== "object") continue;
+      const code = typeof item.country === "string" ? item.country.trim().toUpperCase() : "";
+      if (!code) continue;
+      const bytes = Math.max(0, Number(item.bytes) || 0);
+      const flows = Math.max(0, Number(item.flows) || 0);
+      const threat = Boolean(item.threat);
+      const eng = typeof item.engine === "string" && item.engine ? item.engine : "local";
+      if (!byCode[code]) {
+        byCode[code] = { country: code, bytes: 0, flows: 0, threat: false, engines: Object.create(null) };
+      }
+      byCode[code].bytes += bytes;
+      byCode[code].flows += flows;
+      if (threat) byCode[code].threat = true;
+      byCode[code].engines[eng] = true;
+      totalBytes += bytes;
+      totalFlows += flows;
+    }
+
+    const destList = Object.keys(byCode).map(function(k) { return byCode[k]; });
+    destList.sort(function(a, b) { return (b.bytes - a.bytes) || (b.flows - a.flows); });
+
+    let maxLog = 1;
+    let threatCount = 0;
+    for (let i = 0; i < destList.length; i++) {
+      const lv = Math.log10(destList[i].bytes + 1);
+      if (lv > maxLog) maxLog = lv;
+      if (destList[i].threat) threatCount += 1;
+    }
+
+    for (let i = 0; i < destList.length; i++) {
+      const dest = destList[i];
+      const entry = ISO2_TO_NUM_CENTROID[dest.country];
+      const logVal = Math.log10(dest.bytes + 1);
+      const weight = maxLog > 0 ? Math.min(1, logVal / maxLog) : 0.3;
+      const tipText = dest.country + " · " + fmtBytes(dest.bytes) + " · " + dest.flows + (dest.flows === 1 ? " flow" : " flows") + (dest.threat ? " · THREAT" : "");
+
+      if (entry) {
+        const numId = entry[0];
+        const paths = countryPathsByNum[numId];
+        if (paths) {
+          const opacity = (0.28 + weight * 0.57).toFixed(2);
+          for (let j = 0; j < paths.length; j++) {
+            paths[j].classList.add(dest.threat ? "threat" : "active");
+            paths[j].style.fillOpacity = opacity;
+            if (paths[j].firstChild) {
+              const cname = countryNamesByNum[numId] || dest.country;
+              paths[j].firstChild.textContent = cname + " (" + tipText + ")";
+            }
+          }
+        }
+
+        const dPt = project(entry[1], entry[2]);
+        const dx = dPt[0] - oPt[0];
+        const dy = dPt[1] - oPt[1];
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const strokeW = Math.max(1.2, Math.min(6.0, 1.0 + logVal * 0.65));
+
+        if (dist > 4) {
+          const midX = (oPt[0] + dPt[0]) * 0.5;
+          const lift = Math.min(130, Math.max(18, dist * 0.24));
+          const midY = Math.max(14, (oPt[1] + dPt[1]) * 0.5 - lift);
+          const arcPath = svgEl("path", {
+            class: dest.threat ? "arc threat" : "arc",
+            d: "M" + oPt[0].toFixed(1) + "," + oPt[1].toFixed(1) +
+               " Q" + midX.toFixed(1) + "," + midY.toFixed(1) +
+               " " + dPt[0].toFixed(1) + "," + dPt[1].toFixed(1),
+            "stroke-width": strokeW.toFixed(2)
+          });
+          const arcTitle = svgEl("title");
+          arcTitle.textContent = tipText;
+          arcPath.appendChild(arcTitle);
+          arcsLayer.appendChild(arcPath);
+        }
+
+        const dot = svgEl("circle", {
+          class: dest.threat ? "dest-dot threat" : "dest-dot",
+          cx: dPt[0].toFixed(1),
+          cy: dPt[1].toFixed(1),
+          r: Math.max(2.6, Math.min(6.2, 2.2 + weight * 3.6)).toFixed(1)
+        });
+        const dotTitle = svgEl("title");
+        dotTitle.textContent = tipText;
+        dot.appendChild(dotTitle);
+        markersLayer.appendChild(dot);
+      }
+    }
+
+    // Origin marker on top
+    markersLayer.appendChild(svgEl("circle", {
+      class: "origin-halo",
+      cx: oPt[0].toFixed(1),
+      cy: oPt[1].toFixed(1),
+      r: "7.5"
+    }));
+    const originDot = svgEl("circle", {
+      class: "origin-dot",
+      cx: oPt[0].toFixed(1),
+      cy: oPt[1].toFixed(1),
+      r: "3.8"
+    });
+    const originTitle = svgEl("title");
+    originTitle.textContent = origLabel;
+    originDot.appendChild(originTitle);
+    markersLayer.appendChild(originDot);
+
+    destSummaryEl.textContent = destList.length + (destList.length === 1 ? " country" : " countries");
+    if (threatCount > 0) {
+      threatLegendEl.style.display = "inline-flex";
+      threatSummaryEl.textContent = threatCount + (threatCount === 1 ? " threat" : " threats");
+    } else {
+      threatLegendEl.style.display = "none";
+    }
+
+    footerStatsEl.textContent = destList.length + " countries · " + totalFlows + " flows · " + fmtBytes(totalBytes);
+  }
+
+  renderBaseMap();
+
+  if (window.theuthDeck) {
+    if (window.theuthDeck.data) {
+      renderData(window.theuthDeck.data);
+    }
+    window.theuthDeck.onData(renderData);
+  }
+})();
 </script>
 </body>
 </html>
