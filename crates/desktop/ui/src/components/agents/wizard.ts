@@ -2,6 +2,7 @@ import { THEUTH } from '@/components/tasks/helpers'
 import type { AgentInput as AgentFile } from '@/lib/agent-memory'
 import { ENDLESS_DEFAULTS, tailMark, tailPairError } from '@/lib/endless'
 import { fallbackError } from './FallbackModelEditor'
+import { normalizeOrg, orgError } from './org-groups'
 import type { EndlessConfig } from '@/rpc/bindings/method.agent.output'
 import type { MemoryMode } from '@/rpc/bindings/method.roster.input'
 
@@ -86,10 +87,13 @@ export function validate(step: Step, d: Draft, taken: readonly string[], tails?:
       else if (taken.includes(d.name)) e.name = 'that name is on the roster already'
       if (!d.title.trim()) e.title = 'a title is required'
       break
-    case 'role':
+    case 'role': {
       if (d.reports_to !== THEUTH && !taken.includes(d.reports_to)) e.reports_to = 'pick a manager from the roster'
       else if (d.reports_to === d.name) e.reports_to = 'an agent cannot report to itself'
+      const org = orgError(d.org)
+      if (org) e.org = org
       break
+    }
     case 'budget':
       if (d.budget.type === 'monthly') {
         if (!(d.budget.amount > 0)) e.budget = 'enter an amount above zero, or choose no budget'
@@ -143,8 +147,11 @@ export function tailError(d: Pick<Draft, 'tail_mode' | 'tail_low_bytes' | 'tail_
 }
 
 export function toFile(d: Draft, paused: boolean): AgentFile {
+  const { org: rawOrg, ...rest } = d
+  const org = normalizeOrg(rawOrg)
   return {
-    ...d,
+    ...rest,
+    ...(org ? { org } : {}),
     title: d.title.trim(),
     capabilities: d.capabilities?.trim() || null,
     model: d.model || null,
