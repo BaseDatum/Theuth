@@ -2119,6 +2119,45 @@
             "type": "object"
           },
           {
+            "description": "The live model catalog reloaded (256): a `models.dev` fetch, provider refresh,\nor external edit to `models.dev.json` / `models.json` updated the engine's catalog\nand cost table. Global, no session; always delivered to every connected client so\nevery open model picker refreshes immediately.",
+            "properties": {
+              "fetched_at_ms": {
+                "description": "When `models.dev` was last fetched (Unix ms); `None` when bundled only.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "generation": {
+                "description": "Monotonic catalog reload generation on this engine.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.CatalogSource"
+                  }
+                ],
+                "description": "Active base catalog source after the reload (`\"fetched\"` or `\"bundled\"`)."
+              },
+              "type": {
+                "const": "ModelCatalogChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "generation",
+              "source",
+              "fetched_at_ms"
+            ],
+            "type": "object"
+          },
+          {
             "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
             "properties": {
               "paused": {
@@ -3465,6 +3504,21 @@
               "waiting_on"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "event.agent_2eevents.output.CatalogSource": {
+        "description": "Which base catalog layer is currently active beneath user `models.json`.",
+        "oneOf": [
+          {
+            "const": "bundled",
+            "description": "Compiled-in `crates/models/data/models.json` offline fallback.",
+            "type": "string"
+          },
+          {
+            "const": "fetched",
+            "description": "Runtime-fetched `<data_dir>/models.dev.json`.",
+            "type": "string"
           }
         ]
       },
@@ -5964,6 +6018,44 @@
             "type": "object"
           },
           {
+            "description": "The live model catalog reloaded (256): a `models.dev` fetch, provider refresh,\nor external edit to `models.dev.json` / `models.json` updated the engine's catalog\nand cost table. Global, no session; always delivered to every connected client so\nevery open model picker refreshes immediately.",
+            "properties": {
+              "fetched_at_ms": {
+                "description": "When `models.dev` was last fetched (Unix ms); `None` when bundled only.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "generation": {
+                "description": "Monotonic catalog reload generation on this engine.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.CatalogSource"
+                  }
+                ],
+                "description": "Active base catalog source after the reload (`\"fetched\"` or `\"bundled\"`)."
+              },
+              "type": {
+                "const": "ModelCatalogChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "generation",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
             "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
             "properties": {
               "paused": {
@@ -7296,6 +7388,21 @@
               "session"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "event.agent_2eevents.receiver.CatalogSource": {
+        "description": "Which base catalog layer is currently active beneath user `models.json`.",
+        "oneOf": [
+          {
+            "const": "bundled",
+            "description": "Compiled-in `crates/models/data/models.json` offline fallback.",
+            "type": "string"
+          },
+          {
+            "const": "fetched",
+            "description": "Runtime-fetched `<data_dir>/models.dev.json`.",
+            "type": "string"
           }
         ]
       },
@@ -60295,6 +60402,36 @@
         ],
         "type": "object"
       },
+      "method.agent.output.CatalogRefreshOutcome": {
+        "description": "Outcome of a successful conditional GET refresh against `models.dev`.",
+        "oneOf": [
+          {
+            "const": "updated",
+            "description": "A new catalog payload was fetched and persisted.",
+            "type": "string"
+          },
+          {
+            "const": "not_modified",
+            "description": "Upstream answered `304 Not Modified` (or the fetched snapshot had no model changes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.CatalogSource": {
+        "description": "Which base catalog layer is currently active beneath user `models.json`.",
+        "oneOf": [
+          {
+            "const": "bundled",
+            "description": "Compiled-in `crates/models/data/models.json` offline fallback.",
+            "type": "string"
+          },
+          {
+            "const": "fetched",
+            "description": "Runtime-fetched `<data_dir>/models.dev.json`.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.CategorySwitchState": {
         "description": "Aggregate toggle state of a high-level category header.",
         "oneOf": [
@@ -66357,6 +66494,152 @@
           }
         ]
       },
+      "method.agent.output.ModelCatalogRefreshResult": {
+        "description": "Reply of `refresh_model_catalog` (design 256 §5.1).",
+        "properties": {
+          "diff": {
+            "description": "Per-provider additions and removals from this refresh (empty when unchanged).",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.ProviderCatalogDiff"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.CatalogRefreshOutcome"
+              }
+            ],
+            "description": "Whether upstream delivered a new catalog (`\"updated\"`) or `\"not_modified\"`."
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ModelCatalogStatus"
+              }
+            ],
+            "description": "Updated catalog status snapshot after the refresh."
+          }
+        },
+        "required": [
+          "outcome",
+          "diff",
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ModelCatalogStatus": {
+        "description": "Live `models.dev` catalog status returned by `model_catalog_status` (design 256 §5.1).",
+        "properties": {
+          "auto_refresh": {
+            "description": "Whether periodic background refresh is enabled (`agent.model_catalog.auto_refresh`).",
+            "type": "boolean"
+          },
+          "etag": {
+            "description": "Last HTTP `ETag` stored for conditional GETs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fetched_at_ms": {
+            "description": "Last successful fetch or `304 Not Modified` confirmation (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_attempt_at_ms": {
+            "description": "Last fetch attempt timestamp, whether succeeded or failed (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_changed_at_ms": {
+            "description": "Timestamp when a refresh last changed at least one model (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_diff": {
+            "description": "Per-provider additions and removals from the last refresh that changed models.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.ProviderCatalogDiff"
+            },
+            "type": "array"
+          },
+          "last_error": {
+            "description": "Error from the most recent failed refresh; `None` after a successful refresh.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at_ms": {
+            "description": "Timestamp of `last_error` (Unix ms); `None` when `last_error` is `None`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "model_count": {
+            "description": "Number of models across non-alias providers in the active merged catalog.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider_count": {
+            "description": "Number of non-alias providers in the active merged catalog.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh_interval_hours": {
+            "description": "Configured periodic refresh interval in hours (`0` = disabled).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refreshing": {
+            "description": "Whether a `models.dev` HTTP fetch is currently in flight.",
+            "type": "boolean"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.CatalogSource"
+              }
+            ],
+            "description": "Active base layer beneath user `models.json`: `\"fetched\"` or `\"bundled\"`."
+          }
+        },
+        "required": [
+          "source",
+          "fetched_at_ms",
+          "last_attempt_at_ms",
+          "last_error",
+          "last_error_at_ms",
+          "etag",
+          "provider_count",
+          "model_count",
+          "auto_refresh",
+          "refresh_interval_hours",
+          "refreshing",
+          "last_changed_at_ms",
+          "last_diff"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ModelInfo": {
         "description": "One selectable model.",
         "properties": {
@@ -68449,6 +68732,35 @@
           "id",
           "name",
           "text"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ProviderCatalogDiff": {
+        "description": "Models added and removed for a single provider across a catalog refresh.",
+        "properties": {
+          "added": {
+            "description": "Model ids added to this provider, sorted lexicographically.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "description": "Provider id (`anthropic`, `openai`, ...).",
+            "type": "string"
+          },
+          "removed": {
+            "description": "Model ids removed from this provider, sorted lexicographically.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "added",
+          "removed"
         ],
         "type": "object"
       },
@@ -75622,6 +75934,36 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.CatalogRefreshOutcome": {
+        "description": "Outcome of a successful conditional GET refresh against `models.dev`.",
+        "oneOf": [
+          {
+            "const": "updated",
+            "description": "A new catalog payload was fetched and persisted.",
+            "type": "string"
+          },
+          {
+            "const": "not_modified",
+            "description": "Upstream answered `304 Not Modified` (or the fetched snapshot had no model changes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.CatalogSource": {
+        "description": "Which base catalog layer is currently active beneath user `models.json`.",
+        "oneOf": [
+          {
+            "const": "bundled",
+            "description": "Compiled-in `crates/models/data/models.json` offline fallback.",
+            "type": "string"
+          },
+          {
+            "const": "fetched",
+            "description": "Runtime-fetched `<data_dir>/models.dev.json`.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.receiver.CategorySwitchState": {
         "description": "Aggregate toggle state of a high-level category header.",
         "oneOf": [
@@ -81533,6 +81875,146 @@
           }
         ]
       },
+      "method.agent.receiver.ModelCatalogRefreshResult": {
+        "description": "Reply of `refresh_model_catalog` (design 256 §5.1).",
+        "properties": {
+          "diff": {
+            "description": "Per-provider additions and removals from this refresh (empty when unchanged).",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.ProviderCatalogDiff"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.CatalogRefreshOutcome"
+              }
+            ],
+            "description": "Whether upstream delivered a new catalog (`\"updated\"`) or `\"not_modified\"`."
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ModelCatalogStatus"
+              }
+            ],
+            "description": "Updated catalog status snapshot after the refresh."
+          }
+        },
+        "required": [
+          "outcome",
+          "diff",
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ModelCatalogStatus": {
+        "description": "Live `models.dev` catalog status returned by `model_catalog_status` (design 256 §5.1).",
+        "properties": {
+          "auto_refresh": {
+            "description": "Whether periodic background refresh is enabled (`agent.model_catalog.auto_refresh`).",
+            "type": "boolean"
+          },
+          "etag": {
+            "description": "Last HTTP `ETag` stored for conditional GETs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fetched_at_ms": {
+            "description": "Last successful fetch or `304 Not Modified` confirmation (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_attempt_at_ms": {
+            "description": "Last fetch attempt timestamp, whether succeeded or failed (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_changed_at_ms": {
+            "description": "Timestamp when a refresh last changed at least one model (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_diff": {
+            "description": "Per-provider additions and removals from the last refresh that changed models.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.ProviderCatalogDiff"
+            },
+            "type": "array"
+          },
+          "last_error": {
+            "description": "Error from the most recent failed refresh; `None` after a successful refresh.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at_ms": {
+            "description": "Timestamp of `last_error` (Unix ms); `None` when `last_error` is `None`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "model_count": {
+            "description": "Number of models across non-alias providers in the active merged catalog.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider_count": {
+            "description": "Number of non-alias providers in the active merged catalog.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh_interval_hours": {
+            "description": "Configured periodic refresh interval in hours (`0` = disabled).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refreshing": {
+            "description": "Whether a `models.dev` HTTP fetch is currently in flight.",
+            "type": "boolean"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.CatalogSource"
+              }
+            ],
+            "description": "Active base layer beneath user `models.json`: `\"fetched\"` or `\"bundled\"`."
+          }
+        },
+        "required": [
+          "source",
+          "provider_count",
+          "model_count",
+          "auto_refresh",
+          "refresh_interval_hours",
+          "refreshing",
+          "last_diff"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.ModelInfo": {
         "description": "One selectable model.",
         "properties": {
@@ -83566,6 +84048,35 @@
           "id",
           "name",
           "text"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ProviderCatalogDiff": {
+        "description": "Models added and removed for a single provider across a catalog refresh.",
+        "properties": {
+          "added": {
+            "description": "Model ids added to this provider, sorted lexicographically.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "description": "Provider id (`anthropic`, `openai`, ...).",
+            "type": "string"
+          },
+          "removed": {
+            "description": "Model ids removed from this provider, sorted lexicographically.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "added",
+          "removed"
         ],
         "type": "object"
       },
@@ -223409,6 +223920,23 @@
       "x-theuth-owner": "link"
     },
     {
+      "name": "model_catalog_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ModelCatalogStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ModelCatalogStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "nb_search",
       "paramStructure": "by-position",
       "params": [
@@ -226735,6 +227263,23 @@
             "$ref": "#/components/schemas/method.agent.receiver.RefreshedModels"
           },
           "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "refresh_model_catalog",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ModelCatalogRefreshResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ModelCatalogRefreshResult"
         }
       },
       "x-theuth-audience": "owner",

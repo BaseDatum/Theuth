@@ -407,11 +407,11 @@ pub trait AgentSettingsApi {
     /// left out of the reply.
     #[method(name = "refresh_all_models")]
     async fn refresh_all_models(&self) -> RpcResult<Vec<RefreshedModels>>;
-    /// 255: read-only status of the live `models.dev` catalog cache (source, last fetched time,
+    /// 256: read-only status of the live `models.dev` catalog cache (source, last fetched time,
     /// last error, counts, auto-refresh schedule, and last diff). Never hits the network.
     #[method(name = "model_catalog_status")]
     async fn model_catalog_status(&self) -> RpcResult<agent::ModelCatalogStatus>;
-    /// 255: fetch `https://models.dev/api.json` now (conditional GET), persist `<data_dir>/models.dev.json`,
+    /// 256: fetch `https://models.dev/api.json` now (conditional GET), persist `<data_dir>/models.dev.json`,
     /// reload the catalog and cost price table live, and return per-provider additions and removals.
     #[method(name = "refresh_model_catalog")]
     async fn refresh_model_catalog(&self) -> RpcResult<agent::ModelCatalogRefreshResult>;

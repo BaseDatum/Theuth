@@ -1,5 +1,5 @@
 /**
- * Frozen TypeScript contract for live `models.dev` catalog status and refresh (design 255).
+ * Frozen TypeScript contract for live `models.dev` catalog status and refresh (design 256).
  *
  * Mirrors the Rust RPC DTOs (`ModelCatalogStatus`, `ModelCatalogRefreshResult`,
  * `ProviderCatalogDiff`, `CatalogSource`, `CatalogRefreshOutcome`) and fixes every
@@ -40,7 +40,7 @@ export interface ModelCatalogRefreshResult {
   status: ModelCatalogStatus
 }
 
-/** Frozen UI strings (design 255 §5.4). */
+/** Frozen UI strings (design 256 §5.4). */
 export const CATALOG_STRINGS = {
   sectionTitle: 'Model catalog',
   rowLabel: 'models.dev catalog',

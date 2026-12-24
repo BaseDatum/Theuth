@@ -600,6 +600,8 @@ impl Message<crate::RefreshAllModels> for Agents {
 
     /// One `RefreshProviderModels` per refreshable row from a task, so the mailbox
     /// serves other messages between listings (each bounded by `LISTING_TIMEOUT`).
+    /// The keyless login rows (256 D8) all refresh from `models.dev`, so they share
+    /// one fetch (`RefreshLoginProvidersFromCatalog`) instead of one each.
     async fn handle(
         &mut self,
         _: crate::RefreshAllModels,
@@ -608,16 +610,47 @@ impl Message<crate::RefreshAllModels> for Agents {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let me = ctx.actor_ref().clone();
-        let names: Vec<String> = self
+        let rows: Vec<(String, bool)> = self
             .list_providers()
             .into_iter()
             .filter(|p| p.refreshable)
-            .map(|p| p.name)
+            .map(|p| {
+                let from_catalog = self.refreshes_from_catalog(&p.name);
+                (p.name, from_catalog)
+            })
             .collect();
         tokio::spawn(async move {
-            let mut out = Vec::with_capacity(names.len());
-            for name in names {
-                match me.ask(RefreshProviderModels { name: name.clone() }).await {
+            let catalog_names: Vec<String> = rows
+                .iter()
+                .filter(|(_, c)| *c)
+                .map(|(n, _)| n.clone())
+                .collect();
+            let mut from_catalog = std::collections::HashMap::new();
+            if !catalog_names.is_empty() {
+                match me
+                    .ask(RefreshLoginProvidersFromCatalog {
+                        names: catalog_names.clone(),
+                    })
+                    .await
+                {
+                    Ok(results) => from_catalog.extend(catalog_names.into_iter().zip(results)),
+                    Err(e) => tracing::warn!("refresh from models.dev: {e}"),
+                }
+            }
+            let mut out = Vec::with_capacity(rows.len());
+            for (name, catalog) in rows {
+                let r = if catalog {
+                    match from_catalog.remove(&name) {
+                        Some(r) => r,
+                        None => continue,
+                    }
+                } else {
+                    match me.ask(RefreshProviderModels { name: name.clone() }).await {
+                        Ok(r) => Ok(r),
+                        Err(e) => Err(e.to_string()),
+                    }
+                };
+                match r {
                     Ok(r) => out.push(r),
                     Err(e) => tracing::warn!(provider = %name, "refresh: {e}"),
                 }
@@ -625,6 +658,24 @@ impl Message<crate::RefreshAllModels> for Agents {
             tx.send(out);
         });
         reply
+    }
+}
+
+/// Internal `ask`: refresh the keyless login rows `names` from ONE live `models.dev`
+/// fetch; one reply per name, in order (`RefreshAllModels`).
+pub(crate) struct RefreshLoginProvidersFromCatalog {
+    pub(crate) names: Vec<String>,
+}
+
+impl Message<RefreshLoginProvidersFromCatalog> for Agents {
+    type Reply = Vec<Result<RefreshedModels, String>>;
+
+    async fn handle(
+        &mut self,
+        m: RefreshLoginProvidersFromCatalog,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.refresh_login_providers_from_catalog(&m.names).await
     }
 }
 

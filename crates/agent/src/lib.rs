@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 /// `agent.auto_archive`: archive chats inactive for a while.
 pub mod auto_archive;
-/// 255: live `models.dev` catalog HTTP fetcher, periodic scheduler, and file watcher.
+/// 256: live `models.dev` catalog HTTP fetcher, periodic scheduler, and file watcher.
 pub mod catalog_refresh;
 /// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
 pub mod env_hooks;
@@ -3766,7 +3766,7 @@ pub struct ResetProviderModels {
 pub struct RefreshAllModels;
 
 /// `ask` → [`ModelCatalogStatus`]: read-only status of the live `models.dev` catalog cache
-/// and periodic refresh configuration (design 255).
+/// and periodic refresh configuration (design 256).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct GetModelCatalogStatus;
 
@@ -3787,8 +3787,10 @@ pub struct ApplyPeriodicCatalogRefresh {
     pub outcome: catalog_refresh::CatalogFetchOutcome,
 }
 
-/// Live `models.dev` catalog status returned by `model_catalog_status` (design 255 §5.1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// Live `models.dev` catalog status returned by `model_catalog_status` (design 256 §5.1).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ModelCatalogStatus {
     /// Active base layer beneath user `models.json`: `"fetched"` or `"bundled"`.
@@ -3823,8 +3825,10 @@ pub struct ModelCatalogStatus {
     pub last_diff: Vec<models::catalog_live::ProviderCatalogDiff>,
 }
 
-/// Reply of `refresh_model_catalog` (design 255 §5.1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// Reply of `refresh_model_catalog` (design 256 §5.1).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ModelCatalogRefreshResult {
     /// Whether upstream delivered a new catalog (`"updated"`) or `"not_modified"`.
@@ -5119,7 +5123,7 @@ pub enum AgentEvent {
         /// Canonical model ids, in the order they were starred.
         models: Vec<String>,
     },
-    /// The live model catalog reloaded (255): a `models.dev` fetch, provider refresh,
+    /// The live model catalog reloaded (256): a `models.dev` fetch, provider refresh,
     /// or external edit to `models.dev.json` / `models.json` updated the engine's catalog
     /// and cost table. Global, no session; always delivered to every connected client so
     /// every open model picker refreshes immediately.
@@ -5803,7 +5807,7 @@ pub struct AgentConfig {
     pub log: LogConfig,
     /// 155 §3.5: the ACP child stall thresholds (D3).
     pub activity: ActivityConfig,
-    /// 255: live `models.dev` catalog refresh schedule and optional URL override.
+    /// 256: live `models.dev` catalog refresh schedule and optional URL override.
     pub model_catalog: ModelCatalogConfig,
     /// The top-level `surface:` section (design doc 30 §12), filled by
     /// `supervisor::start` — not part of `agent:`.
@@ -5923,7 +5927,7 @@ impl Default for BroadcastConfig {
     }
 }
 
-/// `agent.model_catalog`: runtime `models.dev` fetch and refresh schedule (design 255 §4).
+/// `agent.model_catalog`: runtime `models.dev` fetch and refresh schedule (design 256 §4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelCatalogConfig {

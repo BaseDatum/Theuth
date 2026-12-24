@@ -169,6 +169,44 @@ async fn subscription_login_refresh_preserves_user_models_json_and_picks_up_new_
 }
 
 #[tokio::test]
+async fn several_login_rows_refresh_from_one_models_dev_fetch() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mut payload = anthropic_models_dev_payload(serde_json::json!({
+        "claude-opus-5-6": mock_model("claude-opus-5-6", "Claude Opus 5.6", 1_000_000, 128_000, 5.0, 25.0)
+    }));
+    payload["xai"] = serde_json::json!({
+        "id": "xai",
+        "name": "xAI",
+        "npm": "@ai-sdk/xai",
+        "env": ["XAI_API_KEY"],
+        "models": { "grok-9": mock_model("grok-9", "Grok 9", 2_000_000, 64_000, 2.0, 10.0) }
+    });
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+        .mount(&server)
+        .await;
+
+    let (_scratch, mut a) = agents().await;
+    a.set_test_catalog_url(Some(server.uri()));
+    let rows = a
+        .refresh_login_providers_from_catalog(&["anthropic".to_owned(), "xai".to_owned()])
+        .await;
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1, "one fetch for both rows");
+    assert_eq!(rows.len(), 2);
+    let ant = rows[0].as_ref().expect("anthropic refreshed");
+    let xai = rows[1].as_ref().expect("xai refreshed");
+    assert_eq!(ant.provider.name, "anthropic");
+    assert_eq!(xai.provider.name, "xai");
+    // Each row's diff is against the pre-fetch catalog, so the second row still sees its additions.
+    assert!(ant.added.contains(&"claude-opus-5-6".to_owned()), "added={:?}", ant.added);
+    assert!(xai.added.contains(&"grok-9".to_owned()), "added={:?}", xai.added);
+}
+
+#[tokio::test]
 async fn external_models_json_edit_reloads_live_without_restart() {
     let (_scratch, mut a) = agents().await;
     let mut rx = tap(&a.rt).await;

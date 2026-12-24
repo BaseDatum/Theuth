@@ -630,7 +630,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // Reconcile any existing ChatGPT Codex login (repair stale unusable defaults like
     // `openai/gpt-5.4` and warm the live Codex model catalog off the boot critical path).
     let _ = agents.tell(BootCodexCheck).await;
-    // 255: live `models.dev` periodic background refresh and disk watcher (off boot critical path).
+    // 256: live `models.dev` periodic background refresh and disk watcher (off boot critical path).
     crate::catalog_refresh::CatalogRefreshCoordinator::spawn_periodic_refresh(
         agents.clone(),
         catalog_refresh.clone(),

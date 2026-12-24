@@ -1,7 +1,5 @@
 //! Live `models.dev` HTTP fetcher, single-flight coordinator, periodic refresh task,
-//! and atomic-rename-safe disk watcher (design 255).
-//!
-//! **FROZEN CONTRACT (L2 owns implementation of `todo!()` bodies and unit tests).**
+//! and atomic-rename-safe disk watcher (design 256).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,10 +78,10 @@ impl CatalogRefreshCoordinator {
         &self.data_dir
     }
 
-    /// House User-Agent string sent to `models.dev` (design 255 D5).
+    /// House User-Agent string sent to `models.dev` (design 256 D5).
     pub fn user_agent() -> String {
         format!(
-            "theuth/{} (+https://github.com/skymoore/theuth)",
+            "theuth/{} (+https://github.com/BaseDatum/Theuth)",
             platform::version::get()
         )
     }
@@ -136,7 +134,7 @@ impl CatalogRefreshCoordinator {
     /// On any error (offline, timeout, HTTP non-2xx, oversized body, malformed/empty JSON):
     /// - never modifies or deletes `<data_dir>/models.dev.json`;
     /// - records `last_attempt_at_ms`, `last_error`, and `last_error_at_ms` in `models.dev.meta.json`;
-    /// - returns `Err(message)` using the frozen error string formats in design 255 §5.4.
+    /// - returns `Err(message)` using the frozen error string formats in design 256 §5.4.
     pub async fn fetch_and_persist(&self, url: &str) -> Result<CatalogFetchOutcome, String> {
         let _guard = self.refresh_lock.lock().await;
         let _refreshing = RefreshingGuard::new(&self.refreshing);
@@ -292,7 +290,7 @@ impl CatalogRefreshCoordinator {
         }
     }
 
-    /// Spawn the periodic background refresh loop (design 255 D7).
+    /// Spawn the periodic background refresh loop (design 256 D7).
     ///
     /// Waits [`INITIAL_REFRESH_DELAY`], then checks every [`PERIODIC_CHECK_EVERY`] whether
     /// `cfg.effective_interval()` has elapsed since `meta.fetched_at_ms` (or never fetched).
@@ -318,7 +316,10 @@ impl CatalogRefreshCoordinator {
                 if is_refresh_due(coordinator.data_dir(), interval, now_ms()) {
                     match coordinator.fetch_and_persist(&url).await {
                         Ok(outcome) => {
-                            tracing::info!(?outcome, "periodic models.dev catalog refresh finished");
+                            tracing::info!(
+                                ?outcome,
+                                "periodic models.dev catalog refresh finished"
+                            );
                             if shutdown.is_cancelled() {
                                 return;
                             }
@@ -348,7 +349,7 @@ impl CatalogRefreshCoordinator {
     }
 
     /// Spawn the atomic-rename-safe stat watcher over `<data_dir>/models.dev.json` and
-    /// `<data_dir>/models.json` (design 255 D6).
+    /// `<data_dir>/models.json` (design 256 D6).
     ///
     /// Polls every [`FILE_WATCH_POLL`]. When either file's `(exists, len, modified)` fingerprint
     /// changes (and is not suppressed by [`Self::is_recent_self_write`]), waits
@@ -838,7 +839,10 @@ mod tests {
         assert!(st.auto_refresh);
         assert_eq!(st.refresh_interval_hours, 24);
         assert!(!st.refreshing);
-        assert_eq!((st.provider_count, st.model_count), bundled_catalog.counts());
+        assert_eq!(
+            (st.provider_count, st.model_count),
+            bundled_catalog.counts()
+        );
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -868,7 +872,10 @@ mod tests {
         assert!(st.fetched_at_ms.is_some());
         assert_eq!(st.etag.as_deref(), Some("\"v1\""));
         assert!(st.last_error.is_none());
-        assert_eq!((st.provider_count, st.model_count), fetched_catalog.counts());
+        assert_eq!(
+            (st.provider_count, st.model_count),
+            fetched_catalog.counts()
+        );
 
         coord.record_diff(
             1_798_146_000_000,

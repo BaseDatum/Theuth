@@ -1,5 +1,5 @@
 /**
- * Pure formatting helpers for Settings › Models › Providers › Model catalog (design 255).
+ * Pure formatting helpers for Settings › Models › Providers › Model catalog (design 256).
  *
  * **OWNED BY L4.**
  */
@@ -62,7 +62,7 @@ export function catalogDiffLines(diff: readonly ProviderCatalogDiff[]): string[]
   return lines
 }
 
-/** Toast message for a manual `refresh_model_catalog()` reply (design 255 §5.4). */
+/** Toast message for a manual `refresh_model_catalog()` reply (design 256 §5.4). */
 export function catalogToastText(result: ModelCatalogRefreshResult): string {
   const added = result.diff.reduce((n, d) => n + d.added.length, 0)
   const removed = result.diff.reduce((n, d) => n + d.removed.length, 0)

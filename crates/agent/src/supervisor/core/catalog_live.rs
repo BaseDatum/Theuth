@@ -1,4 +1,4 @@
-// Live model catalog supervisor methods (design 255).
+// Live model catalog supervisor methods (design 256).
 // Spliced into `supervisor` by `crates/agent/src/supervisor/core/mod.rs`.
 
 impl Agents {
@@ -47,6 +47,18 @@ impl Agents {
         }
     }
 
+    /// Whether `refresh_provider_models(name)` takes the keyless login path: a login kind
+    /// or account with no API key that is neither Cursor nor a ChatGPT Codex login. Mirrors
+    /// the match order in `refresh_provider_models`.
+    fn refreshes_from_catalog(&self, name: &str) -> bool {
+        self.login_kind(name).is_some_and(|kind| {
+            let ns: &str = &kind.ns;
+            ns != "cursor"
+                && !(ns == "openai" && self.uses_codex_backend(name))
+                && self.login_kind_key(name).is_none()
+        })
+    }
+
     /// Refresh a subscription / login-only provider (`anthropic`, `anthropic-work`, `xai`, ...)
     /// that has no API key: fetches the live `models.dev` catalog (never touching or dropping
     /// user `models.json` entries), reloads the catalog, and returns `RefreshedModels` for `name`
@@ -55,14 +67,36 @@ impl Agents {
         &mut self,
         name: &str,
     ) -> Result<RefreshedModels, String> {
+        self.refresh_login_providers_from_catalog(&[name.to_owned()])
+            .await
+            .pop()
+            .unwrap_or_else(|| Err(format!("no provider {name}")))
+    }
+
+    /// [`Self::refresh_login_provider_from_catalog`] for several rows with ONE `models.dev`
+    /// fetch: every row's diff is taken against the same pre-fetch catalog. One reply per
+    /// name, in order; a failed fetch fails every row with the same message.
+    async fn refresh_login_providers_from_catalog(
+        &mut self,
+        names: &[String],
+    ) -> Vec<Result<RefreshedModels, String>> {
         let before = self.catalog.clone();
         let url = self.effective_catalog_url();
-        let outcome = self.catalog_refresh.fetch_and_persist(&url).await?;
+        let outcome = match self.catalog_refresh.fetch_and_persist(&url).await {
+            Ok(o) => o,
+            Err(e) => return names.iter().map(|_| Err(e.clone())).collect(),
+        };
         let _ = self
             .finish_live_catalog_refresh(before.clone(), outcome)
             .await;
-        let (added, removed) = models::catalog_live::diff_provider(&before, &self.catalog, name);
-        self.refreshed(name, added, removed)
+        names
+            .iter()
+            .map(|name| {
+                let (added, removed) =
+                    models::catalog_live::diff_provider(&before, &self.catalog, name);
+                self.refreshed(name, added, removed)
+            })
+            .collect()
     }
 
     /// Reload the catalog after the file watcher detected an external edit to

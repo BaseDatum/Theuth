@@ -81,7 +81,8 @@ describe('orgError', () => {
     expect(orgError('   ')).toBeNull()
     expect(orgError('4aDay')).toBeNull()
     expect(orgError('GSC · Europe')).toBeNull()
-    expect(orgError('🚀'.repeat(ORG_MAX_CHARS))).toBeNull()
+    // Astral-plane scalar (U+1D538, two UTF-16 units) counts once, as in Rust's `chars().count()`.
+    expect(orgError('\u{1D538}'.repeat(ORG_MAX_CHARS))).toBeNull()
     expect(orgError('a'.repeat(ORG_MAX_CHARS))).toBeNull()
   })
 
@@ -93,7 +94,7 @@ describe('orgError', () => {
     expect(orgError('foo\u0085bar')).toBe(ERR_ORG_CONTROL_CHARS)
 
     expect(orgError('a'.repeat(ORG_MAX_CHARS + 1))).toBe(ERR_ORG_TOO_LONG)
-    expect(orgError('🚀'.repeat(ORG_MAX_CHARS + 1))).toBe(ERR_ORG_TOO_LONG)
+    expect(orgError('\u{1D538}'.repeat(ORG_MAX_CHARS + 1))).toBe(ERR_ORG_TOO_LONG)
   })
 })
 

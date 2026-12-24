@@ -1,9 +1,7 @@
 //! Live `models.dev` catalog projection, 3-layer merge, disk cache, metadata, and diffing.
 //!
-//! Pure data and local file I/O only — no network or async runtime (design 02 §1, 255 D1).
+//! Pure data and local file I/O only — no network or async runtime (design 02 §1, 256 D1).
 //! The HTTP fetcher, periodic scheduler, and file watcher live in `crates/agent/src/catalog_refresh.rs`.
-//!
-//! **FROZEN CONTRACT (L1 owns implementation of `todo!()` bodies).**
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -167,7 +165,7 @@ fn provider_model_ids<'a>(catalog: &'a Catalog, provider: &str) -> BTreeSet<&'a 
 
 /// Project raw `models.dev/api.json` text into the routable `BTreeMap<String, Provider>`.
 ///
-/// Shared by the runtime fetcher and `crates/models/src/bin/trim.rs` (design 255 D2):
+/// Shared by the runtime fetcher and `crates/models/src/bin/trim.rs` (design 256 D2):
 /// - keeps only providers in [`crate::ROUTABLE`];
 /// - excludes `opencode` models where [`crate::zen_override`] returns `Some(None)`;
 /// - sets `Model::image` from `modalities.input` containing `"image"`;
@@ -182,7 +180,7 @@ pub fn trim_models_dev(raw: &str) -> Result<BTreeMap<String, Provider>, String> 
 }
 
 /// Parse `<data_dir>/models.dev.json`, accepting either the trimmed `BTreeMap<String, Provider>`
-/// written by theuth OR a raw `models.dev/api.json` dropped manually by a user (design 255 D3).
+/// written by theuth OR a raw `models.dev/api.json` dropped manually by a user (design 256 D3).
 ///
 /// Rejects malformed JSON and empty catalogs (`"models.dev catalog is empty"`).
 pub fn parse_fetched_file(raw: &str) -> Result<BTreeMap<String, Provider>, String> {
@@ -241,7 +239,7 @@ pub fn active_source(data_dir: &Path) -> CatalogSource {
 
 /// Apply Layer 2 (`fetched`) over Layer 1 (`base` = bundled) before Layer 3 (`user` `models.json`).
 ///
-/// Design 255 D4:
+/// Design 256 D4:
 /// - for each `(pid, mut p)` in `fetched`, skip if `p.models.is_empty()` (keep bundled fallback);
 /// - if `p.id.is_empty()`, fill `pid`;
 /// - if `base` has `existing`, keep `existing.name` / `existing.env` when `p` leaves them empty;
@@ -315,8 +313,7 @@ pub fn write_meta(data_dir: &Path, meta: &CatalogMeta) -> Result<(), String> {
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let mut text = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
     text.push('\n');
-    platform::files::write_atomic(&meta_path(data_dir), text.as_bytes())
-        .map_err(|e| e.to_string())
+    platform::files::write_atomic(&meta_path(data_dir), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Compute sorted per-provider added/removed model ids between `before` and `after`.

@@ -1,6 +1,6 @@
 # Lane L3: `crates/agent` Supervisor Integration, Subscription Refresh Fix, Live Broadcast & TUI Live Picker
 
-**Feature:** Live Model Catalog (T-875, design doc `docs/design/255-modelcat-plan.md`)  
+**Feature:** Live Model Catalog (T-875, design doc `docs/design/256-modelcat-plan.md`)  
 **Worker rules:** Do NOT ask questions. Do NOT run `cargo build`, `cargo check`, `cargo test`, or `npm`/`bun`. Edit ONLY your owned files.
 
 ---
@@ -32,7 +32,7 @@ Wire the live model catalog into `Agents` and TUI:
 - `crates/tui/src/components/models.rs`
 
 ### READ-ONLY files (read for context; DO NOT edit)
-- `docs/design/255-modelcat-plan.md`
+- `docs/design/256-modelcat-plan.md`
 - `crates/models/src/catalog_live.rs`
 - `crates/agent/src/catalog_refresh.rs`
 - `crates/agent/src/lib.rs` (frozen `AgentEvent::ModelCatalogChanged`, `ModelCatalogStatus`, `ModelCatalogRefreshResult`, `ModelCatalogConfig`)

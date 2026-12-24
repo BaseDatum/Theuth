@@ -1,6 +1,6 @@
 # Lane L2: `crates/agent` — HTTP Fetcher, Periodic Background Refresh, & Live File Watcher
 
-**Feature:** Live Model Catalog (T-875, design doc `docs/design/255-modelcat-plan.md`)  
+**Feature:** Live Model Catalog (T-875, design doc `docs/design/256-modelcat-plan.md`)  
 **Worker rules:** Do NOT ask questions. Do NOT run `cargo build`, `cargo check`, `cargo test`, or `npm`/`bun`. Edit ONLY your owned files.
 
 ---
@@ -24,7 +24,7 @@ Implement `crates/agent/src/catalog_refresh.rs`:
 - `crates/agent/src/catalog_refresh.rs`
 
 ### READ-ONLY files (read for context; DO NOT edit)
-- `docs/design/255-modelcat-plan.md`
+- `docs/design/256-modelcat-plan.md`
 - `crates/models/src/catalog_live.rs` (frozen types and functions you call)
 - `crates/agent/src/lib.rs` (frozen `ModelCatalogConfig`, `ModelCatalogStatus`, `ModelCatalogRefreshResult`, `ReloadCatalogFromDisk`, `ApplyPeriodicCatalogRefresh`)
 - `crates/agent/Cargo.toml` (available deps: `reqwest`, `tokio`, `tokio-util`, `parking_lot`, `chrono`, `tracing`, `kameo`, `models`, `platform`, and dev-deps `wiremock`, `tempfile`)
@@ -35,7 +35,7 @@ Implement `crates/agent/src/catalog_refresh.rs`:
 
 Keep all existing public constants, structs, enum variants, and method signatures in `crates/agent/src/catalog_refresh.rs` unchanged!
 
-### Frozen Literal Error Strings (design 255 §5.4)
+### Frozen Literal Error Strings (design 256 §5.4)
 - HTTP non-2xx error:
   ```rust
   format!(
@@ -238,7 +238,7 @@ Use `wiremock::{Mock, MockServer, ResponseTemplate}` and `wiremock::matchers::{h
 ## 6. Acceptance Criteria
 
 - [ ] No `todo!()` left in `crates/agent/src/catalog_refresh.rs`.
-- [ ] All error strings match the frozen contract in design 255 §5.4 verbatim.
+- [ ] All error strings match the frozen contract in design 256 §5.4 verbatim.
 - [ ] `refreshing` flag is guaranteed to reset to `false` on every code path (including errors).
 - [ ] `models.dev.json` is NEVER overwritten or deleted on any failed fetch.
 - [ ] Single-flight `refresh_lock` serializes concurrent refreshes.

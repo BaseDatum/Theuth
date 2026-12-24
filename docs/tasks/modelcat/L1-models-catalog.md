@@ -1,6 +1,6 @@
 # Lane L1: `crates/models` — Live `models.dev` Projection, 3-Layer Merge, Metadata & Diff
 
-**Feature:** Live Model Catalog (T-875, design doc `docs/design/255-modelcat-plan.md`)  
+**Feature:** Live Model Catalog (T-875, design doc `docs/design/256-modelcat-plan.md`)  
 **Worker rules:** Do NOT ask questions. Do NOT run `cargo build`, `cargo check`, `cargo test`, or `npm`/`bun`. Edit ONLY your owned files.
 
 ---
@@ -26,7 +26,7 @@ Implement the pure, network-free live catalog layer in `crates/models`:
 - `crates/models/tests/live_catalog.rs` (new integration test suite)
 
 ### READ-ONLY files (read for context; DO NOT edit)
-- `docs/design/255-modelcat-plan.md`
+- `docs/design/256-modelcat-plan.md`
 - `crates/models/src/lib.rs` (already declares `pub mod catalog_live;`, calls `catalog_live::load_fetched_overlay` + `catalog_live::apply_fetched_layer` in `Catalog::load_accounts`, exposes `pub(crate) fn populate_cache_write_1h`, and exposes `Catalog::counts`)
 - `crates/models/Cargo.toml`
 - `crates/platform/src/files.rs` (`platform::files::write_atomic`)

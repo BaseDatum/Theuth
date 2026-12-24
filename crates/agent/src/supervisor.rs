@@ -291,9 +291,9 @@ pub struct Agents {
     /// startup for `AgentEvent::Error`.
     pub vision_error: Option<String>,
     catalog: Arc<Catalog>,
-    /// Monotonic counter incremented on every `reload_catalog` (255).
+    /// Monotonic counter incremented on every `reload_catalog` (256).
     catalog_generation: u64,
-    /// Shared single-flight coordinator for live `models.dev` refreshes and file watching (255).
+    /// Shared single-flight coordinator for live `models.dev` refreshes and file watching (256).
     catalog_refresh: Arc<crate::catalog_refresh::CatalogRefreshCoordinator>,
     /// Test-only URL override for live `models.dev` fetches (`None` in production).
     catalog_url_override: Option<String>,

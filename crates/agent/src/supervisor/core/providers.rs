@@ -536,7 +536,7 @@ impl Agents {
         res
     }
 
-    /// 162 D3 / 255 D8: ask `name`'s model-list endpoint again, merge the ids into
+    /// 162 D3 / 256 D8: ask `name`'s model-list endpoint again, merge the ids into
     /// `models.json` (D4), and reload the catalog and costs' price table. A login
     /// kind or account with an API key lists with it; without one (a subscription
     /// login) it refreshes from the live `models.dev` catalog and never drops user

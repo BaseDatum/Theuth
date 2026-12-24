@@ -1,3 +1,5 @@
+//! Live `models.dev` catalog (design 256): trim, three-layer merge, disk cache, metadata and diffs.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -401,10 +403,7 @@ fn meta_round_trip_and_corrupt_default() {
         last_changed_at_ms: Some(1_798_146_000_000),
         last_diff: vec![ProviderCatalogDiff {
             provider: "anthropic".to_owned(),
-            added: vec![
-                "claude-opus-5-6".to_owned(),
-                "claude-sonnet-5-6".to_owned(),
-            ],
+            added: vec!["claude-opus-5-6".to_owned(), "claude-sonnet-5-6".to_owned()],
             removed: vec!["claude-haiku-4-5".to_owned()],
         }],
     };

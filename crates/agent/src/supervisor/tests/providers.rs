@@ -569,7 +569,7 @@ use super::*;
     }
 
 
-    /// Feature A/B & 255 D8: every login kind has a built-in row with login and refresh;
+    /// Feature A/B & 256 D8: every login kind has a built-in row with login and refresh;
     /// an account instance's row follows its kind and carries its models; explicit reset
     /// drops listed extras back to the base catalog while a no-key refresh pulls from the
     /// live `models.dev` catalog without dropping user `models.json` entries; Cursor only
@@ -635,7 +635,7 @@ use super::*;
             (1, &["zz-listed".to_owned()][..])
         );
         assert!(a.catalog.get("anthropic-work/zz-listed").is_none());
-        // No key (T-875 / 255 D8): a refresh pulls from the live `models.dev` catalog
+        // No key (T-875 / 256 D8): a refresh pulls from the live `models.dev` catalog
         // without dropping user `models.json` entries.
         {
             use wiremock::matchers::method;

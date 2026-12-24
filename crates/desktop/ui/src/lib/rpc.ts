@@ -96,7 +96,7 @@ export const queryKeys = {
   skill: (name: string) => ['skill', name] as const,
   logins: ['logins'] as const,
   providers: ['providers'] as const,
-  /** 255: `model_catalog_status()` — live models.dev cache status; invalidated on `ModelCatalogChanged`. */
+  /** 256: `model_catalog_status()` — live models.dev cache status; invalidated on `ModelCatalogChanged`. */
   modelCatalog: ['model-catalog'] as const,
   /** 177: `provider_models(name)`, the limits editor of a provider row; under `providers` so a provider change refetches it. */
   providerModels: (name: string) => ['providers', 'models', name] as const,
@@ -407,7 +407,7 @@ export function useInvalidateOn(): void {
         void qc.invalidateQueries({ queryKey: queryKeys.logins })
         models()
       }),
-      // 255: live catalog fetch, provider refresh, or external edit to models.dev.json / models.json.
+      // 256: live catalog fetch, provider refresh, or external edit to models.dev.json / models.json.
       on("agent.events@1", 'ModelCatalogChanged', () => {
         void qc.invalidateQueries({ queryKey: queryKeys.providers })
         void qc.invalidateQueries({ queryKey: queryKeys.modelCatalog })

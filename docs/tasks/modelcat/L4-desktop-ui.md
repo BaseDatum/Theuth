@@ -1,6 +1,6 @@
 # Lane L4: Desktop/Web/iOS UI — Settings › Models › Providers Catalog Section & Live Invalidation Tests
 
-**Feature:** Live Model Catalog (T-875, design doc `docs/design/255-modelcat-plan.md`)  
+**Feature:** Live Model Catalog (T-875, design doc `docs/design/256-modelcat-plan.md`)  
 **Worker rules:** Do NOT ask questions. Do NOT run `cargo`, `bun install`, `npm install`, or tests. Edit ONLY your owned files.
 
 ---
@@ -25,7 +25,7 @@ Implement the **Model catalog** section in **Settings › Models › Providers**
 - `crates/desktop/ui/src/lib/model-catalog-events.test.ts` (new file)
 
 ### READ-ONLY files (read for context; DO NOT edit)
-- `docs/design/255-modelcat-plan.md`
+- `docs/design/256-modelcat-plan.md`
 - `crates/desktop/ui/src/components/settings/model-catalog-contract.ts` (frozen TypeScript types & `CATALOG_STRINGS` — import from here!)
 - `crates/desktop/ui/src/components/settings/ModelProviders.tsx` (already renders `<ModelCatalog />` above `<ProviderList />`)
 - `crates/desktop/ui/src/components/settings/providers.ts` (reference for house formatting/style conventions)
@@ -50,7 +50,7 @@ Import types and constants from `@/components/settings/model-catalog-contract`:
   - `autoRefreshOff`: `'Auto-refresh off'`
   - `upToDate`: `'Model catalog is up to date'`
 
-### Exact Formatting Rules (design 255 §5.4)
+### Exact Formatting Rules (design 256 §5.4)
 1. `catalogSourceText(status)`:
    - `const label = status.source === 'fetched' ? CATALOG_STRINGS.sourceFetched : CATALOG_STRINGS.sourceBundled`
    - `const pWord = status.provider_count === 1 ? 'provider' : 'providers'`
@@ -174,7 +174,7 @@ Follow the exact DOM test style of `ModelProviders.accounts.test.ts` (`./test-do
 ## 6. Acceptance Criteria
 
 - [ ] No `throw new Error('L4: ...')` or stub `return null` remains.
-- [ ] All user-facing strings match `CATALOG_STRINGS` and design 255 §5.4 verbatim.
+- [ ] All user-facing strings match `CATALOG_STRINGS` and design 256 §5.4 verbatim.
 - [ ] Safe when `useApi()` is mocked as `{}` (existing `ModelProviders.*.test.ts` tests unaffected).
 - [ ] `ModelCatalog.test.ts` and `model-catalog-events.test.ts` are complete and follow existing vitest conventions.
 - [ ] Only owned files were created/modified.
