@@ -27,6 +27,7 @@ agent.events#InputWithdrawn public
 agent.events#InputsParked public
 agent.events#KnowledgeHarvesterChanged public
 agent.events#MessageDelivered public
+agent.events#ModelCatalogChanged public
 agent.events#ModelChanged public
 agent.events#ModelUsageChanged public
 agent.events#ObservedChildChanged public

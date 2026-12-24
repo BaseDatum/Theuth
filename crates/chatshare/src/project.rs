@@ -891,6 +891,7 @@ impl Projector {
             | AgentEvent::ModelChanged { .. }
             | AgentEvent::DefaultModelChanged { .. }
             | AgentEvent::FavoriteModelsChanged { .. }
+            | AgentEvent::ModelCatalogChanged { .. }
             | AgentEvent::PauseAllChanged { .. }
             | AgentEvent::HarnessModelChanged { .. }
             | AgentEvent::HarnessCommandsChanged { .. }

@@ -1,4 +1,5 @@
 mod approvals;
+mod catalog_live;
 mod children_acp;
 mod children_limits;
 mod children_pools;

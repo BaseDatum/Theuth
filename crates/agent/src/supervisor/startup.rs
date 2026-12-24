@@ -386,6 +386,9 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         store.clone(),
         Some(crate::backend::CODEX_ENDPOINT.to_owned()),
     );
+    let catalog_refresh = Arc::new(crate::catalog_refresh::CatalogRefreshCoordinator::new(
+        rt.data_dir.clone(),
+    ));
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
@@ -420,6 +423,9 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             role_efforts: Arc::new(parking_lot::RwLock::new(role_efforts)),
             vision_error,
             catalog,
+            catalog_generation: 0,
+            catalog_refresh: catalog_refresh.clone(),
+            catalog_url_override: None,
             pool,
             configured,
             store,
@@ -624,6 +630,19 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // Reconcile any existing ChatGPT Codex login (repair stale unusable defaults like
     // `openai/gpt-5.4` and warm the live Codex model catalog off the boot critical path).
     let _ = agents.tell(BootCodexCheck).await;
+    // 255: live `models.dev` periodic background refresh and disk watcher (off boot critical path).
+    crate::catalog_refresh::CatalogRefreshCoordinator::spawn_periodic_refresh(
+        agents.clone(),
+        catalog_refresh.clone(),
+        cfg.model_catalog.clone(),
+        rt.shutdown.clone(),
+    );
+    crate::catalog_refresh::CatalogRefreshCoordinator::spawn_file_watcher(
+        agents.clone(),
+        catalog_refresh,
+        rt.data_dir.clone(),
+        rt.shutdown.clone(),
+    );
 
     // First use of the registry (00 §4, 12 §2).
     let data_dir = rt.data_dir.clone();
@@ -935,6 +954,11 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         role_efforts: Arc::default(),
         vision_error: None,
         catalog: catalog.clone(),
+        catalog_generation: 0,
+        catalog_refresh: Arc::new(crate::catalog_refresh::CatalogRefreshCoordinator::new(
+            dir.clone(),
+        )),
+        catalog_url_override: None,
         pool: None,
         configured,
         costs: CostService::new(store.clone(), catalog.clone(), "test".to_owned()),

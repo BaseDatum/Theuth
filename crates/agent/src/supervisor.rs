@@ -291,6 +291,12 @@ pub struct Agents {
     /// startup for `AgentEvent::Error`.
     pub vision_error: Option<String>,
     catalog: Arc<Catalog>,
+    /// Monotonic counter incremented on every `reload_catalog` (255).
+    catalog_generation: u64,
+    /// Shared single-flight coordinator for live `models.dev` refreshes and file watching (255).
+    catalog_refresh: Arc<crate::catalog_refresh::CatalogRefreshCoordinator>,
+    /// Test-only URL override for live `models.dev` fetches (`None` in production).
+    catalog_url_override: Option<String>,
     /// Python runtime workers; `None` when the `monty` binary was not found (design doc 08 §9).
     pool: Option<Arc<repl::MontyPool>>,
     /// `configured(genai_namespace)`: whether genai can authenticate it.

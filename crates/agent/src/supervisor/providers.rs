@@ -807,6 +807,76 @@ impl Message<RefreshProviderModels> for Agents {
     }
 }
 
+/// Internal `ask`: finish a live `models.dev` refresh after the off-mailbox HTTP fetch returned.
+pub(crate) struct FinishModelCatalogRefresh {
+    pub(crate) before: Arc<Catalog>,
+    pub(crate) outcome: crate::catalog_refresh::CatalogFetchOutcome,
+}
+
+impl Message<FinishModelCatalogRefresh> for Agents {
+    type Reply = crate::ModelCatalogRefreshResult;
+
+    async fn handle(
+        &mut self,
+        m: FinishModelCatalogRefresh,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.finish_live_catalog_refresh(m.before, m.outcome).await
+    }
+}
+
+impl Message<crate::GetModelCatalogStatus> for Agents {
+    type Reply = crate::ModelCatalogStatus;
+
+    async fn handle(
+        &mut self,
+        _: crate::GetModelCatalogStatus,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.model_catalog_status()
+    }
+}
+
+impl Message<crate::RefreshModelCatalog> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<crate::ModelCatalogRefreshResult, String>>;
+
+    /// Runs the HTTP conditional GET off the `Agents` mailbox so turns and UI RPCs never wait on
+    /// `models.dev`, then finishes reload + diff + broadcast on the supervisor.
+    async fn handle(
+        &mut self,
+        _: crate::RefreshModelCatalog,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let coordinator = self.catalog_refresh.clone();
+        let url = self.effective_catalog_url();
+        let before = self.catalog.clone();
+        let me = ctx.actor_ref().clone();
+        ctx.spawn(async move {
+            let outcome = coordinator.fetch_and_persist(&url).await?;
+            me.ask(FinishModelCatalogRefresh { before, outcome })
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+impl Message<crate::ReloadCatalogFromDisk> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, _: crate::ReloadCatalogFromDisk, _: &mut Context<Self, ()>) {
+        self.reload_catalog_from_disk().await;
+    }
+}
+
+impl Message<crate::ApplyPeriodicCatalogRefresh> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: crate::ApplyPeriodicCatalogRefresh, _: &mut Context<Self, ()>) {
+        let before = self.catalog.clone();
+        let _ = self.finish_live_catalog_refresh(before, m.outcome).await;
+    }
+}
+
 impl Message<RemoveProvider> for Agents {
     type Reply = Result<(), String>;
 
