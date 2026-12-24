@@ -57,5 +57,7 @@ export function grantedLines(g: Grants): GrantLine[] {
     ...(call ? [line('call', `May call ${call.tools.join(', ')} in its own background session`, call.max_risk)] : []),
     ...(g.capabilities.input ? [line('input', 'May send messages into your chats as you', 'destructive')] : []),
     ...(g.capabilities.notify ? [line('notify', 'May add inbox items and notifications', 'read_only')] : []),
+    ...(g.capabilities.channel ? [line('channel', `Registers as user channel ${g.capabilities.channel.name} (message_user via=${g.capabilities.channel.name})`, 'mutating')] : []),
+    ...(g.capabilities.secrets ? [line('secrets_access', `May request, read, store and delete vault secrets under ${g.capabilities.secrets.prefix}*`, 'destructive')] : []),
   ]
 }

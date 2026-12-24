@@ -12,6 +12,7 @@ import { LogsSheet } from '@/components/plugins/LogsSheet'
 import { NewPluginPopover } from '@/components/plugins/NewPluginPopover'
 import { PluginDot } from '@/components/plugins/PluginDot'
 import { STATE_DOT, STATE_LABEL } from '@/components/plugins/state'
+import { PLUGIN_SETTINGS_STRINGS } from '@/components/settings/plugin-settings-contract'
 import { type Action, Empty, Section, errorText, useAction } from '@/components/settings/shared'
 import type { TabProps } from '@/components/settings/types'
 import {
@@ -220,7 +221,13 @@ export const CARD_WORDS: Record<CardKind, string> = {
   code_changed: 'Its code changed since you approved it',
 }
 
-const PLACEMENT_KIND: Record<PlacementInfo['kind'], string> = { sidebar: 'sidebar icon', status: 'status bar', tile: 'tile', command: 'command' }
+const PLACEMENT_KIND: Record<PlacementInfo['kind'], string> = {
+  sidebar: 'sidebar icon',
+  status: 'status bar',
+  tile: 'tile',
+  command: 'command',
+  settings: PLUGIN_SETTINGS_STRINGS.placementKindLabel,
+}
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
