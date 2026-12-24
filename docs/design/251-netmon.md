@@ -647,3 +647,259 @@ Windows: [Npcap licence](https://github.com/nmap/npcap/blob/master/LICENSE) · [
 macOS: [libpcap README.macos](https://github.com/the-tcpdump-group/libpcap/blob/master/doc/README.macos) · [ChmodBPF](https://github.com/wireshark/wireshark/tree/master/packaging/macosx/ChmodBPF) · [LINKTYPE_PKTAP](https://www.tcpdump.org/linktypes/LINKTYPE_PKTAP.html) · `man tcpdump` (`-k`, `-Q`, pktap) · [NetworkStatistics teardown](https://www.greatone.tech/blog/macos-per-process-network-stats/) · [Pier postmortem](https://mahui.me/en/blog/pier-network-monitor-postmortem/) · [NEFilterDataProvider](https://developer.apple.com/documentation/networkextension/nefilterdataprovider) · [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)
 Linux: [capabilities(7)](https://man7.org/linux/man-pages/man7/capabilities.7.html) · [sock_diag(7)](https://www.man7.org/linux/man-pages/man7/sock_diag.7.html) · [resolvectl](https://www.freedesktop.org/software/systemd/man/latest/resolvectl.html) · [Resolve.Monitor example](https://rossedman.io/sdvarlink/examples/dns-monitor/) · [aya](https://github.com/aya-rs/aya)
 Data: [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) · [GeoLite EULA](https://www.maxmind.com/en/geolite2/eula) · [GeoLite dev docs](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) · [IPinfo Lite](https://ipinfo.io/lite) · [iptoasn](https://iptoasn.com/) · [abuse.ch terms](https://abuse.ch/terms-of-use/) · [URLhaus API](https://urlhaus.abuse.ch/api/) · [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) · [StevenBlack/hosts](https://github.com/StevenBlack/hosts) · [hagezi/dns-blocklists](https://github.com/hagezi/dns-blocklists) · [DoH-IP-blocklists](https://github.com/dibdot/DoH-IP-blocklists)
+
+---
+
+# Part C — Phase 2–3 build plan and frozen contract (2026-12-24)
+
+Status: **planned and contract-frozen on branch `plan-netmon23`** (base `bd/main` `4f2ab27e0`, board T-879 Phase 2 + T-880 Phase 3).
+Phase 1 shipped in v2.50.0 (`net_status`, `net_connections`, `net_usage`, `net_dns`, `net_lookup`, `net_new`, `net_lists`, `NetmonActor`, `Store`, `Enricher`, `netmon_call` mesh forwarding, inline cards).
+This part freezes every decision, type, trait, tool JSON shape, RPC/IPC command, literal string, data file, and file-ownership boundary for the parallel Phase 2–3 implementation swarm (5 lanes, no-compile workers) and the Opus integrator. **Part C overrides Parts A and B wherever it makes a concrete ruling.**
+
+## P1. Scope
+
+### Phase 2 (T-879 — Live capture)
+1. **`formats-netcap` live & PKTAP (`L1-formats-live`)**:
+   - `crates/formats-netcap/src/pktap.rs`: Apple `DLT_PKTAP` (258) header parser extracting `pid`, `comm`, `iface`, `inner_dlt`, and inner frame slice; wired into `decode::decode` via `DataLink::Unknown(258)` so both live captures and pcapng files containing `DLT_PKTAP` decode per-packet process identity without changing existing file semantics.
+   - `crates/formats-netcap/src/live.rs`: `LiveAnalysis` streaming windowed accumulator wrapping `Analysis` semantics with rolling 1 s buckets (`MAX_LIVE_BUCKETS = 600`), idle-flow eviction (`MAX_LIVE_FLOWS = 50_000`, `IDLE_FLOW_SECS = 300`), per-flow `pid`/`process` attribution (`Flow.pid`, `Flow.process`), display-filter evaluation via `formats_netcap::filter`, and pcapng ring export via `CapWriter`.
+2. **Engine capture subsystem & tools (`L2-capture-tools`)**:
+   - **Existing-access backend FIRST** (`crates/netmon/src/capture/pcap_dl.rs`, `existing.rs`): dynamic runtime loading (`dlopen` / `LoadLibrary`) of `/usr/lib/libpcap.A.dylib` (macOS, always present in dyld cache), `libpcap.so.1` / `libpcap.so.0.8` / `libpcap.so` (Linux), or `%SystemRoot%\System32\Npcap\wpcap.dll` (Windows) — **zero link-time dependency** so `t` never fails to launch when `libpcap`/`Npcap` is absent.
+   - **`netcap-proto` helper client** (`crates/netmon/src/capture/client.rs`): connects to `theuth-netcapd` over `/var/run/theuth-netcapd.sock` (macOS), `\\.\pipe\theuth-netcapd` (Windows), or spawns `/usr/local/libexec/theuth/theuth-netcapd --stdio` (Linux); implements `probe_helper()` so `net_status` accurately distinguishes `not_installed`, `requires_approval`, `enabled`, `running`, and `outdated`.
+   - **Ring buffer → pcapng artifact** (`crates/netmon/src/capture/ring.rs`): bounded rotating ring under `<data_dir>/netmon/captures/<capture_id>/`, deleted on stop unless saved; `stop` coalesces surviving ring frames into a single pcapng artifact at `<data_dir>/artifacts/netmon/<session>/<name>.pcapng` (and resolves artifacts by `artifact_id` or path in `net_flows`).
+   - **`CaptureManager` + tools** (`manager.rs`, `tools/capture.rs`, `tools/flows.rs`): full implementations of `net_capture` (`start`, `stop`, `status`, `list`, `install_helper`, `uninstall_helper`) and `net_flows` (`live`, `<capture_id>`, `<artifact_id or path>`, display filter, `group_by`, `metrics`, `bucket`, Sankey card for `["process", "host", "country"]`).
+3. **Privileged helper `theuth-netcapd` & desktop install UX (`L3-netcapd-helper`)**:
+   - `crates/netcapd/src/auth.rs`: real `LOCAL_PEERCRED` (macOS), `SO_PEERCRED` (Linux), and `GetNamedPipeClientProcessId` + client token SID check (Windows). Never serves an unchecked peer.
+   - `crates/netcapd/src/macos/mod.rs`: dynamic `libpcap.A.dylib` backend supporting both `pktap` (`pktap,<iface>` / `pktap,all`, `DLT_PKTAP = 258`, `PidMode::PerPacket`) and `bpf` (`<iface>`, `PidMode::None`).
+   - `crates/netcapd/src/linux/mod.rs`: dynamic `libpcap.so` backend over `--stdio` (`af_packet`, `PidMode::None`).
+   - `crates/netcapd/src/windows/mod.rs` + `pipe.rs`: named pipe server (`\\.\pipe\theuth-netcapd`) with owner-only DACL + client SID verification; Npcap dynamic backend when `wpcap.dll` exists, `pktmon` (`Pktmonapi.dll` / `pktmon.exe` fallback) backend when absent; `etw_dns` / `etw_net` stream hooks returning structured errors when unavailable.
+   - `crates/desktop/src/netcap/{mod,macos,linux,windows}.rs`: Tauri commands `netcap_helper_status`, `netcap_helper_install`, `netcap_helper_uninstall`, `netcap_open_login_items`; macOS uses `SMAppService.daemonServiceWithPlistName:` (`com.basedatum.theuth.netcapd.plist`) with the exact raw `objc2::msg_send!` pattern of `companion/login_item.rs`. Clean `unavailable` fallback when running outside a signed `.app` bundle or when not installed.
+   - `crates/desktop/netcapd/com.basedatum.theuth.netcapd.plist` + `scripts/package-macos.sh` bundling/signing of `Contents/Library/HelperTools/theuth-netcapd` and `Contents/Library/LaunchDaemons/com.basedatum.theuth.netcapd.plist`.
+   - `crates/desktop/ui/src/components/settings/NetcapSection.tsx`: Settings → Network → This machine capture helper section + DB-IP attribution (`IP geolocation by DB-IP.com`).
+
+### Phase 3 (T-880 — Watchers, alerts, network deck & mesh sources)
+4. **Watch rules, evaluation, `watch.json`, `net_watch` & `net_watch.py` (`L4-watch-sensor`)**:
+   - `crates/netmon/src/watch/{ulid,store,eval}.rs`: atomic `watch.json` load/save (version 1, 500-event ring, 7-day prune), deterministic Crockford Base32 ULID generator, per-tick rule evaluator wired into `NetmonActor::tick_at` supporting all 8 `WatchKind` variants (`new_destination`, `new_process_online`, `threshold`, `list_hit`, `dns_finding`, `favourite`, `country`, `asn`), learning-window enforcement (`learning_days`, default 7), `min_severity` filter, and `muted_until` suppression.
+   - `crates/netmon/src/tools/watch.rs`: full `net_watch` (`arm`, `list`, `disarm`, `events`); when `draft_routine` is true (default), includes a ready-to-approve `routine_draft` spec (`when: net_watch.py rule=<name>`) and card so alerts flow exclusively through the routine's normal delivery (A1.5 — no `AttentionKind::Net`).
+   - `assets/sensors/net_watch.py` (registered in `crates/agent/src/sensor/mod.rs` `BUILTINS`): Monty-safe sensor reading `/netmon/watch.json` via `read_file("/netmon/watch.json", None, False)` (mounted read-only in `crates/agent/src/sensor/bridge.rs`), filtering by `rule` (`*` or exact name) and optional `min_severity`, tracking `state = {"last_id": "..."}`, emitting `<= 4 KiB` payload with envelope `subject=net/<rule> events=<kinds> count=<N>`, default `next = 15`.
+5. **Built-in `network` deck template, world map & deck mesh sources (`L5-network-deck`)**:
+   - `crates/decks/src/network_template.rs`: `NETWORK_TEMPLATE_ID = "network"`, wired into `CreateDeckMsg` (`owner.rs`), `deck_create` docs (`tools.rs`, `rpc.rs`), and the Decks UI `"From template"` menu (`DecksList.tsx`).
+   - All §3.4 sections: `MetricGrid` header (`rates in/out`, `active connections`, `processes online`, `findings today`, `capture state`), `AreaChart` bandwidth stacked by top 5 processes, `Table` connections grouped by app, strict-CSP `html` **World Map** (`assets/netmon/world-map.html` embedding `assets/netmon/world-110m.topo.json` — real Natural Earth 110m TopoJSON, 107,761 bytes, public domain, zero CDN, vanilla inline SVG TopoJSON decoder + ISO-2 centroid arcs from "here" to destination countries sized by bytes + DB-IP attribution), `Sankey` app→host→country, DNS log `Table` + findings `Timeline`, and interactive `DeclaredAction`s (`start_capture`, `stop_capture`, `set_window`, `set_group_by`, `set_engines`, `pause_refresh`).
+   - **Deck mesh sources**: the network deck script supports multi-engine monitoring both by querying configured mesh engines (`net_*` with `engine=...`) and by consuming registered `DeckSourceRegistration` mesh source snapshots (`deck_source_register` / `deck_source_ingest`, with a companion `network_source_payload` helper so remote engines can push periodic network summaries into the home deck with source liveness badges).
+
+## P2. Decisions and reasons
+
+| # | Decision | Choice | Reason |
+|---|---|---|---|
+| D2-1 | **libpcap loading** | Dynamic runtime loading via `libc::dlopen` (Unix) / `LoadLibraryW` (Windows) — **no `pcap` crate link-time dep** | Linking `libpcap.so`/`wpcap.dll` at load time crashes `t` on startup on Windows without Npcap and minimal Linux distros (251 §1.3). Dynamic loading keeps one binary, zero extra Cargo.lock deps, and gives a clean `unavailable` fallback. |
+| D2-2 | **Backend priority order** | **Existing-access first** (BPF/ChmodBPF on macOS, `CAP_NET_RAW` on Linux, user-installed Npcap on Windows) when `want_pid=false` OR helper is not running; **`theuth-netcapd` helper preferred when running and `want_pid=true`** (for macOS PKTAP per-packet PIDs); fallback from helper → existing-access → structured `unavailable` | Prompt requires existing-access as the first path with clean `unavailable` fallback when helper is absent; when the user has installed and approved the helper and asks for `want_pid=true`, PKTAP provides per-packet PIDs that unprivileged BPF cannot. |
+| D2-3 | **macOS helper install & auth** | `SMAppService.daemonServiceWithPlistName:("com.basedatum.theuth.netcapd.plist")` from the desktop app; binary in `Contents/Library/HelperTools/theuth-netcapd`, plist in `Contents/Library/LaunchDaemons/`. Peer auth via `LOCAL_PEERCRED` (`xucred.cr_uid`): `--allow-uid <uid>` if passed (tests/CLI), else `uid == 0 \|\| uid == console_uid(/dev/console) \|\| member_of("admin" \| "access_bpf")`. | A LaunchDaemon plist inside a signed `.app` bundle is sealed by codesign and cannot embed a per-machine UID (house rule: nothing hardcoded to one machine). `SMAppService.daemon` requires admin approval in System Settings → Login Items; checking console user / admin group / `access_bpf` + optional `--allow-uid` is secure, machine-portable, and testable. |
+| D2-4 | **Chat → desktop helper request** | Wish file `<data_dir>/netmon/helper.json` (`{"desired":"enabled"\|"disabled","requested_at":<ms>}`) + Settings UI Tauri commands (`netcap_helper_*`) + actionable `Alert` card with `theuth://settings/machine` | Mirrors `companion/login_item.rs` (`companion.json`), keeps `t` strictly unprivileged (A1.4, A2 §3.6), requires zero new wire schema events, and degrades cleanly in CLI/headless mode. |
+| D2-5 | **Sensor access to `watch.json`** | Read-only `/netmon` mount (`<data_dir>/netmon`) added to `crates/agent/src/sensor/bridge.rs` alongside `/cwd` (`read_file("/netmon/watch.json", None, False)`). | A routine's `cwd` may be a project repo or unset (`temp_dir`), whereas `watch.json` always lives at `<data_dir>/netmon/watch.json`. Adding a read-only `/netmon` root in `bridge.rs` keeps `net_watch.py` strictly Monty + zero new tools + no path traversal outside `<data_dir>/netmon`. |
+| D2-6 | **WatchEvent ULID** | Zero-dep 26-char Crockford Base32 ULID generator in `crates/netmon/src/watch/ulid.rs` | `ulid` is not in `Cargo.lock`; a 30-line Crockford Base32 encoder over `(ts_ms, monotonic_counter_and_entropy)` gives exact 26-char lexicographically sortable ULIDs with zero new dependencies. |
+| D2-7 | **Natural Earth 110m TopoJSON** | Real `world-atlas@2/countries-110m.json` (Natural Earth 110m Admin 0, public domain, 107,761 bytes, SHA-256 `2516c915...`) committed at `assets/netmon/world-110m.topo.json` and embedded at compile time via `include_str!` into the `network` deck's strict-CSP `html` section (`assets/netmon/world-map.html` template + placeholder `/*__WORLD_TOPOJSON__*/`). | Satisfies 251 §3.4 & C8 strictly: real 110m Natural Earth geometry, public domain, offline/no CDN, strict CSP (`connect-src 'none'`, `script-src 'unsafe-inline'`), zero runtime fetches. |
+| D2-8 | **Pcapng artifact persistence** | Active ring files live under `<data_dir>/netmon/captures/cap-<id>/ring-NNNN.pcapng` (deleted on stop). On `net_capture action=stop`, surviving frames are written into `<data_dir>/artifacts/netmon/<session>/<slug>.pcapng` with `artifact_id = "netcap-<id>-<ts_ms>"`, recorded in `<data_dir>/netmon/captures/index.json` so `net_flows source=<artifact_id>` resolves it even after restart, and `file_inspect` / `file_query` open `path` directly. | Avoids adding an `artifact` crate dependency cycle to `netmon` while following `formats-tools`'s exact `<data_dir>/artifacts/<domain>/<session>/` layout (and `cx.resources.dir("artifacts")` respects private-session scratch retention automatically!). |
+| D2-9 | **Windows/Linux helper scope on macOS build** | `crates/netcapd/src/{linux,windows}/mod.rs` and `crates/desktop/src/netcap/{linux,windows}.rs` are implemented cleanly behind `#[cfg(target_os = ...)]` so cross-checks (`cargo check`, `cargo xwin check`) compile cleanly; live runtime verification on macOS machine 333 exercises macOS existing-access BPF + macOS `theuth-netcapd` + unit/fixture tests for Linux/Windows paths. | Keeps all 3 OS targets compiling and cleanly structured without blocking macOS integration on P50/Linux hardware. |
+| D2-10 | **Zero new third-party crates** | No new crates added to `Cargo.lock`! `netmon` adds only `formats-netcap = { workspace = true }`; `netcapd` adds only `libc` (unix) and `windows-sys` (windows) which are already in `Cargo.lock`; `decks` adds no new deps. | Eliminates registry/offline build risks, satisfies `deny.toml` licences automatically, and keeps binary size minimal. |
+
+## P3. Frozen contract
+
+### FC1. `formats-netcap` additions (`crates/formats-netcap`)
+Shared registration already written in `crates/formats-netcap/src/{lib,decode,analysis}.rs`:
+- `lib.rs` exports: `pub mod analysis; pub mod capture; pub mod decode; pub mod filter; pub mod live; pub mod pktap;`
+- `decode::Decoded` gains two additive fields (default `None`, existing file tests unaffected):
+  - `pub pid: Option<u32>`
+  - `pub comm: Option<String>`
+- `decode::DLT_PKTAP: u32 = 258` and `decode::decode` dispatches `DataLink::Unknown(258)` to `crate::pktap::decode_pktap(data, orig_len)`.
+- `analysis::Flow` gains two additive fields (default `None`):
+  - `pub pid: Option<u32>`
+  - `pub process: Option<String>`
+  Populated in `Analysis::add_flow` when `d.pid` / `d.comm` is `Some`.
+- `pktap.rs` public API (owned by L1):
+  - `pub const DLT_PKTAP: u32 = 258;`
+  - `pub const PKTAP_MIN_HEADER: usize = 108;` (Apple `pktap_header` v1 fixed prefix; header length is `u32 LE` at bytes `0..4`, must be `>= 108` and `<= data.len()`; `pth_type_next` at `4..8`; inner DLT `pth_dlt` is `u32 LE` at bytes `8..12`; interface name NUL-terminated at `12..36` [24 bytes]; `pid` is `i32 LE` at `52..56`; `comm` is NUL-terminated UTF-8/lossy at `56..76` [20 bytes]; `e_pid` at `84..88` and `e_comm` at `88..108` — fallback to `e_pid`/`e_comm` when `pid <= 0`).
+  - `pub struct PktapHeader { pub header_len: usize, pub inner_dlt: u32, pub iface: String, pub pid: Option<u32>, pub comm: Option<String> }`
+  - `pub fn parse_pktap_header(data: &[u8]) -> Result<PktapHeader, String>`
+  - `pub fn decode_pktap(data: &[u8], orig_len: u32) -> crate::decode::Decoded`
+- `live.rs` public API (owned by L1):
+  - `pub const MAX_LIVE_FLOWS: usize = 50_000;`
+  - `pub const MAX_LIVE_BUCKETS: usize = 600;`
+  - `pub const DEFAULT_IDLE_FLOW_SECS: u64 = 300;`
+  - `pub struct LiveConfig { pub max_flows: usize, pub max_buckets: usize, pub idle_flow_secs: u64 }` (`Default` uses constants above)
+  - `pub struct LiveBucket { pub sec: i64, pub bytes: [u64; crate::analysis::NCAT], pub packets: u64 }`
+  - `pub struct LivePacket { pub ts_ns: u64, pub iface: u32, pub linktype: u32, pub orig_len: u32, pub pid: Option<u32>, pub comm: Option<String>, pub data: Vec<u8> }`
+  - `pub struct LiveAnalysis { ... }` with methods:
+    - `pub fn new(cfg: LiveConfig) -> Self`
+    - `pub fn ingest(&mut self, pkt: &LivePacket) -> crate::decode::Decoded`
+    - `pub fn evict(&mut self, now_ns: u64) -> usize` (evicts idle flows older than `idle_flow_secs` and trims buckets beyond `max_buckets`; returns evicted flow count)
+    - `pub fn flows(&self) -> Vec<crate::analysis::Flow>`
+    - `pub fn buckets(&self) -> Vec<LiveBucket>`
+    - `pub fn totals(&self) -> LiveTotals` (`pub struct LiveTotals { pub packets: u64, pub bytes: u64, pub active_flows: usize, pub evicted_flows: u64, pub retransmissions: u64 }`)
+    - `pub fn write_pcapng(path: &std::path::Path, ifaces: &[(String, u32, u32)], packets: &[LivePacket]) -> Result<u64, formats::FmtError>` (writes valid pcapng via `CapWriter`, returns packet count written).
+
+### FC2. `netmon::capture` & `net_capture` / `net_flows` contract (`crates/netmon`)
+Shared types & stubs in `crates/netmon/src/capture/mod.rs` (owned by contract; L2 owns the submodules `pcap_dl.rs`, `existing.rs`, `client.rs`, `ring.rs`, `manager.rs`, `tests.rs`, `tools/capture.rs`, `tools/flows.rs`):
+- Constants:
+  - `pub const DEFAULT_SNAPLEN: u32 = 262_144;`
+  - `pub const DEFAULT_RING_FILES: u32 = 4;`
+  - `pub const DEFAULT_RING_FILE_BYTES: u64 = 16 * 1024 * 1024;`
+  - `pub const MACOS_SOCKET_PATH: &str = "/var/run/theuth-netcapd.sock";`
+  - `pub const WINDOWS_PIPE_PATH: &str = r"\\.\pipe\theuth-netcapd";`
+  - `pub const LINUX_HELPER_PATH: &str = "/usr/local/libexec/theuth/theuth-netcapd";`
+  - `pub const HELPER_WISH_FILE: &str = "helper.json";`
+- `pub struct CaptureStartReq { pub iface: Option<String>, pub bpf: Option<String>, pub duration_ms: Option<u64>, pub max_bytes: Option<u64>, pub ring_files: u32, pub ring_file_bytes: u64, pub snaplen: u32, pub want_pid: bool, pub name: Option<String>, pub session_id: String, pub artifacts_root: PathBuf }`
+- `pub struct CaptureStartInfo { pub capture_id: u32, pub backend: String, pub iface: String, pub pid_attribution: PidAttribution, pub snaplen: u32, pub started_at: i64 }`
+- `pub struct CaptureStopInfo { pub capture_id: u32, pub backend: String, pub iface: String, pub packets: u64, pub bytes: u64, pub drops: u64, pub duration_ms: u64, pub artifact_id: Option<String>, pub artifact_path: Option<String>, pub artifact_bytes: u64 }`
+- `pub struct CaptureRunningInfo { pub capture_id: u32, pub name: Option<String>, pub backend: String, pub iface: String, pub pid_attribution: PidAttribution, pub packets: u64, pub bytes: u64, pub drops: u64, pub started_at: i64 }`
+- `pub struct SavedCaptureRecord { pub artifact_id: String, pub name: String, pub path: String, pub iface: String, pub backend: String, pub packets: u64, pub bytes: u64, pub created_at: i64 }`
+- `pub struct CaptureManager` (held as `Arc<CaptureManager>` on `NetmonCtx`!):
+  - `pub fn new(data_dir: PathBuf) -> Self`
+  - `pub fn probe_helper(&self) -> HelperState` (called by `net_status`! Probes helper socket/pipe/binary + `Op::Hello` version check; returns `Running`, `Outdated`, `RequiresApproval`, `Enabled`, or `NotInstalled`)
+  - `pub fn existing_access_available(&self) -> Option<&'static str>` (returns `Some("bpf")` / `Some("libpcap")` / `Some("npcap")` when dynamic libpcap can open a capture device without the helper, else `None`)
+  - `pub fn list_ifaces(&self) -> Result<(String, Vec<netcap_proto::Iface>), String>`
+  - `pub fn start(&self, req: CaptureStartReq) -> Result<CaptureStartInfo, String>`
+  - `pub fn stop(&self, capture_id: Option<u32>) -> Result<CaptureStopInfo, String>`
+  - `pub fn status(&self) -> Vec<CaptureRunningInfo>`
+  - `pub fn live_flows(&self, capture_id: Option<u32>) -> Result<(String, Vec<formats_netcap::analysis::Flow>, Vec<formats_netcap::live::LiveBucket>), String>`
+  - `pub fn resolve_artifact(&self, id_or_path: &str) -> Option<PathBuf>`
+  - `pub fn write_helper_wish(&self, desired: &str) -> anyhow::Result<PathBuf>` (`"enabled"` | `"disabled"` → `<data_dir>/netmon/helper.json`)
+
+**Exact literal strings & JSON shapes for `net_capture` and `net_flows`:**
+- `net_capture action=start` (success):
+  `{"available": true, "action": "start", "capture_id": u32, "backend": str, "iface": str, "pid_attribution": "per_packet"|"per_flow"|"socket_join"|"none", "snaplen": u32, "started_at": i64, "card": ..., "sources": [...], "blind_spots": [...]}`
+- `net_capture action=start` (no backend/permission):
+  `unavailable("packet capture is not available on this machine", Some("Settings → Network → Enable packet capture (one admin prompt), or ask for `net_capture action=install_helper`"), json!({"action": "start", "helper": <HelperState>}))`
+- `net_capture action=stop` (success):
+  `{"available": true, "action": "stop", "capture_id": u32, "backend": str, "iface": str, "packets": u64, "bytes": u64, "drops": u64, "duration_ms": u64, "artifact_id": str|null, "artifact_path": str|null, "artifact_bytes": u64, "card": ..., "sources": [...], "blind_spots": [...]}`
+- `net_capture action=status`:
+  `{"available": true, "action": "status", "helper": <HelperState>, "existing_access": str|null, "captures": [CaptureRunningInfo], "card": ..., "sources": [...], "blind_spots": [...]}`
+- `net_capture action=list`:
+  `{"available": true, "action": "list", "backend": str, "interfaces": [netcap_proto::Iface], "card": ..., "sources": [...], "blind_spots": [...]}`
+- `net_capture action=install_helper`:
+  Writes `{"desired": "enabled", "requested_at": <ms>}` to `<data_dir>/netmon/helper.json`, returns `{"available": true, "action": "install_helper", "helper": <HelperState>, "action_required": "open_settings_network", "settings_route": "/settings/machine", "card": Alert("Enable packet capture", ...), "sources": ["helper_probe"], "blind_spots": []}`
+- `net_capture action=uninstall_helper`:
+  Writes `{"desired": "disabled", "requested_at": <ms>}` to `<data_dir>/netmon/helper.json`, returns `{"available": true, "action": "uninstall_helper", "helper": <HelperState>, "action_required": "open_settings_network", "settings_route": "/settings/machine", "card": Alert("Remove capture helper", ...), "sources": ["helper_probe"], "blind_spots": []}`
+- `net_flows`:
+  `{"available": true, "source": str, "source_kind": "live"|"capture_id"|"file", "total_flows": usize, "rows": [...], "next_offset": Option<usize>, "series": [...], "card": ..., "sources": [...], "blind_spots": [...]}`
+  - Supported `group_by` values: `process`, `host`, `domain`, `country`, `asn`, `service`, `proto`, `port` (default: `["process", "host"]`).
+  - Supported `metrics` values: `bytes`, `packets`, `flows`, `duration`, `retrans` (default: `["bytes", "packets", "flows"]`).
+  - When `group_by` is `["process", "host", "country"]` (or 3 stages), `card` includes `cards::sankey(...)` + `cards::attribution()`.
+  - When `source` is `"live"` or a numeric `capture_id` and no capture is running, returns `unavailable("no active capture matches source", Some("start a capture with `net_capture action=start` or pass a pcap/pcapng artifact id or path"), json!({"source": a.source}))`.
+
+### FC3. Desktop Tauri commands & UI contract (`crates/desktop` + `crates/desktop/ui`)
+Registered in `crates/desktop/src/lib.rs` (owned by contract):
+- Module `mod netcap;` (`crates/desktop/src/netcap/mod.rs` owned by contract; `macos.rs`, `linux.rs`, `windows.rs` owned by L3).
+- Shared response type `NetcapHelperStatus`:
+  ```rust
+  #[derive(Debug, Clone, Serialize, Deserialize)]
+  #[serde(rename_all = "snake_case")]
+  pub struct NetcapHelperStatus {
+      /// `not_installed` | `requires_approval` | `enabled` | `running` | `outdated` | `unavailable`
+      pub state: String,
+      pub os: String,
+      pub can_install: bool,
+      pub detail: String,
+      pub attribution: String, // always "IP geolocation by DB-IP.com"
+  }
+  ```
+- Tauri commands (exact names):
+  - `netcap_helper_status() -> NetcapHelperStatus`
+  - `netcap_helper_install() -> Result<NetcapHelperStatus, String>`
+  - `netcap_helper_uninstall() -> Result<NetcapHelperStatus, String>`
+  - `netcap_open_login_items() -> Result<(), String>` (macOS opens `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`; other OSes return `Ok(())`)
+- UI component `crates/desktop/ui/src/components/settings/NetcapSection.tsx` (mounted inside `MachineTab` in `Network.tsx` by contract):
+  - Exports `export function NetcapSection()` and `export interface NetcapHelperStatus` (matching Rust fields above).
+  - Exact literal strings:
+    - Section title: `"Network capture"`
+    - Row label: `"Packet capture helper"`
+    - Primary install button: `"Enable packet capture"`
+    - Approval button (when `state === "requires_approval"`): `"Open Login Items"`
+    - Remove button (when `state === "enabled" || state === "running" || state === "outdated"`): `"Remove helper"`
+    - Attribution footer: `"IP geolocation by DB-IP.com"`
+  - When not running in Tauri (`typeof window.__TAURI_INTERNALS__ === "undefined"`), renders cleanly with state `"unavailable"` and `"Packet capture helper is managed in the desktop app."` (no throw in web/test environments).
+
+### FC4. Watch rules, `watch.json`, `net_watch` & `net_watch.py` contract (`crates/netmon/src/watch`, `assets/sensors/net_watch.py`)
+Shared registration already wired in `crates/netmon/src/watch/mod.rs`, `crates/netmon/src/actor/mod.rs`, `crates/agent/src/sensor/mod.rs`, `crates/agent/src/sensor/bridge.rs`:
+- Constants in `crates/netmon/src/watch/mod.rs`:
+  - `pub const WATCH_FILE: &str = "watch.json";`
+  - `pub const MAX_WATCH_EVENTS: usize = 500;`
+  - `pub const WATCH_EVENT_TTL_MS: i64 = 7 * 86_400_000;`
+  - `pub const SENSOR_NAME: &str = "net_watch.py";`
+- `pub struct WatchTick<'a>`:
+  ```rust
+  pub struct WatchTick<'a> {
+      pub now_ms: i64,
+      pub history_since: Option<i64>,
+      pub sockets: &'a [SocketRow],
+      pub new_findings: &'a [Finding],
+      pub sightings: &'a [(SeenKind, String, i64, Option<String>)],
+      pub enrich: &'a dyn Enrich,
+      pub store: Option<&'a Store>,
+      pub proc_bytes_window: &'a dyn Fn(&str, i64, &str) -> u64, // (metric, window_ms, group_key) -> bytes
+  }
+  ```
+- `pub struct WatchEngine`:
+  - `pub fn new(data_dir: &Path) -> Self`
+  - `pub fn path(&self) -> &Path`
+  - `pub fn load(&self) -> anyhow::Result<WatchFile>`
+  - `pub fn arm(&self, rule: WatchRule) -> anyhow::Result<WatchFile>` (validates non-empty `[a-z0-9][a-z0-9_-]*` rule name, upserts by `rule.name`, persists atomically via temp file + rename)
+  - `pub fn disarm(&self, name: &str) -> anyhow::Result<(bool, WatchFile)>`
+  - `pub fn events(&self, rule: Option<&str>, limit: usize) -> anyhow::Result<Vec<WatchEvent>>` (newest first)
+  - `pub fn evaluate_tick(&self, tick: &WatchTick<'_>) -> anyhow::Result<Vec<WatchEvent>>` (evaluates all armed non-muted rules, deduplicates per-rule bursts within cooldown, appends new events with Crockford ULIDs, prunes `> 500` or `> 7d`, persists atomically only when events changed)
+- `net_watch` JSON shapes:
+  - `action="arm"`: `{"available": true, "action": "arm", "rule": WatchRule, "rules_count": usize, "watch_file": str, "routine_draft": Option<Value>, "card": ..., "sources": ["watch_rules"], "blind_spots": []}`
+    - When `draft_routine` is `None` or `Some(true)`, `routine_draft` contains `{"name": "net-watch-<slug>", "when": "net_watch.py rule=<rule.name>", "every": "15s", "fire": "on_change", "prompt": "Network watch rule `<name>` fired. Inspect the evidence with net_connections, net_dns, and net_lookup, summarise what happened, and tell me if it matters."}`.
+  - `action="list"`: `{"available": true, "action": "list", "rules": [WatchRule], "events_count": usize, "card": ..., "sources": ["watch_rules"], "blind_spots": []}`
+  - `action="disarm"`: `{"available": true, "action": "disarm", "name": str, "removed": bool, "rules_count": usize, "card": ..., "sources": ["watch_rules"], "blind_spots": []}`
+  - `action="events"`: `{"available": true, "action": "events", "rule": Option<str>, "events": [WatchEvent], "card": ..., "sources": ["watch_rules"], "blind_spots": []}`
+- `assets/sensors/net_watch.py` contract:
+  - Header:
+    ```python
+    # theuth-sensor: net_watch 1
+    # arg: rule required * — watch rule name from net_watch, or * for all rules
+    # arg: min_severity optional low — minimum severity (info, low, medium, high)
+    ```
+  - Reads `/netmon/watch.json` via `await read_file("/netmon/watch.json", None, False)`. If missing/empty, returns `{"fire": False, "payload": "subject=net/<rule> events=none count=0", "state": state, "next": 15}`.
+  - Filters events with `ev["id"] > state.get("last_id", "")`, matching `rule` (`*` or exact `ev["rule"]`), and `severity_rank(ev["severity"]) >= severity_rank(min_severity)`.
+  - First run (`state == {}`): seeds `last_id` to newest matching event id (or `""` if none) and returns `fire: False` only if no events exist; wait — if events ALREADY fired after arming a rule and before the first check, we DO want to fire on events newer than `""` unless `state` already holds `last_id`! Wait: check `251 C6`: *"state `{last_id}`; returns `fire=true` with `payload` ≤ 4 KiB (`subject: net/<rule>`, `events: [...]` newest first, truncated) when events newer than `last_id` match; `next` default 15 s."* So `last_id = str(state.get("last_id") or "")` — any event with `ev["id"] > last_id` matches and fires! Update `new_state = {"last_id": max_id}`.
+  - Envelope first line: `f"subject=net/{rule} events={','.join(kinds)} count={len(matched)}"` followed by newest-first quoted event lines (angle-brackets neutralised `<` → `&lt;`), hard-capped at `<= 3800` UTF-8 bytes so total payload is strictly `<= 4096` bytes.
+  - `probe(args)` validates `rule` (non-empty, `[A-Za-z0-9_.*-]+`) and `min_severity` (`info|low|medium|high`), returning `None` on valid args or an error string.
+
+### FC5. Built-in `network` deck template & mesh sources contract (`crates/decks`)
+Shared registration already wired in `crates/decks/src/{lib,owner,tools,rpc}.rs` and `crates/desktop/ui/src/components/decks/DecksList.tsx`:
+- `crates/decks/src/network_template.rs` (owned by L5):
+  - `pub const NETWORK_TEMPLATE_ID: &str = "network";`
+  - `pub const WORLD_TOPOJSON: &str = include_str!("../../../assets/netmon/world-110m.topo.json");`
+  - `pub const WORLD_MAP_HTML_TEMPLATE: &str = include_str!("../../../assets/netmon/world-map.html");`
+  - `pub fn network_world_map_html() -> String` (substitutes `/*__WORLD_TOPOJSON__*/` in `WORLD_MAP_HTML_TEMPLATE` with `WORLD_TOPOJSON`; verified to contain zero `http://`/`https://` CDN script/style/fetch references and to carry `IP geolocation by DB-IP.com`).
+  - `pub fn network_declared_actions() -> Vec<DeclaredAction>` — 6 actions: `start_capture`, `stop_capture`, `set_window`, `set_group_by`, `set_engines`, `pause_refresh`.
+  - `pub fn network_script(deck_id: &str, deck_title: &str) -> String` — portable Monty script calling `net_status`, `net_usage`, `net_connections`, `net_dns`, `net_capture` (for declared actions), and aggregating across configured `engines` (local + mesh peers via `engine=` arg AND any registered `DeckSourceRegistration` mesh source snapshots) on a `5s` `ScriptMode::Hybrid` cadence (configurable 1–60 s).
+  - `pub async fn create_network_deck(sup: &mut DeckSupervisor, title: Option<String>, description: Option<String>, by: Principal) -> Result<DeckDetail, String>` — creates the 7 §3.4 sections:
+    1. `Overview` (`json_render`, 12 cols, `data_key: "overview"` — `MetricGrid` with rates in/out, active connections, processes online, findings today, capture state, mesh engines)
+    2. `Bandwidth` (`json_render`, 12 cols, `data_key: "bandwidth"` — `LineChart` with `variant: "area"`, stacked by top 5 processes)
+    3. `World Map` (`html`, 7 cols, height `420`, `data_key: "geo"` — strict-CSP HTML with embedded Natural Earth 110m TopoJSON, arcs from "here" to destination country centroids sized by bytes, DB-IP attribution)
+    4. `Traffic Flows` (`json_render`, 5 cols, `data_key: "flows"` — `Sankey` app → host/domain → country)
+    5. `Active Connections` (`json_render`, 12 cols, `data_key: "connections"` — `Table` grouped by app with remote host, country, ASN, service, bytes, threat badge + DB-IP attribution)
+    6. `DNS & Findings` (`json_render`, 12 cols, `data_key: "dns"` — DNS log `Table` + findings `Timeline`)
+    7. `Controls & Mesh Sources` (`openui`, 12 cols, `data_key: "controls"` — window/group_by/capture/mesh-engines summary bound to `$deck_data` and `$deck_status`)
+  - `pub fn network_mesh_source_event(deck_id: &str, source_id: &str, epoch: &str, seq: u64, engine_label: &str, snapshot: serde_json::Value) -> crate::mesh::DeckSourceEvent` — helper producing a canonical `DeckSourceEvent` (`kind: Data`) carrying per-engine network metrics (`rates`, `top_processes`, `countries`, `findings_count`, `capture_state`) for mesh source ingest via `deck_source_ingest`.
+
+## P4. Parallel lanes and strictly disjoint file ownership
+
+All shared files (`Cargo.toml`s, `lib.rs`/`mod.rs` declarations, `decode.rs`/`analysis.rs` hooks, `actor/mod.rs` tick hook, `tools/mod.rs` + `tools/status.rs` + `tools/tests.rs`, `sensor/mod.rs` + `sensor/bridge.rs`, `decks/{lib,owner,tools,rpc}.rs`, `desktop/src/lib.rs`, `desktop/src/netcap/mod.rs`, `Network.tsx`, `DecksList.tsx`, `scripts/package-macos.sh`) are **owned by the frozen contract** and already committed on `plan-netmon23`. Lanes edit ONLY their owned files below:
+
+| Lane | Brief | Owned files (strictly disjoint) | Est. size |
+|---|---|---|---|
+| **L1** | `docs/tasks/netmon23/L1-formats-live.md` | `crates/formats-netcap/src/pktap.rs`, `crates/formats-netcap/src/live.rs`, `crates/formats-netcap/tests/live_pktap.rs` | ~750 LOC |
+| **L2** | `docs/tasks/netmon23/L2-capture-tools.md` | `crates/netmon/src/capture/pcap_dl.rs`, `crates/netmon/src/capture/existing.rs`, `crates/netmon/src/capture/client.rs`, `crates/netmon/src/capture/ring.rs`, `crates/netmon/src/capture/manager.rs`, `crates/netmon/src/capture/tests.rs`, `crates/netmon/src/tools/capture.rs`, `crates/netmon/src/tools/flows.rs` | ~1,600 LOC |
+| **L3** | `docs/tasks/netmon23/L3-netcapd-helper.md` | `crates/netcapd/src/auth.rs`, `crates/netcapd/src/pcap_sys.rs`, `crates/netcapd/src/pipe.rs`, `crates/netcapd/src/macos/mod.rs`, `crates/netcapd/src/linux/mod.rs`, `crates/netcapd/src/windows/mod.rs`, `crates/desktop/src/netcap/macos.rs`, `crates/desktop/src/netcap/linux.rs`, `crates/desktop/src/netcap/windows.rs`, `crates/desktop/netcapd/com.basedatum.theuth.netcapd.plist`, `crates/desktop/ui/src/components/settings/NetcapSection.tsx`, `crates/desktop/ui/src/components/settings/NetcapSection.test.tsx` | ~1,500 LOC |
+| **L4** | `docs/tasks/netmon23/L4-watch-sensor.md` | `crates/netmon/src/watch/ulid.rs`, `crates/netmon/src/watch/store.rs`, `crates/netmon/src/watch/eval.rs`, `crates/netmon/src/watch/tests.rs`, `crates/netmon/src/tools/watch.rs`, `assets/sensors/net_watch.py`, `assets/sensors/tests/test_net_watch.py` | ~1,150 LOC |
+| **L5** | `docs/tasks/netmon23/L5-network-deck.md` | `crates/decks/src/network_template.rs`, `crates/decks/src/network_tests.rs`, `assets/netmon/world-map.html`, `assets/netmon/SOURCES.md` | ~1,400 LOC |
+
+## P5. Out of scope (Phase 4 / deferred)
+
+- Linux eBPF (`aya`) per-PID probes (Part B §3.10 L14).
+- Windows WinDivert kernel driver download/packaging (L15).
+- IPFIX UDP collector, iOS App Privacy Report `.ndjson` import, `rvictl` USB automation (L16).
+- Native `GeoMap` json-render catalog component (the strict-CSP `html` section with embedded Natural Earth 110m TopoJSON is the Phase 3 deliverable per 251 C8).
+- Companion rail live-bandwidth chip (130/134 follow-up).
+- Native `AttentionKind::Net` (explicitly struck by owner ruling A1.5; routine delivery only).
