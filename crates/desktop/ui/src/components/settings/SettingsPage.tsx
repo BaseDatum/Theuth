@@ -1,20 +1,23 @@
 import './small-screens.css'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { ChevronRight, type LucideIcon, MessageSquare, Puzzle } from 'lucide-react'
+import { type ComponentType, type ReactNode, createContext, useContext, useState } from 'react'
 import { useStore } from 'zustand'
 import { SidebarLead, TabBand, type BandTab } from '@/components/nav/SectionBand'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import { SectionRow } from '@/components/nav/SectionRow'
+import { PLUGIN_ICONS } from '@/components/plugins/icons'
 import { RestartBanner } from '@/components/settings/page/RestartBanner'
 import { SetOnAllSheet, type SetOnAllRequest } from '@/components/settings/copy/SetOnAllSheet'
 import { MachinePicker } from '@/components/settings/MachinePicker'
 import { MachineScope, type SettingsMachines, SettingsMachinesProvider, isRemote, pickerTargetFor, resolveTabBinding, usePickedMachine, useSettingsMachinesValue } from '@/components/settings/machine-target'
-import { bandTabs, deviceTabs, isDeviceTab, navCategories, navTabs, placeOf } from '@/components/settings/registry'
+import { PluginSettingsFallback, PluginSettingsTab } from '@/components/settings/PluginSettingsTab'
+import { type PluginSettingsSection, isPluginSettingsTab, placementSection, pluginNameFromTab, pluginSettingsTabId } from '@/components/settings/plugin-settings-contract'
+import { type Placed, bandTabs, categories, deviceTabs, isDeviceTab, navCategories, navTabs, placeOf } from '@/components/settings/registry'
 import { NotHereTag, ScopeHeader, ScopeTag } from '@/components/settings/ScopeTag'
 import { type EngineCaps, type ScopeNames, type SettingsNeed, deviceKind, engineCaps, notApplicable, sharedScope } from '@/components/settings/scope'
-import type { SettingsCategory, SettingsTab } from '@/components/settings/types'
+import type { SettingsCategory, SettingsTab, TabProps } from '@/components/settings/types'
 import { keys as voiceKeys } from '@/components/settings/Voice'
 import { useMesh } from '@/components/tasks/queries'
 import { useSidebar } from '@/components/ui/sidebar'
@@ -23,6 +26,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { isMacDesktop } from '@/lib/hotkeys'
 import type { Machine } from '@/lib/mesh-machines'
 import { isDesktop } from '@/lib/platform'
+import { type PlacementEntry, usePluginPlacements } from '@/lib/plugins'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { LOCAL, useEngines } from '@/link/engines'
@@ -33,6 +37,82 @@ import { StoresProvider, scope } from '@/store/engine-scope'
 
 /** Category links keep a visible focus ring, as the band's tabs do. */
 const FOCUS_RING = 'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+
+const PluginSettingsContext = createContext<readonly PlacementEntry[]>([])
+
+const pluginTabComponents = new Map<string, ComponentType<TabProps>>()
+
+function pluginTabIcon(icon: string, section: PluginSettingsSection): LucideIcon {
+  if (Object.hasOwn(PLUGIN_ICONS, icon)) return PLUGIN_ICONS[icon] as LucideIcon
+  return section === 'channels' ? MessageSquare : Puzzle
+}
+
+/** Stable component identity per plugin name so live status updates do not remount inline secret cards. */
+function pluginTabComponent(pluginName: string): ComponentType<TabProps> {
+  let Component = pluginTabComponents.get(pluginName)
+  if (!Component) {
+    Component = function PluginTabView() {
+      const entries = useContext(PluginSettingsContext)
+      const entry = entries.find((e) => e.plugin.name === pluginName)
+      if (!entry) return <PluginSettingsFallback pluginName={pluginName} />
+      return <PluginSettingsTab plugin={entry.plugin} placement={entry.placement} status={entry.status} />
+    }
+    pluginTabComponents.set(pluginName, Component)
+  }
+  return Component
+}
+
+function pluginTabsForSection(entries: readonly PlacementEntry[], section: PluginSettingsSection): SettingsTab[] {
+  return entries
+    .filter((e) => placementSection(e.placement) === section)
+    .map((e) => ({
+      id: pluginSettingsTabId(e.plugin.name),
+      label: e.placement.label,
+      icon: pluginTabIcon(e.placement.icon, section),
+      scope: 'machine' as const,
+      copyable: false,
+      Component: pluginTabComponent(e.plugin.name),
+    }))
+}
+
+function dedupeTabs(tabs: readonly SettingsTab[]): SettingsTab[] {
+  const seen = new Set<string>()
+  return tabs.filter((t) => {
+    if (seen.has(t.id)) return false
+    seen.add(t.id)
+    return true
+  })
+}
+
+function resolvePlaced(tab: string, entries: readonly PlacementEntry[]): Placed | undefined {
+  const staticPlaced = placeOf(tab)
+  if (staticPlaced) return staticPlaced
+  if (!isPluginSettingsTab(tab)) return undefined
+  const pluginName = pluginNameFromTab(tab)
+  if (!pluginName) return undefined
+  const entry = entries.find((e) => pluginSettingsTabId(e.plugin.name) === tab)
+  const section: PluginSettingsSection = entry ? placementSection(entry.placement) : 'plugins'
+  const category = categories().find((c) => c.id === section)
+  if (!category) return undefined
+  const dynamicTab: SettingsTab = entry
+    ? {
+        id: tab,
+        label: entry.placement.label,
+        icon: pluginTabIcon(entry.placement.icon, section),
+        scope: 'machine',
+        copyable: false,
+        Component: pluginTabComponent(entry.plugin.name),
+      }
+    : {
+        id: tab,
+        label: pluginName,
+        icon: Puzzle,
+        scope: 'machine',
+        copyable: false,
+        Component: pluginTabComponent(pluginName),
+      }
+  return { category, tab: dynamicTab }
+}
 
 /** The paired hub's discovery when `machines.meshClient` differs from the active engine, else `undefined`. */
 function useHubDiscovery(machines: SettingsMachines): Discovery | undefined {
@@ -117,13 +197,34 @@ function CategoryMark({ category, caps, names, hubDiscovery }: { category: Setti
  * Per-machine Settings: device tabs leave their category for a "This <device>" group; every tab is tagged with its scope.
  */
 export function SettingsPage({ tab, focus, progress = null }: { tab: string; focus: string | null; progress?: string | null }) {
+  const settingsPlacements = usePluginPlacements('settings')
   // `beforeLoad` sent unknown and hidden ids elsewhere.
-  const placed = placeOf(tab)
+  const placed = resolvePlaced(tab, settingsPlacements)
   if (!placed) return null
-  return <WithMachines tab={placed.tab}>{(machines) => <Page tab={tab} focus={focus} progress={progress} machines={machines} />}</WithMachines>
+  return (
+    <PluginSettingsContext.Provider value={settingsPlacements}>
+      <WithMachines tab={placed.tab}>
+        {(machines) => <Page tab={tab} placed={placed} settingsPlacements={settingsPlacements} focus={focus} progress={progress} machines={machines} />}
+      </WithMachines>
+    </PluginSettingsContext.Provider>
+  )
 }
 
-function Page({ tab, focus, progress, machines }: { tab: string; focus: string | null; progress: string | null; machines: SettingsMachines }) {
+function Page({
+  tab,
+  placed,
+  settingsPlacements,
+  focus,
+  progress,
+  machines,
+}: {
+  tab: string
+  placed: Placed
+  settingsPlacements: readonly PlacementEntry[]
+  focus: string | null
+  progress: string | null
+  machines: SettingsMachines
+}) {
   const discovery = useConnection((s) => s.discovery)
   const active = useEngines((s) => s.active)
   const hubDiscovery = useHubDiscovery(machines)
@@ -132,7 +233,6 @@ function Page({ tab, focus, progress, machines }: { tab: string; focus: string |
   const navigate = useNavigate()
   const names = useScopeNames(machines)
   const caps = useEngineCaps(machines)
-  const placed = placeOf(tab)!
   const { category, tab: current } = placed
   const { target } = machines
   const binding = resolveTabBinding({
@@ -149,9 +249,14 @@ function Page({ tab, focus, progress, machines }: { tab: string; focus: string |
   const { aimed, scopeClient, loading } = binding
   const pickerTarget = pickerTargetFor(binding, picked, machines.machines, target)
   const tabNames = aimed && aimed !== target ? { ...names, engine: aimed.name } : names
+  const baseTabs = bandTabs(placed, discovery, hubDiscovery)
+  const dynamicTabs =
+    !isDeviceTab(current) && (category.id === 'channels' || category.id === 'plugins')
+      ? pluginTabsForSection(settingsPlacements, category.id)
+      : []
   const band = (
     <TabBand
-      tabs={bandTabs(placed, discovery, hubDiscovery).map((t) => bandTab(t, caps, names))}
+      tabs={dedupeTabs([...baseTabs, ...dynamicTabs]).map((t) => bandTab(t, caps, names))}
       value={tab}
       inset={mobile}
       onValueChange={(id) => void navigate({ to: '/settings/$tab', params: { tab: id } })}
