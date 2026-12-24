@@ -16,8 +16,10 @@ use runtime::SessionId;
 use serde_json::{Value, json};
 
 use crate::actor::NetmonHandle;
+use crate::capture::CaptureManager;
 use crate::enrich::Enricher;
 use crate::types::SourceReport;
+use crate::watch::WatchEngine;
 
 pub mod capture;
 pub mod connections;
@@ -55,6 +57,10 @@ pub struct NetmonCtx {
     /// Geo/ASN, lists, rDNS ([`crate::enrich::shared`] of the data dir: the actor, the DNS analyzer and every
     /// tool share its caches and memory-mapped databases).
     pub enrich: Arc<Enricher>,
+    /// Live capture manager (phase 2: existing-access pcap, helper client, ring buffer → pcapng).
+    pub capture: Arc<CaptureManager>,
+    /// Watch rule engine and `watch.json` persistence (phase 3).
+    pub watch: Arc<WatchEngine>,
     /// Forwarding of calls that name another engine.
     pub forward: Arc<dyn Forward>,
 }
@@ -64,10 +70,14 @@ impl NetmonCtx {
     /// the background on first use), mesh forwarding.
     pub fn new(data_dir: PathBuf) -> Self {
         let enrich = crate::enrich::shared(&data_dir);
+        let capture = Arc::new(CaptureManager::new(data_dir.clone()));
+        let watch = Arc::new(WatchEngine::new(&data_dir));
         Self {
             data_dir,
             handle: None,
             enrich,
+            capture,
+            watch,
             forward: Arc::new(MeshForward),
         }
     }
@@ -75,10 +85,14 @@ impl NetmonCtx {
     /// [`NetmonCtx::new`] with an enricher that never downloads (tests): only what is already on disk.
     pub fn offline(data_dir: PathBuf) -> Self {
         let enrich = Arc::new(Enricher::new(&crate::netmon_dir(&data_dir), false));
+        let capture = Arc::new(CaptureManager::new(data_dir.clone()));
+        let watch = Arc::new(WatchEngine::new(&data_dir));
         Self {
             data_dir,
             handle: None,
             enrich,
+            capture,
+            watch,
             forward: Arc::new(MeshForward),
         }
     }

@@ -3,13 +3,15 @@
 //! TCP/UDP flows; renders throughput, protocol share, conversation graphs and flow ladders; converts between pcap,
 //! pcapng, CSV and JSONL; diffs captures; anonymises and trims copies.
 
-mod analysis;
+pub mod analysis;
 mod anon;
-mod capture;
+pub mod capture;
 mod charts;
-mod decode;
-mod filter;
+pub mod decode;
+pub mod filter;
+pub mod live;
 mod ops;
+pub mod pktap;
 mod util;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};

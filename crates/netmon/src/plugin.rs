@@ -36,7 +36,8 @@ impl runtime::Plugin for NetmonPlugin {
                 crate::observe::platform(),
                 &rt.data_dir,
                 ctx.enrich.clone(),
-            );
+            )
+            .with_watch(ctx.watch.clone());
             let handle = actor.spawn()?;
             ctx.handle = Some(handle.handle());
             rt.on_scope_stop(async move { handle.stop() });

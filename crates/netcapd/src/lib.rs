@@ -2,6 +2,8 @@
 //! backend ([`backend`]). The binary (`main.rs`) only parses arguments and accepts connections.
 
 pub mod auth;
+pub mod pcap_sys;
+pub mod pipe;
 pub mod server;
 
 #[cfg(target_os = "linux")]

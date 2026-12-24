@@ -7,6 +7,7 @@ import { UPGRADE_TIP } from '@/components/settings/ComputeNodes'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
 import { Editable } from '@/components/settings/Link'
 import { MeshTopology, TOPOLOGY_REFETCH_MS } from '@/components/settings/MeshTopology'
+import { NetcapSection } from '@/components/settings/NetcapSection'
 import { usePairFlow } from '@/components/settings/PairDialog'
 import { Chip, Dot, Empty, OsGlyph, Row, Section, useAction } from '@/components/settings/shared'
 import { RotationBanner, nameOfIn } from '@/components/settings/UnpairDialog'
@@ -60,6 +61,7 @@ export function MachineTab() {
   return (
     <>
       <ThisMachine s={s} managing={scopeId !== LOCAL ? (info?.name ?? s.self_name) : null} />
+      <NetcapSection />
       <LocalSessions />
     </>
   )

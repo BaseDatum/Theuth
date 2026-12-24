@@ -52,10 +52,10 @@ impl Forward for MockForward {
     }
 }
 
-/// Tools implemented by lane core (the rest are other lanes' stubs until they land).
+/// Tools implemented by lane core.
 const CORE: [&str; 3] = ["net_status", "net_usage", "net_new"];
-/// Tools still answering "not implemented yet" (phases 2 and 3).
-const STUBS: [&str; 3] = ["net_capture", "net_flows", "net_watch"];
+/// Phase 2–3 tools verified for non-error structured output with `sources` and `blind_spots`.
+const PHASE23: [&str; 3] = ["net_capture", "net_flows", "net_watch"];
 
 /// Smallest valid arguments of each tool (its required fields).
 fn minimal(name: &str) -> Value {
@@ -165,12 +165,10 @@ fn enum_arguments_list_their_values() {
 }
 
 #[tokio::test]
-async fn core_tools_and_stubs_answer_with_sources() {
+async fn core_and_phase23_tools_answer_with_sources() {
     let dir = tempfile::tempdir().unwrap();
-    // Core's tools and the phase-2/3 stubs; the lanes' tools (net_connections, net_dns, net_lookup, net_lists) have
-    // their own tests.
     for t in tools(dir.path()).into_iter().filter(|t| {
-        CORE.contains(&t.spec().name.as_str()) || STUBS.contains(&t.spec().name.as_str())
+        CORE.contains(&t.spec().name.as_str()) || PHASE23.contains(&t.spec().name.as_str())
     }) {
         let name = t.spec().name;
         let out = ErasedTool::call(&*t, minimal(&name), cx(dir.path()))
@@ -188,10 +186,13 @@ async fn core_tools_and_stubs_answer_with_sources() {
             assert_eq!(v["available"], true, "{name}: {v}");
             assert!(v["card"]["root"].is_string(), "{name} has no card: {v}");
         } else {
-            assert!(STUBS.contains(&name.as_str()));
-            assert_eq!(v["available"], false, "{name}: {v}");
-            assert_eq!(v["reason"], "not implemented yet", "{name}: {v}");
-            assert_eq!(out.content, v["reason"].as_str().unwrap());
+            assert!(PHASE23.contains(&name.as_str()));
+            assert!(v["available"].is_boolean(), "{name}: {v}");
+            assert_ne!(
+                v.get("reason").and_then(Value::as_str),
+                Some("not implemented yet"),
+                "{name}: {v}"
+            );
         }
     }
 }

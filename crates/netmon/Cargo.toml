@@ -36,6 +36,8 @@ reqwest = { workspace = true }
 sha2 = { workspace = true }
 # The helper wire protocol (251 C4): the Windows DNS-Client parser reads its `kind 3` Records.
 netcap-proto = { workspace = true }
+# Phase 2 (251 C1, Part C): live streaming flow accumulator, PKTAP decode, display filters and pcapng export.
+formats-netcap = { workspace = true }
 # Public Suffix List for registrable domains (lane dns); crate MIT OR Apache-2.0, list data MPL-2.0.
 psl = "=2.1.280"  # the graph's one psl: firecrawl-native requires ^2.1.280 (deps update)
 

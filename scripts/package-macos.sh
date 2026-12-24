@@ -60,6 +60,11 @@ ENTITLEMENTS="crates/desktop/entitlements.plist"
 COMPANION_SRC="target/release/companion/Theuth Companion.app"
 COMPANION_DST="$APP/Contents/Library/LoginItems/Theuth Companion.app"
 COMPANION_ENTITLEMENTS="crates/desktop/companion.entitlements.plist"
+# 251 A1.4 / Part C D2-3: opt-in privileged capture helper (`SMAppService.daemon`).
+NETCAPD_SRC="target/release/theuth-netcapd"
+NETCAPD_DST="$APP/Contents/Library/HelperTools/theuth-netcapd"
+NETCAPD_PLIST_SRC="crates/desktop/netcapd/com.basedatum.theuth.netcapd.plist"
+NETCAPD_PLIST_DST="$APP/Contents/Library/LaunchDaemons/com.basedatum.theuth.netcapd.plist"
 
 # check_sidecar <path>: the daemon links ScreenCaptureKit through Swift bridges (design 27
 # Revision 2026-10-07; spike 121 §6), so its Mach-O references @rpath/libswift_Concurrency.dylib
@@ -110,6 +115,9 @@ MLX_RS_METAL_PATH="$MLX_METAL_DIR" cargo build --release -p theuth
 
 echo "==> [1/5] building $HELPER (compatibility stub, cargo)"
 build_helper
+
+echo "==> [1/5] building theuth-netcapd (release, $HOST_TRIPLE)"
+cargo build --release -p theuth-netcapd
 
 if [[ -f crates/desktop/companion/Package.swift ]]; then
   echo "==> [1/5] building Theuth Companion.app (swift build + bundle)"
@@ -173,6 +181,15 @@ else
   echo "==> [3/5] no $COMPANION_SRC; packaging without the companion"
 fi
 
+if [[ -x "$NETCAPD_SRC" && -f "$NETCAPD_PLIST_SRC" ]]; then
+  echo "==> [3/5] theuth-netcapd → Contents/Library/HelperTools + LaunchDaemons"
+  mkdir -p "$(dirname "$NETCAPD_DST")" "$(dirname "$NETCAPD_PLIST_DST")"
+  install -m 755 "$NETCAPD_SRC" "$NETCAPD_DST"
+  install -m 644 "$NETCAPD_PLIST_SRC" "$NETCAPD_PLIST_DST"
+else
+  echo "==> [3/5] no $NETCAPD_SRC or $NETCAPD_PLIST_SRC; packaging without the capture helper"
+fi
+
 fi # end of steps 1-3 (STAGE != sign)
 
 if [[ "$STAGE" == "build" ]]; then
@@ -202,6 +219,10 @@ if [[ -d "$COMPANION_DST" ]]; then
   codesign --force --options runtime $TIMESTAMP_FLAG --sign "$IDENTITY" \
     -i "${BUNDLE_ID}.companion" \
     --entitlements "$COMPANION_ENTITLEMENTS" "$COMPANION_DST"
+fi
+if [[ -x "$NETCAPD_DST" ]]; then
+  codesign --force --options runtime $TIMESTAMP_FLAG --sign "$IDENTITY" \
+    -i "${BUNDLE_ID}.netcapd" "$NETCAPD_DST"
 fi
 codesign --force --options runtime $TIMESTAMP_FLAG --sign "$IDENTITY" \
   --entitlements "$ENTITLEMENTS" "$APP"

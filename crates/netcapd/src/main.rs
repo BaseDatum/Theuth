@@ -93,6 +93,12 @@ fn serve_socket(
     let _ = std::fs::remove_file(path);
     let listener =
         std::os::unix::net::UnixListener::bind(path).map_err(|e| format!("bind {path}: {e}"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Unprivileged engine connects; peer credentials are verified via LOCAL_PEERCRED/SO_PEERCRED
+        // immediately on accept before reading any bytes.
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666));
+    }
     let check = auth::UidCheck { allow_uid };
     for conn in listener.incoming() {
         let conn = match conn {
@@ -129,15 +135,9 @@ fn serve_socket(
     Err("--socket is not available on this OS; use --pipe".into())
 }
 
-/// The Windows named-pipe server (lane `winhelper`).
-fn serve_pipe(name: &str, _backend: &mut dyn CaptureBackend) -> Result<(), String> {
-    if cfg!(windows) {
-        Err(format!(
-            "named pipe server {name:?} not implemented on this OS yet"
-        ))
-    } else {
-        Err("--pipe is Windows only; use --socket or --stdio".into())
-    }
+/// The Windows named-pipe server (lane `L3-netcapd-helper`).
+fn serve_pipe(name: &str, backend: &mut dyn CaptureBackend) -> Result<(), String> {
+    theuth_netcapd::pipe::serve_pipe(name, backend)
 }
 
 #[cfg(test)]

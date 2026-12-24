@@ -273,6 +273,7 @@ struct Bridge<'a> {
     meta: &'a SensorMeta,
     profile: &'a SensorProfile,
     cwd: PathBuf,
+    data_dir: PathBuf,
     cx: ToolCx,
     /// Response bytes fetched so far, `http_request` and MCP (40 §5: ≤ 1 MiB per evaluation).
     fetched: usize,
@@ -353,17 +354,29 @@ pub(super) async fn run(
         },
         ..ReplConfig::default()
     };
-    let mounts = match MountSpec::new("/cwd", &cwd, MountSpecMode::ReadOnly) {
+    let mut mounts = match MountSpec::new("/cwd", &cwd, MountSpecMode::ReadOnly) {
         Ok(m) => vec![m],
         Err(e) => {
             tracing::warn!("sensor {}: mount /cwd → {}: {e}", meta.name, cwd.display());
             Vec::new()
         }
     };
+    let netmon_dir = data_dir.join("netmon");
+    if netmon_dir.is_dir() {
+        match MountSpec::new("/netmon", &netmon_dir, MountSpecMode::ReadOnly) {
+            Ok(m) => mounts.push(m),
+            Err(e) => tracing::warn!(
+                "sensor {}: mount /netmon → {}: {e}",
+                meta.name,
+                netmon_dir.display()
+            ),
+        }
+    }
     let mut bridge = Bridge {
         meta,
         profile,
         cwd,
+        data_dir: data_dir.to_path_buf(),
         cx: ToolCx {
             session: SessionId::new(),
             call_id: format!("sensor:{}", meta.name),
@@ -734,8 +747,9 @@ impl Bridge<'_> {
             .unwrap_or_else(|e| ToolOutput::err(e.to_string()))
     }
 
-    /// Root `path` at `cwd` (40 §4.3): relative paths join it, `/cwd/...` is
-    /// the mount's spelling of the same, anything resolving outside is refused.
+    /// Root `path` at `cwd` (40 §4.3) or read-only `/netmon` (`<data_dir>/netmon`, 251 Part C D2-5):
+    /// relative paths join `cwd`, `/cwd/...` is the mount's spelling of the same, `/netmon/...` maps
+    /// read-only into `<data_dir>/netmon`, and anything resolving outside its root is refused.
     fn rooted(&self, name: &str, args: &mut Value) -> Result<(), String> {
         let given = match args.get("path") {
             None | Some(Value::Null) => {
@@ -745,6 +759,23 @@ impl Bridge<'_> {
             Some(Value::String(s)) => s.clone(),
             Some(_) => return Err(format!("{name}: path must be a string")),
         };
+        if let Ok(rel) = Path::new(&given).strip_prefix("/netmon") {
+            let root_raw = self.data_dir.join("netmon");
+            let root = std::fs::canonicalize(&root_raw)
+                .map_err(|e| format!("{name}: {given}: {e}"))?;
+            let joined = if rel.as_os_str().is_empty() {
+                root.clone()
+            } else {
+                root.join(rel)
+            };
+            let real =
+                std::fs::canonicalize(&joined).map_err(|e| format!("{name}: {given}: {e}"))?;
+            if !real.starts_with(&root) {
+                return Err(format!("{name}: {given} is outside /netmon"));
+            }
+            args["path"] = Value::String(real.display().to_string());
+            return Ok(());
+        }
         let rel = Path::new(&given)
             .strip_prefix("/cwd")
             .map_or(Path::new(&given), |p| p);

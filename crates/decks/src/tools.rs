@@ -199,7 +199,7 @@ pub struct DeckCreateArgs {
     /// When true, scaffold the built-in `Workspace Pulse (Example)` Deck with hybrid sections and review-gated example script.
     #[serde(default)]
     pub example: bool,
-    /// Optional built-in template slug (e.g. `"front-page"` for the personal RSS front-page deck).
+    /// Optional built-in template slug (`"front-page"` for RSS front-page, `"network"` for live network monitoring).
     #[serde(default)]
     pub template: Option<String>,
     /// Optional project label; omitted defaults to the calling session's project, `""` opts out (Unfiled).
@@ -217,7 +217,7 @@ impl Tool for DeckCreateTool {
     type Args = DeckCreateArgs;
 
     fn description(&self) -> String {
-        "Create a new collaborative Deck (DocKind::Deck) with its own isolated Monty SessionId. Pass template=\"front-page\" for the personal RSS front-page deck, or example=true for Workspace Pulse (Example).".into()
+        "Create a new collaborative Deck (DocKind::Deck) with its own isolated Monty SessionId. Pass template=\"front-page\" for the personal RSS front-page deck, template=\"network\" for the live network monitoring deck, or example=true for Workspace Pulse (Example).".into()
     }
 
     async fn call(&self, a: DeckCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
