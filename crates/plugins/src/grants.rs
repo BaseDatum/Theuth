@@ -145,7 +145,8 @@ fn verify(key: &[u8; 32], name: &str, generation: u64, e: &GrantEntry) -> bool {
 }
 
 /// `requested` ⊆ `granted`: subscribe/emits/placements/secrets subsets, run/cwd/env equal, every tool
-/// present with risk ≤ granted, capabilities: notify/input only if granted, call tools ⊆ and max_risk ≤.
+/// present with risk ≤ granted, capabilities: notify/input only if granted, call tools ⊆ and max_risk ≤,
+/// channel equal when requested, secrets prefix covered by granted prefix.
 pub(crate) fn covers(granted: &Grants, requested: &Grants) -> bool {
     let subset = |r: &[String], g: &[String]| r.iter().all(|x| g.contains(x));
     let tools = requested.tools.iter().all(|t| {
@@ -161,6 +162,16 @@ pub(crate) fn covers(granted: &Grants, requested: &Grants) -> bool {
         (Some(_), None) => false,
         (Some(r), Some(g)) => subset(&r.tools, &g.tools) && r.max_risk <= g.max_risk,
     };
+    let channel = match (&rc.channel, &gc.channel) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(r), Some(g)) => r == g,
+    };
+    let secrets = match (&rc.secrets, &gc.secrets) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(r), Some(g)) => r.prefix.starts_with(&g.prefix),
+    };
     subset(&requested.subscribe, &granted.subscribe)
         && subset(&requested.emits, &granted.emits)
         && subset(&requested.placements, &granted.placements)
@@ -172,6 +183,8 @@ pub(crate) fn covers(granted: &Grants, requested: &Grants) -> bool {
         && (!rc.notify || gc.notify)
         && (!rc.input || gc.input)
         && call
+        && channel
+        && secrets
 }
 
 impl GrantsFile {
@@ -338,7 +351,7 @@ impl GrantsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{CallGrant, Capabilities, ToolGrant};
+    use crate::types::{CallGrant, Capabilities, ChannelGrant, SecretsGrant, ToolGrant};
     use tools::Risk;
 
     /// A named change to an entry, and a change to a grant set.
@@ -620,5 +633,107 @@ mod tests {
         let mut no_call = granted.clone();
         no_call.capabilities.call = None;
         assert!(!covers(&no_call, &req));
+    }
+
+    #[test]
+    fn covers_checks_channel_and_secrets() {
+        let base_granted = grants();
+        let mut with_channel = grants();
+        with_channel.capabilities.channel = Some(ChannelGrant {
+            name: "demo-chat".into(),
+            label: "Demo Chat".into(),
+            icon: "message-square".into(),
+        });
+        assert!(
+            !covers(&base_granted, &with_channel),
+            "adding channel must not be covered"
+        );
+        assert!(
+            covers(&with_channel, &base_granted),
+            "dropping channel is narrower and covered"
+        );
+        assert!(
+            covers(&with_channel, &with_channel),
+            "identical channel is covered"
+        );
+
+        let mut renamed_channel = with_channel.clone();
+        renamed_channel.capabilities.channel = Some(ChannelGrant {
+            name: "bridge".into(),
+            label: "Demo Chat".into(),
+            icon: "message-square".into(),
+        });
+        assert!(
+            !covers(&with_channel, &renamed_channel),
+            "changing channel name must not be covered"
+        );
+
+        let mut relabeled_channel = with_channel.clone();
+        relabeled_channel.capabilities.channel = Some(ChannelGrant {
+            name: "demo-chat".into(),
+            label: "Other Label".into(),
+            icon: "message-square".into(),
+        });
+        assert!(
+            !covers(&with_channel, &relabeled_channel),
+            "changing channel identity fields must re-prompt"
+        );
+
+        let mut with_secrets = grants();
+        with_secrets.capabilities.secrets = Some(SecretsGrant {
+            prefix: "plugin.turns.".into(),
+        });
+        assert!(
+            !covers(&base_granted, &with_secrets),
+            "adding secrets must not be covered"
+        );
+        assert!(
+            covers(&with_secrets, &base_granted),
+            "dropping secrets is narrower and covered"
+        );
+
+        let mut narrow_secrets = grants();
+        narrow_secrets.capabilities.secrets = Some(SecretsGrant {
+            prefix: "plugin.turns.auth.".into(),
+        });
+        assert!(
+            covers(&with_secrets, &narrow_secrets),
+            "narrowing secrets.prefix is covered"
+        );
+        assert!(
+            !covers(&narrow_secrets, &with_secrets),
+            "widening secrets.prefix must not be covered"
+        );
+
+        let mut sibling_secrets = grants();
+        sibling_secrets.capabilities.secrets = Some(SecretsGrant {
+            prefix: "plugin.turns.other.".into(),
+        });
+        assert!(
+            !covers(&narrow_secrets, &sibling_secrets),
+            "sibling secrets.prefix must not be covered"
+        );
+
+        // Existing grants.yaml without channel/secrets still deserializes and verifies HMAC identically.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let signed = entry();
+        let legacy_yaml = format!(
+            "turns:\n  manifest_sha256: {}\n  code_sha256: {}\n  approved_at: {}\n  approved_via: {}\n  enabled: {}\n  grants:\n    subscribe: [\"agent.events#TurnFinished\"]\n    emits: [limit_reached]\n    placements: [turns]\n    tools: [{{name: turns_today, risk: read_only}}]\n    capabilities: {{notify: false, input: false, call: null}}\n    secrets: []\n    run: [python3, main.py]\n    cwd: .\n    env: {{TURNS_LIMIT: \"50\"}}\n  mac: {}\norder: [turns]\nhidden: []\n",
+            signed.manifest_sha256,
+            signed.code_sha256.as_deref().unwrap(),
+            signed.approved_at,
+            signed.approved_via,
+            signed.enabled,
+            signed.mac
+        );
+        std::fs::write(&path, legacy_yaml).unwrap();
+        let loaded = GrantsFile::load(&path);
+        let verified = loaded
+            .verified(&KEY, "turns")
+            .expect("legacy grants.yaml without channel/secrets must verify identically");
+        assert_eq!(verified.grants.capabilities.channel, None);
+        assert_eq!(verified.grants.capabilities.secrets, None);
+        assert_eq!(verified.mac, signed.mac);
     }
 }

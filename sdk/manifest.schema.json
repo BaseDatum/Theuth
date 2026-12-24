@@ -78,9 +78,10 @@
         "properties": {
           "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
           "kind": {
-            "enum": ["sidebar", "status", "tile", "command", "header", "composer", "card", "tray", "settings", "view"],
-            "description": "v1: sidebar | status | tile | command. header, composer, card, tray, settings, view are reserved: skipped with a warning."
+            "enum": ["sidebar", "status", "tile", "command", "settings", "header", "composer", "card", "tray", "view"],
+            "description": "v1+: sidebar | status | tile | command | settings. header, composer, card, tray, view are reserved: skipped with a warning."
           },
+          "section": {"enum": ["channels", "plugins"], "default": "plugins", "description": "settings placement only: which Settings category hosts this tab."},
           "open": {"enum": ["popover", "tile"], "default": "popover", "description": "sidebar only."},
           "icon": {"type": "string", "description": "A lucide icon name, or a path to an SVG in the folder."},
           "label": {"type": "string"},
@@ -132,7 +133,7 @@
       "description": "Each is a line on the install card (§10).",
       "items": {
         "oneOf": [
-          {"enum": ["notify", "input"]},
+          {"enum": ["notify", "input", "channel", "secrets"]},
           {"const": "open", "description": "Reserved (§20); ignored with a warning."},
           {
             "type": "object",
@@ -144,6 +145,36 @@
                 "properties": {
                   "tools": {"type": "array", "items": {"type": "string"}},
                   "max_risk": {"enum": ["read_only", "mutating", "destructive"], "default": "read_only"}
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["channel"],
+            "properties": {
+              "channel": {
+                "type": "object",
+                "properties": {
+                  "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "Channel identifier for message_user via=<name> (defaults to plugin name; built-in channel names are reserved)."},
+                  "label": {"type": "string", "description": "Display label in Settings › Channels (defaults to name)."},
+                  "icon": {"type": "string", "default": "message-square", "description": "Lucide icon name."}
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["secrets"],
+            "properties": {
+              "secrets": {
+                "type": "object",
+                "properties": {
+                  "prefix": {"type": "string", "pattern": "^plugin\\.[a-z][a-z0-9-]{0,31}\\.([A-Za-z0-9_.-]*\\.)?$", "description": "Vault secret namespace prefix (must start with plugin.<name>. and end with .)."}
                 },
                 "additionalProperties": false
               }
