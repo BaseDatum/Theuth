@@ -5,7 +5,7 @@ mod atools; // B2: agent-facing plugin_* tools (§7.1)
 mod attention; // B1: roster::attention::Source — install / widen / code-changed cards, notify items
 mod broker; // B1: plugin → host requests: call (headless session), input, notify, catalog, ping
 mod catalog; // B1: dynamic catalog — exposed wire topics split per `type` + plugin events
-mod channel_sink; // 255 A2: agent::UserSink bridge for plugins declaring `capabilities: [channel]`
+mod channel_sink; // 257 A2: agent::UserSink bridge for plugins declaring `capabilities: [channel]`
 pub mod config; // B0, frozen
 pub mod error; // B0, frozen
 pub mod events; // B0, frozen
@@ -16,7 +16,7 @@ pub mod manifest; // B1 — pub only for check_offline / check_name (§3.4)
 pub mod messages; // B0, frozen
 pub mod press; // B2 (B0 writes it complete)
 mod proc; // B1: spawn under ProcessTree, two-lane writer, stdout reader, backoff, .pgids reaper
-mod psecrets; // 255 A2: host-brokered namespace-scoped vault secrets (`secret/request|get|set|delete`)
+mod psecrets; // 257 A2: host-brokered namespace-scoped vault secrets (`secret/request|get|set|delete`)
 mod ptools; // B1: manifest tools → tools::DynTool (ToolSource::Plugin)
 mod route; // B1: wire feed → external_view → grants → session filters → redaction → event lane
 mod rpc; // B2: PluginsApi (§6)

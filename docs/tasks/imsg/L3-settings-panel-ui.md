@@ -1,4 +1,4 @@
-# Lane A3: Desktop Settings Panel & Inline SecretRequestCard (Design 255)
+# Lane A3: Desktop Settings Panel & Inline SecretRequestCard (Design 257)
 
 ## Goal
 
@@ -30,7 +30,7 @@ Do NOT edit `plugin-settings-contract.ts` (already frozen) or `rpc/bindings/*` (
 
 ## Files You May Read
 
-- `docs/design/255-imsg-plan.md` (§3.4)
+- `docs/design/257-imsg-plan.md` (§3.4)
 - `crates/desktop/ui/src/components/settings/plugin-settings-contract.ts` (frozen contract!)
 - `crates/desktop/ui/src/components/settings/SettingsPage.tsx`
 - `crates/desktop/ui/src/components/settings/registry.ts`

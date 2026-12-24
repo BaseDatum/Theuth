@@ -24,11 +24,11 @@ pub const USER_ACTOR: &str = "user";
 /// Largest file the tool forwards: Signal's ceiling, one cap for both (24 §3).
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 
-/// Tool error when no sink is registered (24 §2, 255 §3.1).
+/// Tool error when no sink is registered (24 §2, 257 §3.1).
 const NO_CHANNEL: &str =
     "no user channel: slack, signal, telegram, whatsapp and channel plugins are not running";
 
-/// What one frontend can deliver; registered by built-in channels and channel plugins at start (24 §3, 255 §3.1).
+/// What one frontend can deliver; registered by built-in channels and channel plugins at start (24 §3, 257 §3.1).
 #[async_trait::async_trait]
 pub trait UserSink: Send + Sync {
     /// `"slack"` / `"signal"` / `"telegram"` / `"whatsapp"` or a channel plugin's name:
@@ -173,7 +173,7 @@ pub struct MessageUserArgs {
     pub via: Option<String>,
 }
 
-/// Out-of-band message to the user on Slack, Signal, Telegram, WhatsApp, or an installed channel plugin (24 §3, 255).
+/// Out-of-band message to the user on Slack, Signal, Telegram, WhatsApp, or an installed channel plugin (24 §3, 257).
 pub struct MessageUserTool;
 
 #[async_trait::async_trait]

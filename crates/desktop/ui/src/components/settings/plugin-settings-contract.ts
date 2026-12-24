@@ -1,4 +1,4 @@
-// Frozen contract for Lane A3 (design 255 §3.4): dynamic plugin Settings tabs & inline secret cards.
+// Design 257 §3.4: dynamic plugin Settings tabs & inline secret cards.
 // Strictly generic and licence-neutral — never names any specific external plugin.
 
 import type { PlacementInfo, PluginInfo, SurfaceSnapshot } from '@/rpc/bindings/method.plugins.output'
@@ -20,7 +20,7 @@ export const isPluginSettingsTab = (tab: string): boolean => PLUGIN_SETTINGS_TAB
 export const pluginNameFromTab = (tab: string): string | null =>
   isPluginSettingsTab(tab) ? tab.slice(PLUGIN_SETTINGS_TAB_PREFIX.length) : null
 
-/** Vault secret namespace prefix owned by `plugin` (design 255 §3.3). */
+/** Vault secret namespace prefix owned by `plugin` (design 257 §3.3). */
 export const pluginSecretPrefix = (plugin: string): string => `plugin.${plugin}.`
 
 /** True when a pending `SecretRequested` belongs to `plugin`'s namespace (`plugin.<name>.*`). */
@@ -45,7 +45,7 @@ export type PluginSettingsTabProps = {
   status: SurfaceSnapshot | undefined
 }
 
-/** Frozen UI copy literals (design 255 §3.4). */
+/** Frozen UI copy literals (design 257 §3.4). */
 export const PLUGIN_SETTINGS_STRINGS = {
   notFound: 'This plugin settings panel is not available. Enable or install the plugin under Settings › Plugins.',
   pendingSecretsHeading: 'Credentials requested',

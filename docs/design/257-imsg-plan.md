@@ -1,4 +1,4 @@
-# Design 255: Generic Plugin Channel Surface & External iMessage Channel Plugin
+# Design 257: Generic Plugin Channel Surface & External iMessage Channel Plugin
 
 **Status:** Planned (Contract Frozen)
 **Board Task:** T-877
@@ -38,7 +38,7 @@ Per the desk's binding licence ruling (2026-12-24 21:20):
    - Adds ONLY **generic, licence-neutral plugin-channel primitives** extending design 216 (external plugins) so *any* external channel plugin (iMessage, Matrix, IRC, SMS, etc.) is a first-class channel in `theuth`.
    - Lanes A1–A3 live under `docs/tasks/imsg/` and are compiled and merged into `theuth` by the Claude-based (`omp` Opus) integrator.
 3. **Group B — External Plugin Repo (`/Users/sky/Develop/skymoore/theuth-imessage-plugin`, standalone git repo, no remote)**:
-   - Implements the `imessage` external plugin in Rust (`lang: rs`, design 216 + 255), pinning `imsg` to rev `2c7ceb08d1b92a948482287bc84cfdd64715e891`.
+   - Implements the `imessage` external plugin in Rust (`lang: rs`, design 216 + 257), pinning `imsg` to rev `2c7ceb08d1b92a948482287bc84cfdd64715e891`.
    - Carries `MITNC-1.0` (`LICENSE`) preserving Section 1 & Section 2 flow-down.
    - Lanes B1–B3 and `docs/tasks/INTEGRATION.md` live strictly inside `/Users/sky/Develop/skymoore/theuth-imessage-plugin`.
    - **Strict exclusion:** Group B is written, compiled, tested, and integrated **ONLY by non-Anthropic agents (`agy` Gemini)**. No Claude or Anthropic tool may read or modify it.

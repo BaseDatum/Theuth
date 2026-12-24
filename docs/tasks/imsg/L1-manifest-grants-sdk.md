@@ -1,4 +1,4 @@
-# Lane A1: Manifest, Grants, JSON Schema & Rust Plugin SDK (Design 255)
+# Lane A1: Manifest, Grants, JSON Schema & Rust Plugin SDK (Design 257)
 
 ## Goal
 
@@ -26,7 +26,7 @@ Do NOT edit any other file. Shared types in `crates/plugins/src/types.rs` and `c
 
 ## Files You May Read
 
-- `docs/design/255-imsg-plan.md` (§2, §3.2, §3.3, §3.5)
+- `docs/design/257-imsg-plan.md` (§2, §3.2, §3.3, §3.5)
 - `crates/plugins/src/types.rs`
 - `crates/plugins/src/channel_sink.rs` (`BUILTIN_CHANNELS`)
 - `crates/plugins/src/psecrets.rs` (`METHOD_SECRET_*`)

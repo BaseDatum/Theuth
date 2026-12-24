@@ -340,7 +340,7 @@ impl PluginsActor {
             .collect()
     }
 
-    /// Check whether another loaded plugin already declares the same channel name (design 255 D3).
+    /// Check whether another loaded plugin already declares the same channel name (design 257 D3).
     fn channel_clashes(&self, name: &str, m: &Manifest) -> Vec<CheckIssue> {
         let Some(ch) = &m.capabilities.channel else {
             return Vec::new();
@@ -1613,7 +1613,7 @@ fn pace_of<'a>(e: &'a mut Entry, placement: &str, cfg: &PluginsConfig) -> &'a mu
     })
 }
 
-/// `hello.params.grants` / `granted.params.grants` (design §6.2, 255 §3.2).
+/// `hello.params.grants` / `granted.params.grants` (design §6.2, 257 §3.2).
 pub(crate) fn grants_view(g: &Grants) -> Value {
     json!({
         "subscribe": g.subscribe,
@@ -3236,8 +3236,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn channel_clashes_detects_duplicate_channel_name() {
+    #[tokio::test]
+    async fn channel_clashes_detects_duplicate_channel_name() {
         let tmp = tempfile::tempdir().unwrap();
         let rt = runtime::Runtime::new(Default::default(), tmp.path().to_path_buf());
         let mut actor = PluginsActor::new(rt, PluginsConfig::default());

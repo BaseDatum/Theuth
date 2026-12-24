@@ -1,4 +1,4 @@
-# Lane A2: Channel Sink, Scoped Secrets Broker & Extended Input (Design 255)
+# Lane A2: Channel Sink, Scoped Secrets Broker & Extended Input (Design 257)
 
 ## Goal
 
@@ -25,7 +25,7 @@ Do NOT edit `lib.rs`, `types.rs`, `manifest.rs`, or `grants.rs` — those are fr
 
 ## Files You May Read
 
-- `docs/design/255-imsg-plan.md` (§3.1, §3.3)
+- `docs/design/257-imsg-plan.md` (§3.1, §3.3)
 - `crates/plugins/src/types.rs`
 - `crates/plugins/src/host.rs` (`Conn::request`, `Conn::request_with`, `PipeError`)
 - `crates/plugins/src/ptools.rs` (`Line` pattern)

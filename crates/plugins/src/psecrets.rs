@@ -1,4 +1,4 @@
-//! Owner: Lane A2 — host-brokered namespace-scoped vault secrets for external plugins (design 255 §3.3).
+//! Host-brokered namespace-scoped vault secrets for external plugins (design 257 §3.3).
 //!
 //! A plugin granted `capabilities: [{ secrets: { prefix: "plugin.<name>." } }]` may call:
 //! - `secret/request`: raise a native masked `SecretRequestCard` in the plugin's headless session
@@ -20,7 +20,7 @@ use crate::types::{
     PluginSecretSetParams, PluginSecretSetResult, PluginSecretStored, SecretsGrant,
 };
 
-/// Plugin → host JSON-RPC method names (design 255 §3.3).
+/// Plugin → host JSON-RPC method names (design 257 §3.3).
 pub const METHOD_SECRET_REQUEST: &str = "secret/request";
 /// Plugin → host JSON-RPC method name for reading one scoped secret.
 pub const METHOD_SECRET_GET: &str = "secret/get";

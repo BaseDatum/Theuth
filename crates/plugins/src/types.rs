@@ -64,7 +64,7 @@ pub enum Badge {
     Text(String),
 }
 
-/// v1 + 255 placement kinds (216 §9.1, 255 §3.2).
+/// v1 + 257 placement kinds (216 §9.1, 257 §3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -77,11 +77,11 @@ pub enum PlacementKind {
     Tile,
     /// A `/command` in the composer.
     Command,
-    /// A panel tab in Settings (255 §3.2).
+    /// A panel tab in Settings (257 §3.2).
     Settings,
 }
 
-/// Which Settings category hosts a `kind: settings` placement (255 §3.2).
+/// Which Settings category hosts a `kind: settings` placement (257 §3.2).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -183,7 +183,7 @@ pub struct PlacementInfo {
     pub hidden: bool,
     /// `command` placements only.
     pub command: Option<CommandInfo>,
-    /// `settings` placements only: which Settings category hosts this tab (255 §3.2).
+    /// `settings` placements only: which Settings category hosts this tab (257 §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<SettingsSection>,
 }
@@ -259,9 +259,9 @@ pub enum GrantKey {
     Input,
     /// The `notify` capability.
     Notify,
-    /// The `channel` capability (255 §3.2).
+    /// The `channel` capability (257 §3.2).
     Channel,
-    /// The namespace-scoped `secrets` capability (255 §3.2).
+    /// The namespace-scoped `secrets` capability (257 §3.2).
     SecretsAccess,
 }
 
@@ -354,15 +354,15 @@ pub struct Capabilities {
     pub input: bool,
     /// May call tools in a headless session.
     pub call: Option<CallGrant>,
-    /// May register as a user channel (`message_user via=<name>`) (255 §3.2).
+    /// May register as a user channel (`message_user via=<name>`) (257 §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<ChannelGrant>,
-    /// May request, read, store and delete vault secrets under `plugin.<name>.*` (255 §3.2).
+    /// May request, read, store and delete vault secrets under `plugin.<name>.*` (257 §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<SecretsGrant>,
 }
 
-/// `channel: {name?, label?, icon?}` (255 §3.2).
+/// `channel: {name?, label?, icon?}` (257 §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ChannelGrant {
@@ -374,7 +374,7 @@ pub struct ChannelGrant {
     pub icon: String,
 }
 
-/// `secrets: {prefix?}` (255 §3.2).
+/// `secrets: {prefix?}` (257 §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SecretsGrant {
@@ -382,7 +382,7 @@ pub struct SecretsGrant {
     pub prefix: String,
 }
 
-/// Params of the host → plugin `channel/deliver` JSON-RPC request (255 §3.3).
+/// Params of the host → plugin `channel/deliver` JSON-RPC request (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChannelDeliverParams {
     /// Registered channel name.
@@ -400,7 +400,7 @@ pub struct ChannelDeliverParams {
     pub files: Vec<ChannelDeliverFile>,
 }
 
-/// One validated attachment in [`ChannelDeliverParams`] (255 §3.3).
+/// One validated attachment in [`ChannelDeliverParams`] (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChannelDeliverFile {
     /// Absolute path on disk.
@@ -413,7 +413,7 @@ pub struct ChannelDeliverFile {
     pub bytes: u64,
 }
 
-/// Result of a plugin's `channel/deliver` JSON-RPC handler (255 §3.3).
+/// Result of a plugin's `channel/deliver` JSON-RPC handler (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChannelDeliverResult {
     /// Whether the message was delivered.
@@ -426,7 +426,7 @@ pub struct ChannelDeliverResult {
     pub error: Option<String>,
 }
 
-/// One field of a plugin `secret/request` call (255 §3.3).
+/// One field of a plugin `secret/request` call (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretRequestField {
     /// Vault secret name; must start with the plugin's granted `secrets.prefix`.
@@ -445,7 +445,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Params of the plugin → host `secret/request` request (255 §3.3).
+/// Params of the plugin → host `secret/request` request (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretRequestParams {
     /// Card title shown to the user.
@@ -457,7 +457,7 @@ pub struct PluginSecretRequestParams {
     pub expires: Option<String>,
 }
 
-/// One stored secret receipt returned by `secret/request` (255 §3.3).
+/// One stored secret receipt returned by `secret/request` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretStored {
     /// Vault secret name.
@@ -466,7 +466,7 @@ pub struct PluginSecretStored {
     pub version: u32,
 }
 
-/// Result of `secret/request` (255 §3.3).
+/// Result of `secret/request` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretRequestResult {
     /// `"stored"` | `"declined"` | `"timed_out"` | `"waived"`.
@@ -479,14 +479,14 @@ pub struct PluginSecretRequestResult {
     pub expires_ms: Option<u64>,
 }
 
-/// Params of `secret/get` (255 §3.3).
+/// Params of `secret/get` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretGetParams {
     /// Vault secret name; must start with `secrets.prefix`.
     pub name: String,
 }
 
-/// Result of `secret/get` (255 §3.3).
+/// Result of `secret/get` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretGetResult {
     /// Whether the secret exists in the vault.
@@ -499,7 +499,7 @@ pub struct PluginSecretGetResult {
     pub version: Option<u32>,
 }
 
-/// Params of `secret/set` (255 §3.3).
+/// Params of `secret/set` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretSetParams {
     /// Vault secret name; must start with `secrets.prefix`.
@@ -511,7 +511,7 @@ pub struct PluginSecretSetParams {
     pub note: Option<String>,
 }
 
-/// Result of `secret/set` (255 §3.3).
+/// Result of `secret/set` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretSetResult {
     /// Vault secret name.
@@ -520,14 +520,14 @@ pub struct PluginSecretSetResult {
     pub version: u32,
 }
 
-/// Params of `secret/delete` (255 §3.3).
+/// Params of `secret/delete` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretDeleteParams {
     /// Vault secret name; must start with `secrets.prefix`.
     pub name: String,
 }
 
-/// Result of `secret/delete` (255 §3.3).
+/// Result of `secret/delete` (257 §3.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginSecretDeleteResult {
     /// `true` if a secret existed and was deleted, `false` if not found.

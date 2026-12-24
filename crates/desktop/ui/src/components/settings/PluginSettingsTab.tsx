@@ -10,7 +10,7 @@ import { Empty, Section } from '@/components/settings/shared'
 import { entryDot, entryTip, usePluginSurface } from '@/lib/plugins'
 import { useSecretRequests } from '@/store/approvals'
 
-/** Dynamic Settings tab backed by an external plugin's `kind: 'settings'` placement (design 255 §3.4). */
+/** Dynamic Settings tab backed by an external plugin's `kind: 'settings'` placement (design 257 §3.4). */
 export function PluginSettingsTab({ plugin, placement, status }: PluginSettingsTabProps) {
   const { content } = usePluginSurface(plugin.name, placement.id, null)
   const pending = useSecretRequests((s) => s.pending)

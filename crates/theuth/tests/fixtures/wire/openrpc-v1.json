@@ -157855,6 +157855,17 @@
             ],
             "description": "May call tools in a headless session."
           },
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.output.ChannelGrant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "May register as a user channel (`message_user via=<name>`) (257 §3.2)."
+          },
           "input": {
             "description": "May send input to a session.",
             "type": "boolean"
@@ -157862,6 +157873,17 @@
           "notify": {
             "description": "May raise inbox items and OS notifications.",
             "type": "boolean"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.output.SecretsGrant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "May request, read, store and delete vault secrets under `plugin.<name>.*` (257 §3.2)."
           }
         },
         "required": [
@@ -157954,6 +157976,29 @@
           "scoped",
           "delta",
           "schema"
+        ],
+        "type": "object"
+      },
+      "method.plugins.output.ChannelGrant": {
+        "description": "`channel: {name?, label?, icon?}` (257 §3.2).",
+        "properties": {
+          "icon": {
+            "description": "Lucide icon name (defaults to `\"message-square\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label in Settings › Channels (defaults to `name`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Channel identifier for `message_user via=<name>` (defaults to plugin name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "icon"
         ],
         "type": "object"
       },
@@ -158218,6 +158263,16 @@
           {
             "const": "notify",
             "description": "The `notify` capability.",
+            "type": "string"
+          },
+          {
+            "const": "channel",
+            "description": "The `channel` capability (257 §3.2).",
+            "type": "string"
+          },
+          {
+            "const": "secrets_access",
+            "description": "The namespace-scoped `secrets` capability (257 §3.2).",
             "type": "string"
           }
         ]
@@ -158590,6 +158645,17 @@
             ],
             "description": "Sidebar only."
           },
+          "section": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.output.SettingsSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`settings` placements only: which Settings category hosts this tab (257 §3.2)."
+          },
           "size": {
             "anyOf": [
               {
@@ -158622,7 +158688,7 @@
         "type": "object"
       },
       "method.plugins.output.PlacementKind": {
-        "description": "v1 placement kinds (216 §9.1).",
+        "description": "v1 + 257 placement kinds (216 §9.1, 257 §3.2).",
         "oneOf": [
           {
             "const": "sidebar",
@@ -158642,6 +158708,11 @@
           {
             "const": "command",
             "description": "A `/command` in the composer.",
+            "type": "string"
+          },
+          {
+            "const": "settings",
+            "description": "A panel tab in Settings (257 §3.2).",
             "type": "string"
           }
         ]
@@ -158949,6 +159020,34 @@
           {
             "const": "global",
             "description": "Engine-wide.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.plugins.output.SecretsGrant": {
+        "description": "`secrets: {prefix?}` (257 §3.2).",
+        "properties": {
+          "prefix": {
+            "description": "Namespace prefix this plugin may access (must start with `plugin.<plugin-name>.`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefix"
+        ],
+        "type": "object"
+      },
+      "method.plugins.output.SettingsSection": {
+        "description": "Which Settings category hosts a `kind: settings` placement (257 §3.2).",
+        "oneOf": [
+          {
+            "const": "channels",
+            "description": "Appears as a tab under Settings › Channels.",
+            "type": "string"
+          },
+          {
+            "const": "plugins",
+            "description": "Appears as a tab under Settings › Plugins (default).",
             "type": "string"
           }
         ]
@@ -159285,6 +159384,17 @@
             ],
             "description": "May call tools in a headless session."
           },
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.receiver.ChannelGrant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "May register as a user channel (`message_user via=<name>`) (257 §3.2)."
+          },
           "input": {
             "description": "May send input to a session.",
             "type": "boolean"
@@ -159292,6 +159402,17 @@
           "notify": {
             "description": "May raise inbox items and OS notifications.",
             "type": "boolean"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.receiver.SecretsGrant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "May request, read, store and delete vault secrets under `plugin.<name>.*` (257 §3.2)."
           }
         },
         "required": [
@@ -159382,6 +159503,29 @@
           "scoped",
           "delta",
           "schema"
+        ],
+        "type": "object"
+      },
+      "method.plugins.receiver.ChannelGrant": {
+        "description": "`channel: {name?, label?, icon?}` (257 §3.2).",
+        "properties": {
+          "icon": {
+            "description": "Lucide icon name (defaults to `\"message-square\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label in Settings › Channels (defaults to `name`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Channel identifier for `message_user via=<name>` (defaults to plugin name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "icon"
         ],
         "type": "object"
       },
@@ -159638,6 +159782,16 @@
           {
             "const": "notify",
             "description": "The `notify` capability.",
+            "type": "string"
+          },
+          {
+            "const": "channel",
+            "description": "The `channel` capability (257 §3.2).",
+            "type": "string"
+          },
+          {
+            "const": "secrets_access",
+            "description": "The namespace-scoped `secrets` capability (257 §3.2).",
             "type": "string"
           }
         ]
@@ -160009,6 +160163,17 @@
             ],
             "description": "Sidebar only."
           },
+          "section": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.plugins.receiver.SettingsSection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`settings` placements only: which Settings category hosts this tab (257 §3.2)."
+          },
           "size": {
             "anyOf": [
               {
@@ -160037,7 +160202,7 @@
         "type": "object"
       },
       "method.plugins.receiver.PlacementKind": {
-        "description": "v1 placement kinds (216 §9.1).",
+        "description": "v1 + 257 placement kinds (216 §9.1, 257 §3.2).",
         "oneOf": [
           {
             "const": "sidebar",
@@ -160057,6 +160222,11 @@
           {
             "const": "command",
             "description": "A `/command` in the composer.",
+            "type": "string"
+          },
+          {
+            "const": "settings",
+            "description": "A panel tab in Settings (257 §3.2).",
             "type": "string"
           }
         ]
@@ -160359,6 +160529,34 @@
           {
             "const": "global",
             "description": "Engine-wide.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.plugins.receiver.SecretsGrant": {
+        "description": "`secrets: {prefix?}` (257 §3.2).",
+        "properties": {
+          "prefix": {
+            "description": "Namespace prefix this plugin may access (must start with `plugin.<plugin-name>.`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefix"
+        ],
+        "type": "object"
+      },
+      "method.plugins.receiver.SettingsSection": {
+        "description": "Which Settings category hosts a `kind: settings` placement (257 §3.2).",
+        "oneOf": [
+          {
+            "const": "channels",
+            "description": "Appears as a tab under Settings › Channels.",
+            "type": "string"
+          },
+          {
+            "const": "plugins",
+            "description": "Appears as a tab under Settings › Plugins (default).",
             "type": "string"
           }
         ]

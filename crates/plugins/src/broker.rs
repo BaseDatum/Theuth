@@ -135,7 +135,7 @@ pub(crate) async fn call(
 
 /// Validate plugin-supplied attachment paths for `input`: every path must be absolute,
 /// canonicalize to an existing regular file strictly inside `data_dir`, and be at most
-/// [`agent::user::MAX_FILE`] bytes (design 255 §3.3).
+/// [`agent::user::MAX_FILE`] bytes (design 257 §3.3).
 pub(crate) fn validate_input_files(
     data_dir: &Path,
     raw: &[String],
@@ -144,7 +144,10 @@ pub(crate) fn validate_input_files(
         return Ok(Vec::new());
     }
     let canonical_dir = std::fs::canonicalize(data_dir).map_err(|_| {
-        PipeError::params("/files", "file must reside inside the plugin's data directory")
+        PipeError::params(
+            "/files",
+            "file must reside inside the plugin's data directory",
+        )
     })?;
     let mut out = Vec::with_capacity(raw.len());
     for item in raw {

@@ -1,4 +1,4 @@
-//! Owner: Lane A2 — `agent::UserSink` bridge for external channel plugins (design 255 §3.3).
+//! `agent::UserSink` bridge for external channel plugins (design 257 §3.3).
 //!
 //! When a plugin with a granted `capabilities.channel` starts, the host registers a
 //! [`PluginUserSink`] with `agent::UserChannels` (`USER_ACTOR`) under `channel.name`.
@@ -15,10 +15,10 @@ use crate::error::PluginsError;
 use crate::ptools::Line;
 use crate::types::{ChannelDeliverFile, ChannelDeliverParams, ChannelDeliverResult};
 
-/// Built-in channel names that an external plugin may never shadow (design 255 D3).
+/// Built-in channel names that an external plugin may never shadow (design 257 D3).
 pub const BUILTIN_CHANNELS: &[&str] = &["slack", "signal", "telegram", "whatsapp"];
 
-/// Minimum timeout for `channel/deliver` so attachment uploads have room to finish (255 §3.3).
+/// Minimum timeout for `channel/deliver` so attachment uploads have room to finish (257 §3.3).
 pub const CHANNEL_DELIVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Pipe method sent from host to plugin on outbound delivery.
@@ -38,7 +38,12 @@ pub(crate) struct PluginUserSink {
 
 impl PluginUserSink {
     /// Construct a sink bound to `plugin`'s live connection slot.
-    pub(crate) fn new(channel: String, plugin: String, line: Line, request_timeout_ms: u64) -> Self {
+    pub(crate) fn new(
+        channel: String,
+        plugin: String,
+        line: Line,
+        request_timeout_ms: u64,
+    ) -> Self {
         let timeout = Duration::from_millis(request_timeout_ms).max(CHANNEL_DELIVER_TIMEOUT);
         Self {
             channel,
@@ -107,27 +112,25 @@ impl UserSink for PluginUserSink {
                 self.channel
             )
         })?;
-        let raw = match tokio::time::timeout(
-            self.timeout,
-            conn.request(METHOD_CHANNEL_DELIVER, params),
-        )
-        .await
+        // `Conn::request` would stop at `request_timeout_ms` (10 s default); attachments get `self.timeout`.
+        let raw = match conn
+            .request_with_timeout(METHOD_CHANNEL_DELIVER, params, self.timeout)
+            .await
         {
-            Ok(Ok(v)) => v,
-            Ok(Err(PluginsError::NotRunning { .. } | PluginsError::Exited { .. })) => {
+            Ok(v) => v,
+            Err(PluginsError::NotRunning { .. } | PluginsError::Exited { .. }) => {
                 return Err(format!(
                     "{}: plugin {} is not running",
                     self.channel, self.plugin
                 ));
             }
-            Ok(Err(PluginsError::Timeout { .. })) | Err(_) => {
+            Err(PluginsError::Timeout { .. }) => {
                 return Err(format!("{}: delivery timed out", self.channel));
             }
-            Ok(Err(e)) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string()),
         };
-        let parsed: ChannelDeliverResult = serde_json::from_value(raw).map_err(|e| {
-            format!("{}: invalid channel/deliver response: {e}", self.channel)
-        })?;
+        let parsed: ChannelDeliverResult = serde_json::from_value(raw)
+            .map_err(|e| format!("{}: invalid channel/deliver response: {e}", self.channel))?;
         Self::map_result(&self.channel, parsed)
     }
 }

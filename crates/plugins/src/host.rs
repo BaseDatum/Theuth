@@ -143,6 +143,27 @@ impl Conn {
         params: Value,
         cancel: Option<CancellationToken>,
     ) -> Result<Value, PluginsError> {
+        self.send(method, params, cancel, self.timeout).await
+    }
+
+    /// [`Conn::request`] with its own deadline instead of `request_timeout_ms`, for methods
+    /// allowed longer than the default (`channel/deliver` uploading attachments, 257 §3.3).
+    pub async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, PluginsError> {
+        self.send(method, params, None, timeout).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: Option<CancellationToken>,
+        timeout: Duration,
+    ) -> Result<Value, PluginsError> {
         if self.gone.is_cancelled() || self.stop.is_cancelled() {
             return Err(PluginsError::NotRunning {
                 name: self.name.clone(),
@@ -173,7 +194,7 @@ impl Conn {
         };
         let out = tokio::select! {
             r = rx => r.unwrap_or_else(|_| Err(PluginsError::Exited { name: self.name.clone() })),
-            _ = tokio::time::sleep(self.timeout) => {
+            _ = tokio::time::sleep(timeout) => {
                 self.cancel(&id, "timeout");
                 Err(PluginsError::Timeout { name: self.name.clone(), method: method.to_owned() })
             }
@@ -665,6 +686,28 @@ mod tests {
             task.await.unwrap().unwrap_err(),
             PluginsError::Exited { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn request_with_timeout_outlives_the_connection_default() {
+        // Default 50 ms; `channel/deliver` asks for longer and is answered at ~150 ms.
+        let conn = Conn::new("t", Outbox::new(16), Duration::from_millis(50));
+        let c2 = conn.clone();
+        let task = tokio::spawn(async move {
+            c2.request_with_timeout("channel/deliver", json!({}), Duration::from_secs(5))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            conn.resolve(&json!({"jsonrpc": "2.0", "id": "c-1", "result": {"delivered": true}}))
+        );
+        assert_eq!(task.await.unwrap().unwrap(), json!({"delivered": true}));
+        // Its own deadline still applies.
+        let err = conn
+            .request_with_timeout("channel/deliver", json!({}), Duration::from_millis(30))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PluginsError::Timeout { .. }), "{err:?}");
     }
 
     #[test]

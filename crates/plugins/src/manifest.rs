@@ -268,7 +268,7 @@ pub(crate) struct PlacementDecl {
     pub fallback: Fallback,
     /// `kind == Command` only.
     pub command: Option<CommandDecl>,
-    /// `kind == Settings` only (255 §3.2).
+    /// `kind == Settings` only (257 §3.2).
     pub section: Option<crate::types::SettingsSection>,
 }
 
@@ -2558,14 +2558,9 @@ capabilities:                     # optional; each is a line on the install card
         neither.capabilities.secrets = None;
         assert!(!needs_code_hash(&neither));
 
-        let lines = card_lines(
-            m,
-            &req,
-            None,
-            Path::new("/x/plugins/demo-chat"),
-            6,
-            &|_| None,
-        );
+        let lines = card_lines(m, &req, None, Path::new("/x/plugins/demo-chat"), 6, &|_| {
+            None
+        });
         let chan_line = lines
             .iter()
             .find(|l| l.key == GrantKey::Channel)
@@ -2592,7 +2587,10 @@ capabilities:                     # optional; each is a line on the install card
         assert!(card_lines(m, &req, Some(&req), Path::new("/x"), 6, &|_| None).is_empty());
         let widen_chan = card_lines(m, &req, Some(&sec_only), Path::new("/x"), 6, &|_| None);
         assert_eq!(
-            widen_chan.iter().map(|l| (l.key, l.new)).collect::<Vec<_>>(),
+            widen_chan
+                .iter()
+                .map(|l| (l.key, l.new))
+                .collect::<Vec<_>>(),
             [(GrantKey::Channel, true)]
         );
         let widen_sec = card_lines(m, &req, Some(&chan_only), Path::new("/x"), 6, &|_| None);
@@ -2671,12 +2669,19 @@ capabilities:                     # optional; each is a line on the install card
 
         let bad_syntax = errors(&base("capabilities:\n  - channel: {name: Bad_Name}\n"));
         assert!(
-            bad_syntax.iter().any(|i| i.path == "/capabilities/0/channel/name"
-                && i.message == "channel name `Bad_Name` must match ^[a-z][a-z0-9-]{0,31}$"),
+            bad_syntax
+                .iter()
+                .any(|i| i.path == "/capabilities/0/channel/name"
+                    && i.message == "channel name `Bad_Name` must match ^[a-z][a-z0-9-]{0,31}$"),
             "{bad_syntax:?}"
         );
 
-        for bad_prefix in ["openai.", "plugin.other.", "plugin.demo", "plugin.demo.bad!."] {
+        for bad_prefix in [
+            "openai.",
+            "plugin.other.",
+            "plugin.demo",
+            "plugin.demo.bad!.",
+        ] {
             let e = errors(&base(&format!(
                 "capabilities:\n  - secrets: {{prefix: \"{bad_prefix}\"}}\n"
             )));
