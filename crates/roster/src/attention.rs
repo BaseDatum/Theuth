@@ -4955,6 +4955,7 @@ mod tests {
                 name: AgentName::new(name).unwrap(),
                 title: name.to_uppercase(),
                 reports_to: "theuth".into(),
+                org: None,
                 model: None,
                 effort: None,
                 tools: None,

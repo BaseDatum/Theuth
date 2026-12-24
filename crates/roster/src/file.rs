@@ -33,6 +33,7 @@ struct FallbackFrontMatter {
 struct FrontMatter {
     title: Option<String>,
     reports_to: Option<String>,
+    org: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     tools: Option<String>,
@@ -144,6 +145,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
     if body.is_empty() {
         return Err("empty charter".into());
     }
+    let org = crate::org::normalize_org(fm.org)?;
     let tools = trimmed(fm.tools);
     if let Some(t) = &tools
         && !matches!(t.as_str(), "read_only" | "mutating" | "destructive")
@@ -292,6 +294,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         title: trimmed(fm.title).unwrap_or_else(|| name.as_str().to_owned()),
         name,
         reports_to: trimmed(fm.reports_to).unwrap_or_else(|| AgentName::DEFAULT.to_owned()),
+        org,
         model: trimmed(fm.model),
         effort: trimmed(fm.effort),
         tools,
@@ -363,6 +366,9 @@ pub fn render(f: &AgentFile) -> String {
     }
     if f.reports_to != AgentName::DEFAULT {
         s.push_str(&format!("reports_to: {}\n", f.reports_to.trim()));
+    }
+    if let Some(o) = f.org.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+        s.push_str(&format!("org: {}\n", yaml_str(o)));
     }
     if let Some(m) = f.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         s.push_str(&format!("model: {m}\n"));
@@ -620,6 +626,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         name: AgentName::theuth(),
         title: AgentName::DEFAULT.to_owned(),
         reports_to: "user".to_owned(),
+        org: None,
         model,
         effort: None,
         tools: Some("destructive".to_owned()),
@@ -1198,6 +1205,7 @@ mod tests {
             name: AgentName::new("ops").unwrap(),
             title: "Ops: prod".into(),
             reports_to: "cto".into(),
+            org: Some("4aDay: core".into()),
             model: Some("anthropic/claude-opus-5-5".into()),
             effort: Some("high".into()),
             tools: Some("mutating".into()),
@@ -1242,6 +1250,7 @@ mod tests {
             subagents_exceed_parent: true,
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
+        assert!(render(&f).contains("org: \"4aDay: core\"\n"));
         assert!(render(&f).contains("subagents_exceed_parent: true\n"));
         let minimal = parse("qa", "Test things.").unwrap();
         assert_eq!(render(&minimal), "Test things.\n");
@@ -1277,6 +1286,7 @@ mod tests {
             name: AgentName::new("ops").unwrap(),
             title: "Ops: prod".into(),
             reports_to: "cto".into(),
+            org: Some("GSC".into()),
             model: Some("anthropic/claude-opus-5-5".into()),
             effort: Some("high".into()),
             tools: Some("mutating".into()),
@@ -1330,6 +1340,7 @@ mod tests {
             name: AgentName::theuth(),
             title: "Theuth: custom".into(),
             reports_to: "owner".into(),
+            org: None,
             suggestions: false,
             fallback: Vec::new(),
             ..hired
@@ -1534,6 +1545,7 @@ Ops."#,
     #[test]
     fn render_skips_empty_optional_string_fields() {
         let mut f = parse("ops", "Ops.").unwrap();
+        f.org = Some("   ".into());
         f.model = Some(String::new());
         f.effort = Some("   ".into());
         f.tools = Some(String::new());
@@ -1544,6 +1556,7 @@ Ops."#,
         let rendered = render(&f);
         assert_eq!(rendered, "Ops.\n");
         for key in [
+            "org:",
             "model:",
             "effort:",
             "tools:",
@@ -1631,5 +1644,48 @@ Ops."#,
         root.roles = vec!["Invalid!".into()];
         assert!(validate_theuth_runtime(&root).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn org_frontmatter_parse_validate_and_render() {
+        // Minimal file without `org:` parses as `None` and omits `org:` on render.
+        let minimal = parse("ops", "Ops.").unwrap();
+        assert_eq!(minimal.org, None);
+        assert!(!render(&minimal).contains("org:"));
+
+        // Unquoted `org: gsc` parses cleanly, renders quoted, and round-trips.
+        let unquoted = parse("ops", "---\norg: gsc\n---\nOps.").unwrap();
+        assert_eq!(unquoted.org.as_deref(), Some("gsc"));
+        let rendered = render(&unquoted);
+        assert_eq!(rendered, "---\norg: \"gsc\"\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &rendered).unwrap(), unquoted);
+
+        // Quoted `org:` with colon and surrounding whitespace trims and round-trips.
+        let quoted = parse("ops", "---\norg: \"  4aDay: core  \"\n---\nOps.").unwrap();
+        assert_eq!(quoted.org.as_deref(), Some("4aDay: core"));
+        let rendered = render(&quoted);
+        assert_eq!(rendered, "---\norg: \"4aDay: core\"\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &rendered).unwrap(), quoted);
+
+        // Blank `org: ""` and whitespace-only `org: "   "` normalize to `None` and omit on render.
+        for blank in ["org: \"\"", "org: \"   \""] {
+            let f = parse("ops", &format!("---\n{blank}\n---\nOps.")).unwrap();
+            assert_eq!(f.org, None, "{blank}");
+            assert!(!render(&f).contains("org:"), "{blank}");
+        }
+
+        // Control characters are rejected.
+        for bad in ["org: \"bad\\norg\"", "org: \"bad\\torg\""] {
+            let err = parse("ops", &format!("---\n{bad}\n---\nOps.")).unwrap_err();
+            assert_eq!(err, crate::org::ERR_ORG_CONTROL_CHARS, "{bad}");
+        }
+
+        // More than 64 Unicode scalar values is rejected.
+        let too_long = "a".repeat(crate::org::ORG_MAX_CHARS + 1);
+        let err = parse("ops", &format!("---\norg: \"{too_long}\"\n---\nOps.")).unwrap_err();
+        assert_eq!(err, crate::org::ERR_ORG_TOO_LONG);
+
+        // Truly unknown front-matter fields are still rejected.
+        assert!(parse("ops", "---\norganisation: gsc\n---\nOps.").is_err());
     }
 }

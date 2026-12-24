@@ -2434,7 +2434,7 @@ impl Roster {
 
     /// Update the built-in `theuth` root agent's runtime fields via `PutAgent`.
     /// Refuses any change to identity/non-runtime fields (`body`, `paused`,
-    /// `reports_to`, `title`, `capabilities`, `proposed_by`, `isolated_memory`,
+    /// `reports_to`, `org`, `title`, `capabilities`, `proposed_by`, `isolated_memory`,
     /// `model`, `effort`) before writing anything to `config.yaml`.
     ///
     /// An empty or whitespace-only `body` means "charter not part of this save"
@@ -2462,6 +2462,9 @@ impl Roster {
             return Err(
                 "theuth is the built-in default agent: reports_to cannot be changed".into(),
             );
+        }
+        if norm(&f.org) != current.org {
+            return Err(ERR_THEUTH_ORG_IMMUTABLE.into());
         }
         if f.title.trim() != current.title {
             return Err("theuth is the built-in default agent: title cannot be changed".into());
@@ -6037,6 +6040,7 @@ impl Message<ListAgents> for Roster {
                             title: name.clone(),
                             name: agent,
                             reports_to: AgentName::DEFAULT.to_owned(),
+                            org: None,
                             model: None,
                             effort: None,
                             tools: None,
@@ -6226,6 +6230,7 @@ impl Message<PutAgent> for Roster {
             &m.0.reports_to,
             old.as_ref().map(|o| o.reports_to.as_str()),
         )?;
+        m.0.org = crate::org::normalize_org(m.0.org)?;
         if let Some(o) = &old {
             m.0.paused = o.paused;
             m.0.proposed_by.clone_from(&o.proposed_by);
@@ -15281,6 +15286,149 @@ pub(crate) mod tests {
             );
 
             agents2.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn org_tag_loads_lists_puts_clears_and_refuses_theuth() {
+        with_engine_lock(async {
+            let data = tmp("org-tag");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\ntitle: Ops\norg: gsc\n---\nYou are Ops.\n",
+            )
+            .unwrap();
+            let too_long = "x".repeat(ORG_MAX_CHARS + 1);
+            std::fs::write(
+                data.join(file::DIR).join("badorg.md"),
+                format!("---\norg: \"{too_long}\"\n---\nInvalid org.\n"),
+            )
+            .unwrap();
+
+            let r = roster(&data).await;
+            let actor = Roster::spawn(r);
+            actor.ask(SetSelf("engine-a".into())).await.unwrap();
+
+            // Valid `org: gsc` loads cleanly (not Invalid) and surfaces via ListAgents,
+            // GetAgent, and ListEngineAgents.
+            let listed = actor.ask(ListAgents).await.unwrap();
+            let ops_summary = listed
+                .iter()
+                .find(|a| a.file.name.as_str() == "ops")
+                .expect("ops listed");
+            assert_ne!(ops_summary.status, AgentStatus::Invalid);
+            assert_eq!(ops_summary.error, None);
+            assert_eq!(ops_summary.file.org.as_deref(), Some("gsc"));
+
+            // Invalid `org:` on disk surfaces as Invalid with `file.org == None`.
+            let bad_summary = listed
+                .iter()
+                .find(|a| a.file.name.as_str() == "badorg")
+                .expect("badorg listed");
+            assert_eq!(bad_summary.status, AgentStatus::Invalid);
+            assert_eq!(bad_summary.file.org, None);
+            assert_eq!(bad_summary.error.as_deref(), Some(ERR_ORG_TOO_LONG));
+
+            let got = actor.ask(GetAgent("ops".into())).await.unwrap();
+            assert_eq!(got.org.as_deref(), Some("gsc"));
+
+            let engine_rows = actor.ask(ListEngineAgents).await.unwrap();
+            let ops_engine = engine_rows
+                .iter()
+                .find(|a| a.engine == "engine-a" && a.file.name.as_str() == "ops")
+                .expect("ops in engine_agents");
+            assert_eq!(ops_engine.file.org.as_deref(), Some("gsc"));
+
+            // PutAgent trims and persists `org`.
+            let mut updated = got.clone();
+            updated.org = Some("  4aDay  ".into());
+            actor.ask(PutAgent(updated)).await.unwrap();
+            actor.ask(Reconcile).await.unwrap();
+            assert_eq!(
+                actor
+                    .ask(GetAgent("ops".into()))
+                    .await
+                    .unwrap()
+                    .org
+                    .as_deref(),
+                Some("4aDay")
+            );
+            let disk = std::fs::read_to_string(data.join(file::DIR).join("ops.md")).unwrap();
+            assert!(disk.contains("org: \"4aDay\"\n"), "{disk}");
+            let engine_rows = actor.ask(ListEngineAgents).await.unwrap();
+            assert_eq!(
+                engine_rows
+                    .iter()
+                    .find(|a| a.engine == "engine-a" && a.file.name.as_str() == "ops")
+                    .unwrap()
+                    .file
+                    .org
+                    .as_deref(),
+                Some("4aDay")
+            );
+
+            // PutAgent clears `org` when given whitespace-only `Some("  ")`.
+            let mut blank = actor.ask(GetAgent("ops".into())).await.unwrap();
+            blank.org = Some("  ".into());
+            actor.ask(PutAgent(blank)).await.unwrap();
+            assert_eq!(actor.ask(GetAgent("ops".into())).await.unwrap().org, None);
+            let disk = std::fs::read_to_string(data.join(file::DIR).join("ops.md")).unwrap();
+            assert!(!disk.contains("org:"), "{disk}");
+
+            // Set again, then clear with `None`.
+            let mut reset = actor.ask(GetAgent("ops".into())).await.unwrap();
+            reset.org = Some("GSC".into());
+            actor.ask(PutAgent(reset)).await.unwrap();
+            assert_eq!(
+                actor
+                    .ask(GetAgent("ops".into()))
+                    .await
+                    .unwrap()
+                    .org
+                    .as_deref(),
+                Some("GSC")
+            );
+            let mut cleared = actor.ask(GetAgent("ops".into())).await.unwrap();
+            cleared.org = None;
+            actor.ask(PutAgent(cleared)).await.unwrap();
+            assert_eq!(actor.ask(GetAgent("ops".into())).await.unwrap().org, None);
+
+            // PutAgent rejects >64 chars and control characters.
+            let mut too_long_file = actor.ask(GetAgent("ops".into())).await.unwrap();
+            too_long_file.org = Some("a".repeat(ORG_MAX_CHARS + 1));
+            let kameo::error::SendError::HandlerError(err) =
+                actor.ask(PutAgent(too_long_file)).await.unwrap_err()
+            else {
+                panic!("expected HandlerError for too-long org");
+            };
+            assert_eq!(err, ERR_ORG_TOO_LONG);
+
+            let mut ctrl_file = actor.ask(GetAgent("ops".into())).await.unwrap();
+            ctrl_file.org = Some("bad\norg".into());
+            let kameo::error::SendError::HandlerError(err) =
+                actor.ask(PutAgent(ctrl_file)).await.unwrap_err()
+            else {
+                panic!("expected HandlerError for control-char org");
+            };
+            assert_eq!(err, ERR_ORG_CONTROL_CHARS);
+
+            // PutAgent on built-in `theuth` refuses setting `org`.
+            let mut root = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(root.org, None);
+            root.org = Some("GSC".into());
+            let kameo::error::SendError::HandlerError(err) =
+                actor.ask(PutAgent(root)).await.unwrap_err()
+            else {
+                panic!("expected HandlerError for theuth org");
+            };
+            assert_eq!(err, ERR_THEUTH_ORG_IMMUTABLE);
+            assert_eq!(
+                actor.ask(GetAgent("theuth".into())).await.unwrap().org,
+                None
+            );
+
+            actor.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
     }

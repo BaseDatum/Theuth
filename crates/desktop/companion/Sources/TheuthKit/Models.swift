@@ -167,10 +167,11 @@ public enum AgentStatus: String, Codable, Sendable {
 public struct AgentFile: Codable, Equatable, Sendable {
     public var name: String
     public var title: String
+    public var org: String?
     public var model: String?
     public var paused: Bool
-    public init(name: String, title: String, model: String? = nil, paused: Bool = false) {
-        self.name = name; self.title = title; self.model = model; self.paused = paused
+    public init(name: String, title: String, org: String? = nil, model: String? = nil, paused: Bool = false) {
+        self.name = name; self.title = title; self.org = org; self.model = model; self.paused = paused
     }
 }
 

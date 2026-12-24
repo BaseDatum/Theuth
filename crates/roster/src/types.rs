@@ -752,6 +752,7 @@ mod tests {
             name: AgentName::new("ops").unwrap(),
             title: "Operations".into(),
             reports_to: "eng-lead".into(),
+            org: Some("4aDay".into()),
             model: Some("anthropic/claude-sonnet-4-6".into()),
             effort: Some("high".into()),
             tools: Some("mutating".into()),
@@ -802,6 +803,7 @@ mod tests {
             name: _,
             title: _,
             reports_to: _,
+            org: _,
             model: _,
             effort: _,
             tools: _,
@@ -836,8 +838,28 @@ mod tests {
         } = &full;
 
         let json = serde_json::to_string(&full).unwrap();
+        assert!(json.contains("\"org\":\"4aDay\""), "{json}");
         let back: AgentFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back, full);
+
+        // `org: None` is omitted from serialized JSON; blank or omitted JSON `"org"`
+        // deserializes to `None`.
+        let mut without_org = full.clone();
+        without_org.org = None;
+        let without_org_val = serde_json::to_value(&without_org).unwrap();
+        assert!(!without_org_val.as_object().unwrap().contains_key("org"));
+        let without_org_back: AgentFile = serde_json::from_value(without_org_val).unwrap();
+        assert_eq!(without_org_back.org, None);
+
+        let mut blank_org_val = serde_json::to_value(&full).unwrap();
+        blank_org_val["org"] = serde_json::json!("  ");
+        let blank_org: AgentFile = serde_json::from_value(blank_org_val).unwrap();
+        assert_eq!(blank_org.org, None);
+
+        let mut omitted_org_val = serde_json::to_value(&full).unwrap();
+        omitted_org_val.as_object_mut().unwrap().remove("org");
+        let omitted_org: AgentFile = serde_json::from_value(omitted_org_val).unwrap();
+        assert_eq!(omitted_org.org, None);
 
         // When `suggestions` is omitted from JSON, `theuth` defaults to `true`
         // and hired agents default to `false`; explicit `false` on `theuth` stays `false`.
