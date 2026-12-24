@@ -5,7 +5,7 @@
 //!
 //! **FROZEN CONTRACT (L1 owns implementation of `todo!()` bodies).**
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,73 @@ pub fn meta_path(data_dir: &Path) -> PathBuf {
     data_dir.join(MODELS_DEV_META_FILE)
 }
 
+const EMPTY_CATALOG_ERR: &str = "models.dev catalog is empty";
+
+fn trim_models_dev_map(
+    all: BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, Provider>, String> {
+    let mut kept = BTreeMap::new();
+    for (id, value) in all {
+        if !crate::ROUTABLE.contains(&id.as_str()) {
+            continue;
+        }
+        let mut p = Provider::deserialize(&value).map_err(|e| format!("provider {id}: {e}"))?;
+        if p.id.is_empty() {
+            p.id = id.clone();
+        }
+        if id == "opencode" {
+            p.models
+                .retain(|mid, _| crate::zen_override(mid) != Some(None));
+        }
+        for (mid, m) in &mut p.models {
+            let raw_m = &value["models"][mid.as_str()];
+            m.image = raw_m["modalities"]["input"]
+                .as_array()
+                .is_some_and(|inputs| inputs.iter().any(|v| v == "image"));
+            m.protocol = Some(match (id.as_str(), crate::zen_override(mid)) {
+                ("opencode", Some(Some(proto))) => proto,
+                _ => crate::Protocol::from_npm(
+                    raw_m["provider"]["npm"]
+                        .as_str()
+                        .or_else(|| value["npm"].as_str()),
+                ),
+            });
+            m.canonical = raw_m["canonical_model_id"].as_str().map(str::to_owned);
+        }
+        if !p.models.is_empty() {
+            kept.insert(id, p);
+        }
+    }
+    crate::populate_cache_write_1h(&mut kept);
+    if kept.is_empty() || kept.values().all(|p| p.models.is_empty()) {
+        return Err(EMPTY_CATALOG_ERR.to_owned());
+    }
+    Ok(kept)
+}
+
+fn is_raw_models_dev(all: &BTreeMap<String, serde_json::Value>) -> bool {
+    all.iter().any(|(id, value)| {
+        !crate::ROUTABLE.contains(&id.as_str())
+            || value.get("npm").is_some()
+            || value
+                .get("models")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|models| {
+                    models
+                        .values()
+                        .any(|model| model.get("modalities").is_some())
+                })
+    })
+}
+
+fn provider_model_ids<'a>(catalog: &'a Catalog, provider: &str) -> BTreeSet<&'a str> {
+    catalog
+        .providers
+        .get(provider)
+        .map(|p| p.models.keys().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
 /// Project raw `models.dev/api.json` text into the routable `BTreeMap<String, Provider>`.
 ///
 /// Shared by the runtime fetcher and `crates/models/src/bin/trim.rs` (design 255 D2):
@@ -109,7 +176,9 @@ pub fn meta_path(data_dir: &Path) -> PathBuf {
 /// - populates 1-hour cache-write rates for Anthropic models;
 /// - rejects empty results (0 providers or 0 models total) with `"models.dev catalog is empty"`.
 pub fn trim_models_dev(raw: &str) -> Result<BTreeMap<String, Provider>, String> {
-    todo!("L1: implement trim_models_dev")
+    let all: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| format!("parse models.dev catalog: {e}"))?;
+    trim_models_dev_map(all)
 }
 
 /// Parse `<data_dir>/models.dev.json`, accepting either the trimmed `BTreeMap<String, Provider>`
@@ -117,13 +186,48 @@ pub fn trim_models_dev(raw: &str) -> Result<BTreeMap<String, Provider>, String> 
 ///
 /// Rejects malformed JSON and empty catalogs (`"models.dev catalog is empty"`).
 pub fn parse_fetched_file(raw: &str) -> Result<BTreeMap<String, Provider>, String> {
-    todo!("L1: implement parse_fetched_file")
+    let all: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| format!("parse models.dev.json: {e}"))?;
+    if is_raw_models_dev(&all) {
+        return trim_models_dev_map(all);
+    }
+    let mut providers: BTreeMap<String, Provider> =
+        serde_json::from_str(raw).map_err(|e| format!("parse models.dev.json: {e}"))?;
+    providers.retain(|_, p| !p.models.is_empty());
+    if providers.is_empty() {
+        return Err(EMPTY_CATALOG_ERR.to_owned());
+    }
+    crate::populate_cache_write_1h(&mut providers);
+    Ok(providers)
 }
 
 /// Load `<data_dir>/models.dev.json` if present and valid; logs a warning and returns `None`
 /// if unreadable, malformed, truncated, or empty so the caller falls back to `BUNDLED`.
 pub fn load_fetched_overlay(data_dir: &Path) -> Option<BTreeMap<String, Provider>> {
-    todo!("L1: implement load_fetched_overlay")
+    let path = fetched_path(data_dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "ignoring unreadable models.dev.json"
+            );
+            return None;
+        }
+    };
+    match parse_fetched_file(&text) {
+        Ok(map) => Some(map),
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "ignoring invalid models.dev.json"
+            );
+            None
+        }
+    }
 }
 
 /// Whether `<data_dir>/models.dev.json` currently loads as a valid live overlay.
@@ -146,7 +250,23 @@ pub fn apply_fetched_layer(
     base: &mut BTreeMap<String, Provider>,
     fetched: BTreeMap<String, Provider>,
 ) {
-    todo!("L1: implement apply_fetched_layer")
+    for (pid, mut p) in fetched {
+        if p.models.is_empty() {
+            continue;
+        }
+        if p.id.is_empty() {
+            p.id = pid.clone();
+        }
+        if let Some(existing) = base.get(&pid) {
+            if p.name.is_empty() {
+                p.name = existing.name.clone();
+            }
+            if p.env.is_empty() {
+                p.env = existing.env.clone();
+            }
+        }
+        base.insert(pid, p);
+    }
 }
 
 /// Atomically write the trimmed `models.dev` catalog to `<data_dir>/models.dev.json`.
@@ -154,18 +274,49 @@ pub fn write_fetched_catalog(
     data_dir: &Path,
     providers: &BTreeMap<String, Provider>,
 ) -> Result<(), String> {
-    todo!("L1: implement write_fetched_catalog")
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let mut text = serde_json::to_string_pretty(providers).map_err(|e| e.to_string())?;
+    text.push('\n');
+    platform::files::write_atomic(&fetched_path(data_dir), text.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Read `<data_dir>/models.dev.meta.json`; returns [`CatalogMeta::default`] if missing or invalid
 /// (logging a warning on corrupt JSON).
 pub fn read_meta(data_dir: &Path) -> CatalogMeta {
-    todo!("L1: implement read_meta")
+    let path = meta_path(data_dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CatalogMeta::default(),
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "ignoring unreadable models.dev.meta.json"
+            );
+            return CatalogMeta::default();
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(meta) => meta,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "ignoring invalid models.dev.meta.json"
+            );
+            CatalogMeta::default()
+        }
+    }
 }
 
 /// Atomically write `<data_dir>/models.dev.meta.json`.
 pub fn write_meta(data_dir: &Path, meta: &CatalogMeta) -> Result<(), String> {
-    todo!("L1: implement write_meta")
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let mut text = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    text.push('\n');
+    platform::files::write_atomic(&meta_path(data_dir), text.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Compute sorted per-provider added/removed model ids between `before` and `after`.
@@ -173,7 +324,29 @@ pub fn write_meta(data_dir: &Path, meta: &CatalogMeta) -> Result<(), String> {
 /// Account alias blocks (`Catalog::alias_of(pid).is_some()`) and providers with no changes
 /// are omitted. Output is sorted by `provider`.
 pub fn diff_catalogs(before: &Catalog, after: &Catalog) -> Vec<ProviderCatalogDiff> {
-    todo!("L1: implement diff_catalogs")
+    let mut providers: BTreeSet<&str> = BTreeSet::new();
+    for pid in before.providers.keys() {
+        if before.alias_of(pid).is_none() && after.alias_of(pid).is_none() {
+            providers.insert(pid.as_str());
+        }
+    }
+    for pid in after.providers.keys() {
+        if before.alias_of(pid).is_none() && after.alias_of(pid).is_none() {
+            providers.insert(pid.as_str());
+        }
+    }
+    let mut out = Vec::new();
+    for pid in providers {
+        let (added, removed) = diff_provider(before, after, pid);
+        if !added.is_empty() || !removed.is_empty() {
+            out.push(ProviderCatalogDiff {
+                provider: pid.to_owned(),
+                added,
+                removed,
+            });
+        }
+    }
+    out
 }
 
 /// Compute sorted `(added, removed)` model ids for one `provider` between `before` and `after`.
@@ -182,5 +355,17 @@ pub fn diff_provider(
     after: &Catalog,
     provider: &str,
 ) -> (Vec<String>, Vec<String>) {
-    todo!("L1: implement diff_provider")
+    let before_ids = provider_model_ids(before, provider);
+    let after_ids = provider_model_ids(after, provider);
+    let added = after_ids
+        .difference(&before_ids)
+        .copied()
+        .map(str::to_owned)
+        .collect();
+    let removed = before_ids
+        .difference(&after_ids)
+        .copied()
+        .map(str::to_owned)
+        .collect();
+    (added, removed)
 }
