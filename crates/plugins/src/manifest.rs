@@ -12,8 +12,9 @@ use tools::Risk;
 
 use crate::error::PluginsError;
 use crate::types::{
-    CallGrant, Capabilities, CheckIssue, CheckReport, CommandInfo, Fallback, GrantKey, GrantLine,
-    Grants, OpenMode, PlacementInfo, PlacementKind, Scoped, Size, SurfaceFormat, ToolGrant,
+    CallGrant, Capabilities, ChannelGrant, CheckIssue, CheckReport, CommandInfo, Fallback,
+    GrantKey, GrantLine, Grants, OpenMode, PlacementInfo, PlacementKind, Scoped, SecretsGrant,
+    SettingsSection, Size, SurfaceFormat, ToolGrant,
 };
 
 /// The manifest's file name inside a plugin folder.
@@ -430,7 +431,7 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, Issues> {
         .map(|t| tool_decls(&mut v, t))
         .unwrap_or_default();
     let capabilities = present(top, "capabilities")
-        .map(|c| capability_list(&mut v, c))
+        .map(|c| capability_list(&mut v, c, &name))
         .unwrap_or_default();
     let suggested_profile =
         present(top, "suggested_profile").and_then(|s| suggested_profile_decl(&mut v, s, &name));
@@ -582,10 +583,12 @@ pub(crate) fn requested(m: &Manifest, tool_risk: &dyn Fn(&ToolDecl) -> Risk) -> 
     }
 }
 
-/// A secret, `input`, or `call` with max_risk above ReadOnly.
+/// A secret, `input`, `channel`, `secrets`, or `call` with max_risk above ReadOnly.
 pub(crate) fn needs_code_hash(g: &Grants) -> bool {
     !g.secrets.is_empty()
         || g.capabilities.input
+        || g.capabilities.channel.is_some()
+        || g.capabilities.secrets.is_some()
         || g.capabilities
             .call
             .as_ref()
@@ -745,6 +748,30 @@ pub(crate) fn card_lines(
             Risk::ReadOnly,
         ));
     }
+    if let Some(ch) = &req.capabilities.channel
+        && prior.is_none_or(|p| p.capabilities.channel.as_ref() != Some(ch))
+    {
+        out.push(line(
+            GrantKey::Channel,
+            format!(
+                "Registers as user channel `{}` (`message_user via={}`)",
+                ch.name, ch.name
+            ),
+            Risk::Mutating,
+        ));
+    }
+    if let Some(sec) = &req.capabilities.secrets
+        && prior.is_none_or(|p| p.capabilities.secrets.as_ref() != Some(sec))
+    {
+        out.push(line(
+            GrantKey::SecretsAccess,
+            format!(
+                "May request, read, store and delete vault secrets under `{}*`",
+                sec.prefix
+            ),
+            Risk::Destructive,
+        ));
+    }
     out
 }
 
@@ -790,7 +817,7 @@ const TOP_KEYS: &[&str] = &[
     "capabilities",
     "suggested_profile",
 ];
-const RESERVED_KINDS: &[&str] = &["header", "composer", "card", "tray", "settings", "view"];
+const RESERVED_KINDS: &[&str] = &["header", "composer", "card", "tray", "view"];
 /// `agent.events` types that carry text people send theuth from channels.
 const CHANNEL_TEXT_TYPES: &[&str] = &["InputQueued", "TurnStarted", "MessageDelivered"];
 
@@ -1161,10 +1188,13 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
             "status" => PlacementKind::Status,
             "tile" => PlacementKind::Tile,
             "command" => PlacementKind::Command,
+            "settings" => PlacementKind::Settings,
             other => {
                 v.err(
                     kind_path,
-                    format!("unknown placement kind `{other}` (sidebar | status | tile | command)"),
+                    format!(
+                        "unknown placement kind `{other}` (sidebar | status | tile | command | settings)"
+                    ),
                 );
                 continue;
             }
@@ -1201,6 +1231,12 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
                 false,
                 &["id", "kind", "icon", "label", "name", "description", "args"],
             ),
+            PlacementKind::Settings => (
+                true,
+                &[
+                    "id", "kind", "section", "icon", "label", "status", "format", "fallback",
+                ],
+            ),
         };
         for k in p.keys().filter(|k| !known.contains(&k.as_str())) {
             match k.as_str() {
@@ -1209,6 +1245,7 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
                     format!("{kind:?} placements have no format").to_lowercase(),
                 ),
                 "open" => v.err(ptr(&base, k), "open applies to sidebar placements only"),
+                "section" => v.err(ptr(&base, k), "section applies to settings placements only"),
                 _ => v.warn(ptr(&base, k), format!("unknown key `{k}`; ignored")),
             }
         }
@@ -1269,13 +1306,15 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
                 && present(p, "status")
                     .and_then(|s| v.boolean(&ptr(&base, "status"), s))
                     .unwrap_or(false));
-        let size = if has_format {
+        let size = if matches!(kind, PlacementKind::Sidebar | PlacementKind::Tile) {
             present(p, "size").and_then(|s| size(v, &ptr(&base, "size"), s))
         } else {
             None
         };
         let format = if has_format {
-            let needed = kind == PlacementKind::Tile || open == Some(OpenMode::Popover);
+            let needed = kind == PlacementKind::Tile
+                || kind == PlacementKind::Settings
+                || open == Some(OpenMode::Popover);
             match present(p, "format") {
                 None if needed => {
                     v.err(
@@ -1339,6 +1378,20 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
             (Some(c), true) => c.name.clone(),
             _ => label,
         };
+        let section = (kind == PlacementKind::Settings).then(|| {
+            present(p, "section")
+                .and_then(|s| {
+                    v.one_of(
+                        &ptr(&base, "section"),
+                        s,
+                        &[
+                            ("channels", SettingsSection::Channels),
+                            ("plugins", SettingsSection::Plugins),
+                        ],
+                    )
+                })
+                .unwrap_or(SettingsSection::Plugins)
+        });
         out.push(PlacementDecl {
             id,
             kind,
@@ -1350,7 +1403,7 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
             format,
             fallback,
             command,
-            section: None,
+            section,
         });
         at.push(i);
     }
@@ -1483,7 +1536,7 @@ fn tool_decls(v: &mut V, val: &Value) -> Vec<ToolDecl> {
     out
 }
 
-fn capability_list(v: &mut V, val: &Value) -> Capabilities {
+fn capability_list(v: &mut V, val: &Value, plugin: &str) -> Capabilities {
     let mut c = Capabilities::default();
     let Some(items) = val.as_array() else {
         v.err("/capabilities", "expected a list of capabilities");
@@ -1500,7 +1553,7 @@ fn capability_list(v: &mut V, val: &Value) -> Capabilities {
             _ => {
                 v.err(
                     &path,
-                    "expected `notify`, `input` or `call: {tools, max_risk}`",
+                    "expected `notify`, `input`, `call: {tools, max_risk}`, `channel` or `secrets`",
                 );
                 continue;
             }
@@ -1514,14 +1567,125 @@ fn capability_list(v: &mut V, val: &Value) -> Capabilities {
             ),
             ("call", Some(b)) => c.call = call_grant(v, &ptr(&path, "call"), b),
             ("call", None) => v.err(&path, "call needs `{tools, max_risk}`"),
+            ("channel", None) => c.channel = channel_grant_shorthand(v, &path, plugin),
+            ("channel", Some(b)) => c.channel = channel_grant(v, &ptr(&path, "channel"), b, plugin),
+            ("secrets", None) => {
+                c.secrets = Some(SecretsGrant {
+                    prefix: format!("plugin.{plugin}."),
+                });
+            }
+            ("secrets", Some(b)) => c.secrets = secrets_grant(v, &ptr(&path, "secrets"), b, plugin),
             ("notify" | "input", Some(_)) => v.err(&path, format!("`{name}` takes no settings")),
             (other, _) => v.err(
                 &path,
-                format!("unknown capability `{other}` (notify | input | call)"),
+                format!("unknown capability `{other}` (notify | input | call | channel | secrets)"),
             ),
         }
     }
     c
+}
+
+fn channel_grant_shorthand(v: &mut V, path: &str, plugin: &str) -> Option<ChannelGrant> {
+    if plugin.is_empty() {
+        return None;
+    }
+    if !name_syntax(plugin) {
+        v.err(
+            path,
+            format!("channel name `{plugin}` must match ^[a-z][a-z0-9-]{{0,31}}$"),
+        );
+        return None;
+    }
+    if crate::channel_sink::BUILTIN_CHANNELS.contains(&plugin) {
+        v.err(
+            path,
+            format!("channel name `{plugin}` is reserved for a built-in channel"),
+        );
+        return None;
+    }
+    Some(ChannelGrant {
+        name: plugin.to_owned(),
+        label: plugin.to_owned(),
+        icon: "message-square".to_owned(),
+    })
+}
+
+fn channel_grant(v: &mut V, path: &str, val: &Value, plugin: &str) -> Option<ChannelGrant> {
+    let empty = Map::new();
+    let m = match val {
+        Value::Null => &empty,
+        other => v.map(path, other)?,
+    };
+    v.unknown_keys(path, m, &["name", "label", "icon"]);
+    let name_path = ptr(path, "name");
+    let name = match present(m, "name") {
+        None => {
+            if plugin.is_empty() {
+                return None;
+            }
+            plugin.to_owned()
+        }
+        Some(x) => v.string(&name_path, x)?,
+    };
+    if !name_syntax(&name) {
+        v.err(
+            &name_path,
+            format!("channel name `{name}` must match ^[a-z][a-z0-9-]{{0,31}}$"),
+        );
+        return None;
+    }
+    if crate::channel_sink::BUILTIN_CHANNELS.contains(&name.as_str()) {
+        v.err(
+            &name_path,
+            format!("channel name `{name}` is reserved for a built-in channel"),
+        );
+        return None;
+    }
+    let label = match present(m, "label") {
+        None => name.clone(),
+        Some(x) => v
+            .scalar(&ptr(path, "label"), x)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| name.clone()),
+    };
+    let icon = match present(m, "icon") {
+        None => "message-square".to_owned(),
+        Some(x) => v
+            .string(&ptr(path, "icon"), x)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "message-square".to_owned()),
+    };
+    Some(ChannelGrant { name, label, icon })
+}
+
+fn secrets_grant(v: &mut V, path: &str, val: &Value, plugin: &str) -> Option<SecretsGrant> {
+    let empty = Map::new();
+    let m = match val {
+        Value::Null => &empty,
+        other => v.map(path, other)?,
+    };
+    v.unknown_keys(path, m, &["prefix"]);
+    let required_prefix = format!("plugin.{plugin}.");
+    let prefix_path = ptr(path, "prefix");
+    let prefix = match present(m, "prefix") {
+        None => required_prefix.clone(),
+        Some(x) => v.string(&prefix_path, x)?,
+    };
+    let valid = prefix.starts_with(&required_prefix)
+        && prefix.ends_with('.')
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if !valid {
+        v.err(
+            &prefix_path,
+            format!(
+                "secrets prefix `{prefix}` must start with `plugin.{plugin}.`, end with `.`, and use only [A-Za-z0-9_.-]"
+            ),
+        );
+        return None;
+    }
+    Some(SecretsGrant { prefix })
 }
 
 fn call_grant(v: &mut V, path: &str, val: &Value) -> Option<CallGrant> {
@@ -1826,6 +1990,10 @@ fn placement_text(p: &PlacementDecl, plugin: &str) -> String {
             let name = p.command.as_ref().map_or(plugin, |c| c.name.as_str());
             format!("Adds the command {}", slash(plugin, name))
         }
+        PlacementKind::Settings if p.section == Some(SettingsSection::Channels) => {
+            "Adds a Settings › Channels tab".to_owned()
+        }
+        PlacementKind::Settings => "Adds a Settings › Plugins panel".to_owned(),
     }
 }
 
@@ -2284,5 +2452,242 @@ capabilities:                     # optional; each is a line on the install card
         );
         let p = parse(&base("").replace("name: demo", "name: model"));
         assert!(p.is_err_and(|(e, _)| has(&e, "/name")));
+    }
+
+    #[test]
+    fn settings_placement_parses_channels_and_plugins_sections() {
+        let p = parse(&base(
+            "placements:\n\
+             \x20 - {id: chan-tab, kind: settings, section: channels, icon: message-square, label: Demo Chat, format: openui}\n\
+             \x20 - {id: plugin-tab, kind: settings, icon: sliders, label: Demo Settings, format: markdown}\n\
+             \x20 - {id: explicit-plugin-tab, kind: settings, section: plugins, icon: sliders, label: Explicit, format: json-render}\n",
+        ))
+        .unwrap_or_else(|(e, _)| panic!("{e:?}"));
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        let m = &p.manifest;
+        assert_eq!(m.placements.len(), 3);
+        assert_eq!(m.placements[0].kind, PlacementKind::Settings);
+        assert_eq!(m.placements[0].section, Some(SettingsSection::Channels));
+        assert_eq!(m.placements[1].kind, PlacementKind::Settings);
+        assert_eq!(m.placements[1].section, Some(SettingsSection::Plugins));
+        assert_eq!(m.placements[2].section, Some(SettingsSection::Plugins));
+        assert_eq!(
+            placement_info(&m.placements[0], &m.name, false).section,
+            Some(SettingsSection::Channels)
+        );
+        assert_eq!(
+            placement_info(&m.placements[1], &m.name, false).section,
+            Some(SettingsSection::Plugins)
+        );
+
+        let req = requested(m, &hint_risk);
+        let lines = card_lines(m, &req, None, Path::new("/x/plugins/demo"), 6, &|_| None);
+        let placement_lines: Vec<(&str, Risk)> = lines
+            .iter()
+            .filter(|l| l.key == GrantKey::Placement)
+            .map(|l| (l.text.as_str(), l.risk))
+            .collect();
+        assert_eq!(
+            placement_lines,
+            [
+                ("Adds a Settings › Channels tab", Risk::ReadOnly),
+                ("Adds a Settings › Plugins panel", Risk::ReadOnly),
+                ("Adds a Settings › Plugins panel", Risk::ReadOnly),
+            ]
+        );
+
+        let bad_sidebar = errors(&base(
+            "placements:\n  - {id: s, kind: sidebar, section: channels, icon: x, label: y, format: openui}\n",
+        ));
+        assert!(
+            bad_sidebar.iter().any(|i| i.path == "/placements/0/section"
+                && i.message == "section applies to settings placements only"),
+            "{bad_sidebar:?}"
+        );
+
+        let missing_fmt = errors(&base(
+            "placements:\n  - {id: s, kind: settings, section: channels, icon: x, label: y}\n",
+        ));
+        assert!(has(&missing_fmt, "/placements/0/format"), "{missing_fmt:?}");
+
+        let unknown_kind = errors(&base(
+            "placements:\n  - {id: s, kind: bogus, icon: x, label: y}\n",
+        ));
+        assert!(
+            unknown_kind.iter().any(|i| i.path == "/placements/0/kind"
+                && i.message
+                    == "unknown placement kind `bogus` (sidebar | status | tile | command | settings)"),
+            "{unknown_kind:?}"
+        );
+    }
+
+    #[test]
+    fn channel_and_secrets_capabilities_validate_and_render_cards() {
+        let shorthand = parse(
+            "name: demo-chat\nversion: '1'\nprotocol: 1\nrun: [sh, main.sh]\n\
+             capabilities:\n  - channel\n  - secrets\n",
+        )
+        .unwrap_or_else(|(e, _)| panic!("{e:?}"));
+        assert!(shorthand.warnings.is_empty(), "{:?}", shorthand.warnings);
+        let m = &shorthand.manifest;
+        assert_eq!(
+            m.capabilities.channel,
+            Some(ChannelGrant {
+                name: "demo-chat".into(),
+                label: "demo-chat".into(),
+                icon: "message-square".into(),
+            })
+        );
+        assert_eq!(
+            m.capabilities.secrets,
+            Some(SecretsGrant {
+                prefix: "plugin.demo-chat.".into(),
+            })
+        );
+        let req = requested(m, &hint_risk);
+        assert!(needs_code_hash(&req));
+
+        let mut chan_only = req.clone();
+        chan_only.capabilities.secrets = None;
+        assert!(needs_code_hash(&chan_only));
+        let mut sec_only = req.clone();
+        sec_only.capabilities.channel = None;
+        assert!(needs_code_hash(&sec_only));
+        let mut neither = req.clone();
+        neither.capabilities.channel = None;
+        neither.capabilities.secrets = None;
+        assert!(!needs_code_hash(&neither));
+
+        let lines = card_lines(
+            m,
+            &req,
+            None,
+            Path::new("/x/plugins/demo-chat"),
+            6,
+            &|_| None,
+        );
+        let chan_line = lines
+            .iter()
+            .find(|l| l.key == GrantKey::Channel)
+            .expect("channel line");
+        assert_eq!(chan_line.risk, Risk::Mutating);
+        assert_eq!(
+            chan_line.text,
+            "Registers as user channel `demo-chat` (`message_user via=demo-chat`)"
+        );
+        assert!(!chan_line.new);
+
+        let sec_line = lines
+            .iter()
+            .find(|l| l.key == GrantKey::SecretsAccess)
+            .expect("secrets line");
+        assert_eq!(sec_line.risk, Risk::Destructive);
+        assert_eq!(
+            sec_line.text,
+            "May request, read, store and delete vault secrets under `plugin.demo-chat.*`"
+        );
+        assert!(!sec_line.new);
+
+        // Widening detection when channel or secrets is newly added.
+        assert!(card_lines(m, &req, Some(&req), Path::new("/x"), 6, &|_| None).is_empty());
+        let widen_chan = card_lines(m, &req, Some(&sec_only), Path::new("/x"), 6, &|_| None);
+        assert_eq!(
+            widen_chan.iter().map(|l| (l.key, l.new)).collect::<Vec<_>>(),
+            [(GrantKey::Channel, true)]
+        );
+        let widen_sec = card_lines(m, &req, Some(&chan_only), Path::new("/x"), 6, &|_| None);
+        assert_eq!(
+            widen_sec.iter().map(|l| (l.key, l.new)).collect::<Vec<_>>(),
+            [(GrantKey::SecretsAccess, true)]
+        );
+
+        // Object forms with explicit fields.
+        let obj = parse(
+            "name: demo-chat\nversion: '1'\nprotocol: 1\nrun: [sh, main.sh]\n\
+             capabilities:\n\
+             \x20 - channel:\n\
+             \x20     name: bridge\n\
+             \x20     label: Bridge Chat\n\
+             \x20     icon: send\n\
+             \x20 - secrets:\n\
+             \x20     prefix: plugin.demo-chat.auth.\n",
+        )
+        .unwrap_or_else(|(e, _)| panic!("{e:?}"));
+        assert!(obj.warnings.is_empty(), "{:?}", obj.warnings);
+        assert_eq!(
+            obj.manifest.capabilities.channel,
+            Some(ChannelGrant {
+                name: "bridge".into(),
+                label: "Bridge Chat".into(),
+                icon: "send".into(),
+            })
+        );
+        assert_eq!(
+            obj.manifest.capabilities.secrets,
+            Some(SecretsGrant {
+                prefix: "plugin.demo-chat.auth.".into(),
+            })
+        );
+        let obj_req = requested(&obj.manifest, &hint_risk);
+        let obj_lines = card_lines(&obj.manifest, &obj_req, None, Path::new("/x"), 6, &|_| None);
+        assert!(obj_lines.iter().any(|l| l.key == GrantKey::Channel
+            && l.text == "Registers as user channel `bridge` (`message_user via=bridge`)"));
+        assert!(obj_lines.iter().any(|l| l.key == GrantKey::SecretsAccess
+            && l.text
+                == "May request, read, store and delete vault secrets under `plugin.demo-chat.auth.*`"));
+
+        let unknown_cap = errors(&base("capabilities: [teleport]\n"));
+        assert!(
+            unknown_cap.iter().any(|i| i.path == "/capabilities/0"
+                && i.message
+                    == "unknown capability `teleport` (notify | input | call | channel | secrets)"),
+            "{unknown_cap:?}"
+        );
+    }
+
+    #[test]
+    fn channel_rejects_builtin_names_and_secrets_rejects_escape_prefix() {
+        for builtin in ["signal", "slack", "telegram", "whatsapp"] {
+            let e = errors(&base(&format!(
+                "capabilities:\n  - channel: {{name: {builtin}}}\n"
+            )));
+            assert!(
+                e.iter().any(|i| i.path == "/capabilities/0/channel/name"
+                    && i.message
+                        == format!("channel name `{builtin}` is reserved for a built-in channel")),
+                "{builtin}: {e:?}"
+            );
+
+            let shorthand = errors(&format!(
+                "name: {builtin}\nversion: '1'\nprotocol: 1\nrun: [sh, main.sh]\ncapabilities: [channel]\n"
+            ));
+            assert!(
+                shorthand.iter().any(|i| i.path == "/capabilities/0"
+                    && i.message
+                        == format!("channel name `{builtin}` is reserved for a built-in channel")),
+                "shorthand {builtin}: {shorthand:?}"
+            );
+        }
+
+        let bad_syntax = errors(&base("capabilities:\n  - channel: {name: Bad_Name}\n"));
+        assert!(
+            bad_syntax.iter().any(|i| i.path == "/capabilities/0/channel/name"
+                && i.message == "channel name `Bad_Name` must match ^[a-z][a-z0-9-]{0,31}$"),
+            "{bad_syntax:?}"
+        );
+
+        for bad_prefix in ["openai.", "plugin.other.", "plugin.demo", "plugin.demo.bad!."] {
+            let e = errors(&base(&format!(
+                "capabilities:\n  - secrets: {{prefix: \"{bad_prefix}\"}}\n"
+            )));
+            assert!(
+                e.iter().any(|i| i.path == "/capabilities/0/secrets/prefix"
+                    && i.message
+                        == format!(
+                            "secrets prefix `{bad_prefix}` must start with `plugin.demo.`, end with `.`, and use only [A-Za-z0-9_.-]"
+                        )),
+                "{bad_prefix}: {e:?}"
+            );
+        }
     }
 }

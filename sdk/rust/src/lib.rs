@@ -343,6 +343,10 @@ impl Plugin {
     pub fn on_request<R: IntoReply>(&self, method: &str, f: impl Fn(Value) -> R + Send + Sync + 'static) {
         self.reg(|r| put(&mut r.requests, method, Arc::new(move |p| f(p).into_reply())))
     }
+    /// Handle host `channel/deliver` requests (capability `channel`). `f(params)` -> `result`.
+    pub fn on_channel_deliver<R: IntoReply>(&self, f: impl Fn(Value) -> R + Send + Sync + 'static) {
+        self.on_request("channel/deliver", f)
+    }
     /// Raw hatch: handle a host notification method. Called with the params.
     pub fn on_notify(&self, method: &str, f: impl Fn(Value) + Send + Sync + 'static) { self.reg(|r| put(&mut r.notifies, method, Arc::new(f))) }
     /// After `hello`, before the loop. Paint here. Also re-run on `render` unless on_render is set.
@@ -457,6 +461,39 @@ impl Plugin {
         let mut p = json!({"text": text, "session": session});
         if let Some(d) = delivery { p["delivery"] = d.into() }
         self.request("input", p)
+    }
+    /// Send extended `input` params (`text`, `session`, `delivery`, `chat`, `from`, `title`, `files`).
+    pub fn input_with(&self, params: Value) -> Result<Value, RpcError> {
+        self.request("input", params)
+    }
+    /// Ask the user for scoped vault secrets via a native masked card (capability `secrets`).
+    pub fn secret_request(&self, title: &str, fields: Value, expires: Option<&str>) -> Result<Value, RpcError> {
+        let mut p = json!({"title": title, "fields": fields});
+        if let Some(e) = expires { p["expires"] = e.into() }
+        self.request("secret/request", p)
+    }
+    /// Read a scoped vault secret (capability `secrets`). Returns `Ok(Some((value, version)))` or `Ok(None)`.
+    pub fn secret_get(&self, name: &str) -> Result<Option<(String, u32)>, RpcError> {
+        let res = self.request("secret/get", json!({"name": name}))?;
+        if res.get("exists").and_then(Value::as_bool) == Some(true) {
+            let value = res.get("value").and_then(Value::as_str).unwrap_or_default().to_string();
+            let version = res.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+            Ok(Some((value, version)))
+        } else {
+            Ok(None)
+        }
+    }
+    /// Encrypt and store a scoped vault secret (capability `secrets`). Returns the stored version.
+    pub fn secret_set(&self, name: &str, value: &str, note: Option<&str>) -> Result<u32, RpcError> {
+        let mut p = json!({"name": name, "value": value});
+        if let Some(n) = note { p["note"] = n.into() }
+        let res = self.request("secret/set", p)?;
+        Ok(res.get("version").and_then(Value::as_u64).unwrap_or(1) as u32)
+    }
+    /// Delete a scoped vault secret (capability `secrets`). Returns `true` if the secret existed.
+    pub fn secret_delete(&self, name: &str) -> Result<bool, RpcError> {
+        let res = self.request("secret/delete", json!({"name": name}))?;
+        Ok(res.get("deleted").and_then(Value::as_bool).unwrap_or(false))
     }
     pub fn catalog(&self, topic: Option<&str>) -> Result<Value, RpcError> {
         self.request("catalog", topic.map_or_else(|| json!({}), |t| json!({"topic": t})))
@@ -712,5 +749,128 @@ mod tests {
         assert_eq!(out[5]["error"]["code"], -32601);
         assert_eq!((&out[6]["params"]["level"], &out[7]["error"]), (&json!("error"), &json!({"code": -32603, "message": "boom"})));
         assert_eq!(p.manifest().lines().nth(1), Some(r#"tools: ["presses"]"#));
+    }
+
+    #[test]
+    fn channel_and_secrets_sdk_helpers_round_trip() {
+        let p = Arc::new(Plugin::new());
+        p.on_channel_deliver(|params| {
+            let chan = params.get("channel").and_then(Value::as_str).unwrap_or("");
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            json!({"delivered": true, "where": format!("{chan}: {text}")})
+        });
+        let p2 = p.clone();
+        p.action("exercise", move |_| -> Result<Value, RpcError> {
+            let inp = p2.input_with(json!({
+                "text": "hello",
+                "chat": "dm",
+                "from": "alice",
+                "files": []
+            }))?;
+            let req_exp = p2.secret_request(
+                "Sign in",
+                json!([{"name": "plugin.echo-channel.token", "label": "Token", "masked": true}]),
+                Some("5m"),
+            )?;
+            let req_no_exp = p2.secret_request(
+                "Setup",
+                json!([{"name": "plugin.echo-channel.key", "label": "Key"}]),
+                None,
+            )?;
+            let found = p2.secret_get("plugin.echo-channel.token")?;
+            let missing = p2.secret_get("plugin.echo-channel.missing")?;
+            let v1 = p2.secret_set("plugin.echo-channel.state", "blob-1", Some("state bundle"))?;
+            let v2 = p2.secret_set("plugin.echo-channel.state", "blob-2", None)?;
+            let del_hit = p2.secret_delete("plugin.echo-channel.token")?;
+            let del_miss = p2.secret_delete("plugin.echo-channel.missing")?;
+            Ok(json!({
+                "session": inp["session"],
+                "req_exp_status": req_exp["status"],
+                "req_no_exp_status": req_no_exp["status"],
+                "found": found.map(|(val, ver)| json!([val, ver])),
+                "missing": missing,
+                "v1": v1,
+                "v2": v2,
+                "del_hit": del_hit,
+                "del_miss": del_miss,
+            }))
+        });
+
+        let responder: Responder = Arc::new(|method: &str, params: &Value| match method {
+            "input" => Ok(json!({"session": "sess-42"})),
+            "secret/request" => Ok(json!({
+                "status": "stored",
+                "stored": [{"name": params["fields"][0]["name"], "version": 1}]
+            })),
+            "secret/get" => {
+                if params["name"] == "plugin.echo-channel.token" {
+                    Ok(json!({"exists": true, "value": "tok-xyz", "version": 2}))
+                } else {
+                    Ok(json!({"exists": false}))
+                }
+            }
+            "secret/set" => {
+                let ver = if params.get("note").is_some() { 3 } else { 4 };
+                Ok(json!({"name": params["name"], "version": ver}))
+            }
+            "secret/delete" => Ok(json!({
+                "deleted": params["name"] == "plugin.echo-channel.token"
+            })),
+            other => Err(RpcError::new(-32601, format!("unexpected method {other}"))),
+        });
+
+        let req = |id: i64, method: &str, params: Value| {
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        };
+        let out = p.drive([
+            json!({"jsonrpc": "2.0", "method": "hello", "params": {"protocol": 1, "grants": {}}}),
+            req(10, "channel/deliver", json!({
+                "channel": "echo-channel",
+                "fallback": false,
+                "sessions": ["sess-42"],
+                "origin": "session 42 · Demo",
+                "text": "ping",
+                "files": []
+            })),
+            req(11, "action", json!({"action": "exercise"})),
+            json!({"jsonrpc": "2.0", "method": "shutdown", "params": {}}),
+        ], Some(responder));
+
+        assert_eq!(out[0], json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "result": {"delivered": true, "where": "echo-channel: ping"}
+        }));
+        assert_eq!(out[1]["method"], "input");
+        assert_eq!(out[1]["params"]["from"], "alice");
+        assert_eq!(out[2]["method"], "secret/request");
+        assert_eq!(out[2]["params"]["expires"], "5m");
+        assert_eq!(out[3]["method"], "secret/request");
+        assert!(out[3]["params"].get("expires").is_none());
+        assert_eq!(out[4]["method"], "secret/get");
+        assert_eq!(out[4]["params"]["name"], "plugin.echo-channel.token");
+        assert_eq!(out[5]["method"], "secret/get");
+        assert_eq!(out[5]["params"]["name"], "plugin.echo-channel.missing");
+        assert_eq!(out[6]["method"], "secret/set");
+        assert_eq!(out[6]["params"]["note"], "state bundle");
+        assert_eq!(out[7]["method"], "secret/set");
+        assert!(out[7]["params"].get("note").is_none());
+        assert_eq!(out[8]["method"], "secret/delete");
+        assert_eq!(out[9]["method"], "secret/delete");
+        assert_eq!(out[10], json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "result": {
+                "session": "sess-42",
+                "req_exp_status": "stored",
+                "req_no_exp_status": "stored",
+                "found": ["tok-xyz", 2],
+                "missing": null,
+                "v1": 3,
+                "v2": 4,
+                "del_hit": true,
+                "del_miss": false,
+            }
+        }));
     }
 }
