@@ -146,6 +146,7 @@ fn propose_args(
         name: AgentName::new(name).unwrap(),
         title: title.into(),
         reports_to: reports_to.map(str::to_owned),
+        org: None,
         charter: charter.into(),
         model: None,
         effort: None,
@@ -2587,5 +2588,234 @@ fn only_the_owner_sets_subagents_exceed_parent() {
                 .unwrap()
                 .subagents_exceed_parent
         );
+    });
+}
+
+#[test]
+fn owner_agent_put_sets_preserves_updates_and_clears_org() {
+    with_engine_lock(async {
+        let mut h = Harness::start("owner-agent-put-org", &[]).await;
+        let owner_chat = h.owner_chat().await;
+        let put = AgentPutTool(h.shared.clone());
+
+        // Create a new agent with `org: Some("4aDay")`.
+        let mut create_args = propose_args("ops", "Ops", Some("theuth"), "You run production.");
+        create_args.org = Some("4aDay".into());
+        let created = put
+            .call(
+                AgentPutArgs {
+                    agent: create_args,
+                    paused: Some(false),
+                    subagents_exceed_parent: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "{}", created.content);
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.org.as_deref(), Some("4aDay"));
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(disk.contains("org: \"4aDay\"\n"), "{disk}");
+
+        // Edit without `org` (`None`) preserves `"4aDay"`.
+        let kept = put
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Ops Lead", None, "You own production."),
+                    paused: None,
+                    subagents_exceed_parent: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!kept.is_error, "{}", kept.content);
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.title, "Ops Lead");
+        assert_eq!(ops.org.as_deref(), Some("4aDay"));
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(disk.contains("org: \"4aDay\"\n"), "{disk}");
+
+        // Change `org` to `"GSC"`.
+        let mut update_args = propose_args("ops", "Ops Lead", None, "You own production.");
+        update_args.org = Some("GSC".into());
+        let updated = put
+            .call(
+                AgentPutArgs {
+                    agent: update_args,
+                    paused: None,
+                    subagents_exceed_parent: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!updated.is_error, "{}", updated.content);
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.org.as_deref(), Some("GSC"));
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(disk.contains("org: \"GSC\"\n"), "{disk}");
+
+        // Clear `org` with `Some("")`.
+        let mut clear_args = propose_args("ops", "Ops Lead", None, "You own production.");
+        clear_args.org = Some(String::new());
+        let cleared = put
+            .call(
+                AgentPutArgs {
+                    agent: clear_args,
+                    paused: None,
+                    subagents_exceed_parent: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!cleared.is_error, "{}", cleared.content);
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.org, None);
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(!disk.contains("org:"), "{disk}");
+    });
+}
+
+#[test]
+fn theuth_desk_agent_put_edits_org_without_approval() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "theuth-desk-edit-org",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let put = AgentPutTool(h.shared.clone());
+
+        // Root `theuth` desk sets `org` directly without filing a proposal/approval.
+        let mut set_args = propose_args("ops", "Ops", None, "You run production.");
+        set_args.org = Some("4aDay".into());
+        let out = put
+            .call(
+                AgentPutArgs {
+                    agent: set_args,
+                    paused: None,
+                    subagents_exceed_parent: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+        assert!(
+            h.store.delete_proposal("ops").await.unwrap().is_none(),
+            "direct org edit from theuth desk must not file a proposal/approval"
+        );
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.org.as_deref(), Some("4aDay"));
+        assert_eq!(ops.proposed_by, None);
+        assert!(!ops.paused);
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(disk.contains("org: \"4aDay\"\n"), "{disk}");
+
+        // Root `theuth` desk clears `org` with `""`.
+        let mut clear_args = propose_args("ops", "Ops", None, "You run production.");
+        clear_args.org = Some(String::new());
+        let cleared = put
+            .call(
+                AgentPutArgs {
+                    agent: clear_args,
+                    paused: None,
+                    subagents_exceed_parent: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!cleared.is_error, "{}", cleared.content);
+        assert_eq!(h.actor.ask(GetAgent("ops".into())).await.unwrap().org, None);
+    });
+}
+
+#[test]
+fn agent_propose_persists_org_on_paused_proposal() {
+    with_engine_lock(async {
+        let h = Harness::start("propose-org", &[]).await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let mut args = propose_args("scout", "Scout", Some("theuth"), "Investigate leads.");
+        args.org = Some("GSC".into());
+        let proposed = AgentProposeTool(h.shared.clone())
+            .call(args, h.cx(theuth_desk))
+            .await
+            .unwrap();
+        assert!(
+            !proposed.is_error,
+            "agent_propose should succeed: {}",
+            proposed.content
+        );
+        let scout = h.actor.ask(GetAgent("scout".into())).await.unwrap();
+        assert!(scout.paused, "proposed agent must land paused");
+        assert_eq!(scout.proposed_by.as_deref(), Some("agent:theuth"));
+        assert_eq!(scout.org.as_deref(), Some("GSC"));
+
+        let disk = std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap();
+        assert!(disk.contains("org: \"GSC\"\n"), "{disk}");
+    });
+}
+
+#[test]
+fn agents_list_tool_surfaces_org_in_text_and_structured_json() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "agents-list-org",
+            &[
+                (
+                    "alpha",
+                    "---\ntitle: Alpha\norg: \"4aDay\"\nroles: [builder]\n---\nAlpha charter.\n",
+                ),
+                ("beta", "---\ntitle: Beta\n---\nBeta charter.\n"),
+            ],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let out = AgentsListTool
+            .call(AgentsListArgs { all: true }, h.cx(theuth_desk))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        // Text output includes `org: 4aDay` (before `roles:`) for tagged agents and omits it for untagged ones.
+        let alpha_line = out
+            .content
+            .lines()
+            .find(|l| l.starts_with("alpha "))
+            .expect("alpha line missing");
+        assert!(
+            alpha_line.contains(" org: 4aDay roles: builder"),
+            "{alpha_line}"
+        );
+        let beta_line = out
+            .content
+            .lines()
+            .find(|l| l.starts_with("beta "))
+            .expect("beta line missing");
+        assert!(!beta_line.contains("org:"), "{beta_line}");
+
+        // Structured JSON includes `"org": "4aDay"` when set and `"org": null` when absent.
+        let rows = out.structured.unwrap();
+        let arr = rows.as_array().unwrap();
+        let alpha_row = arr
+            .iter()
+            .find(|r| r["name"] == "alpha")
+            .expect("alpha structured row missing");
+        assert_eq!(alpha_row["org"], serde_json::json!("4aDay"));
+        let beta_row = arr
+            .iter()
+            .find(|r| r["name"] == "beta")
+            .expect("beta structured row missing");
+        assert_eq!(beta_row.get("org"), Some(&serde_json::Value::Null));
     });
 }
