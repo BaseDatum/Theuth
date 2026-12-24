@@ -1,4 +1,4 @@
-//! Where Microsoft 365 bearer tokens come from: the [`TokenSource`] trait and the three resources
+//! Where Microsoft 365 bearer tokens come from: the [`TokenSource`] trait and the resources
 //! Outlook on the web holds tokens for. Tokens live in memory only; no type here implements
 //! `Display`/`Debug` over a token value.
 
@@ -64,6 +64,16 @@ pub enum TokenError {
     /// Anything else (timeout, malformed answer, ...).
     #[error("{0}")]
     Other(String),
+    /// A sign-in failed and is latched ([`crate::latch`], fix plan F5/F6): the engine publishes
+    /// nothing until `retry_after_s` passes (`None`: until the user signs in explicitly). Final for
+    /// the agent: its text says not to call Microsoft 365 tools again now.
+    #[error("{}", crate::latch::signin_failed_message(.reason))]
+    SigninFailed {
+        /// What failed, for the user (never a token).
+        reason: String,
+        /// Seconds until a call may try again on its own; `None` = only an explicit sign-in.
+        retry_after_s: Option<u64>,
+    },
 }
 
 /// A source of bearer tokens per [`Resource`]. Implementations cache; `invalidate` drops the

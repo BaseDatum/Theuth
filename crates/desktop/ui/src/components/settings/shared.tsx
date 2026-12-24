@@ -14,8 +14,9 @@ import type { SyncResult } from "@/rpc/bindings/method.agent.output"
 import { connectionOfApi, useConnection } from '@/store/connection'
 
 /** The one connected / logged-in / online indicator of every settings pane: green on, faint grey off. */
-export function Dot({ on }: { on: boolean }) {
-  return <span className={`inline-block size-2 shrink-0 rounded-full ${on ? 'bg-success' : 'bg-fg-tertiary/40'}`} />
+/** A status dot: green when `on`, red when `fail` (a failure only the user can clear), else grey. */
+export function Dot({ on, fail = false }: { on: boolean; fail?: boolean }) {
+  return <span className={`inline-block size-2 shrink-0 rounded-full ${on ? 'bg-success' : fail ? 'bg-destructive' : 'bg-fg-tertiary/40'}`} />
 }
 
 /**

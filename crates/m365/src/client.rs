@@ -16,6 +16,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use url::Url;
 
+use crate::backend::{AuthedRequest, BackendKind, Family, M365Backend, Route, TokenBackend};
 use crate::token::{Resource, TokenError, TokenSource};
 
 /// Default Microsoft Graph API root.
@@ -55,7 +56,16 @@ fn known_hosts(res: Resource) -> &'static [&'static str] {
 pub enum GraphError {
     /// No token.
     #[error(transparent)]
-    Token(#[from] TokenError),
+    Token(TokenError),
+    /// The sign-in failed or is missing and only the user can fix it (fix plan F6): tools pass
+    /// this on verbatim and must not call Microsoft 365 again until the user signed in.
+    #[error("{}", crate::latch::signin_failed_message(.reason))]
+    SignInRequired {
+        /// Why, in words the user can act on.
+        reason: String,
+        /// The agent must not retry on its own (always `true` today).
+        do_not_retry: bool,
+    },
     /// Microsoft answered with an error status.
     #[error("Microsoft 365 answered {status}{}: {message}", code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
     Http {
@@ -68,6 +78,15 @@ pub enum GraphError {
         /// `request-id` header (or `error.innerError.request-id`), for support.
         request_id: Option<String>,
     },
+    /// The installed sign-in does not reach `resource` (the direct sign-in covers Microsoft Graph
+    /// only); nothing was sent.
+    #[error(
+        "the {resource} service is not reachable with theuth's direct Microsoft 365 sign-in (it covers Microsoft Graph only)"
+    )]
+    Unserved {
+        /// The resource the call needed.
+        resource: Resource,
+    },
     /// Network failure, refused URL, unreadable body.
     #[error("{0}")]
     Other(String),
@@ -77,6 +96,18 @@ pub enum GraphError {
         /// The `Retry-After` Microsoft sent, in seconds.
         retry_after_s: u64,
     },
+}
+
+impl From<TokenError> for GraphError {
+    fn from(e: TokenError) -> Self {
+        match e {
+            TokenError::SigninFailed { reason, .. } => Self::SignInRequired {
+                reason,
+                do_not_retry: true,
+            },
+            e => Self::Token(e),
+        }
+    }
 }
 
 impl GraphError {
@@ -109,6 +140,17 @@ impl GraphError {
                 "Could not get a Microsoft 365 token: {why}. Open the theuth desktop app and sign in to \
                  Microsoft 365 when prompted, then retry."
             ),
+            // `From<TokenError>` turns this into `SignInRequired`; kept for a hand-built value.
+            Self::Token(e @ TokenError::SigninFailed { .. }) => e.to_string(),
+            Self::SignInRequired { reason, .. } => crate::latch::signin_failed_message(reason),
+            Self::Unserved { resource } => format!(
+                "This part of Microsoft 365 needs the {resource} service, which theuth's direct \
+                 Microsoft 365 sign-in does not reach (it covers Microsoft Graph only; this is not a \
+                 sign-in problem, signing in again will not help). To use it, the user can switch \
+                 the sign-in method to the theuth desktop app's browser sign-in in theuth Settings › \
+                 Integrations › Microsoft 365; otherwise tell the user it is not available with the \
+                 direct sign-in."
+            ),
             Self::Http {
                 status: 401, code, ..
             } => format!(
@@ -122,10 +164,10 @@ impl GraphError {
                 message,
                 ..
             } => format!(
-                "Microsoft 365 refused this request{}: {message}. The sign-in Outlook on the web \
-                 uses does not carry permission for it (this is not a sign-in problem; signing in \
-                 again will not help). Tell the user this part of Microsoft 365 is not available \
-                 to theuth for this account.",
+                "Microsoft 365 refused this request{}: {message}. The Microsoft 365 sign-in theuth \
+                 uses (named above) does not carry permission for it (this is not a \
+                 sign-in problem; signing in again will not help). Tell the user this part of \
+                 Microsoft 365 is not available to theuth for this account.",
                 code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
             ),
             Self::Http {
@@ -167,12 +209,16 @@ pub struct Paged {
     pub truncated: bool,
 }
 
-/// Authenticated client for Graph, Outlook REST and presence. Cheap to share (`Arc`).
+/// Authenticated client for Graph, Outlook REST and presence. Cheap to share (`Arc`). The wire
+/// half (attaching the credential, sending) is the [`M365Backend`]'s; everything policy-shaped
+/// stays here.
 pub struct GraphClient {
-    http: reqwest::Client,
     /// Per-resource concurrency cap ([`MAX_CONCURRENT`]): the OWA token shares Exchange's
     /// per-mailbox budget with the user's own Outlook tab.
     limits: [tokio::sync::Semaphore; 4],
+    backend: Arc<dyn M365Backend>,
+    /// What [`Self::route`] answers for (the backend's kind unless [`Self::with_kind`] says).
+    kind: BackendKind,
     tokens: Arc<dyn TokenSource>,
     graph_base: Url,
     outlook_base: Url,
@@ -194,21 +240,68 @@ impl GraphClient {
     /// When a base is not an absolute URL (a programming or config error caught at startup).
     #[must_use]
     pub fn with_base(tokens: Arc<dyn TokenSource>, graph_base: &str, outlook_base: &str) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(15))
-            .user_agent(format!("theuth-m365/{}", platform::version::get()))
-            .build()
-            .expect("reqwest client");
+        let backend: Arc<dyn M365Backend> = Arc::new(TokenBackend::new(tokens.clone()));
+        Self::with_parts(backend, tokens, graph_base, outlook_base)
+    }
+
+    /// On `backend`, which also hands out raw tokens ([`Self::tokens`]): the browser backend
+    /// ([`TokenBackend`]) or [`DirectBackend`](crate::backend::DirectBackend).
+    #[must_use]
+    pub fn with_backend<B>(backend: Arc<B>, graph_base: &str, outlook_base: &str) -> Self
+    where
+        B: M365Backend + TokenSource + 'static,
+    {
+        let tokens: Arc<dyn TokenSource> = backend.clone();
+        Self::with_parts(backend, tokens, graph_base, outlook_base)
+    }
+
+    /// On `backend` with `tokens` as the raw-token source ([`Self::tokens`]).
+    ///
+    /// # Panics
+    /// When a base is not an absolute URL.
+    #[must_use]
+    pub fn with_parts(
+        backend: Arc<dyn M365Backend>,
+        tokens: Arc<dyn TokenSource>,
+        graph_base: &str,
+        outlook_base: &str,
+    ) -> Self {
         Self {
-            http,
             limits: std::array::from_fn(|_| tokio::sync::Semaphore::new(MAX_CONCURRENT)),
+            kind: backend.kind(),
+            backend,
             tokens,
             graph_base: base_url(graph_base),
             outlook_base: base_url(outlook_base),
             presence_base: base_url(PRESENCE_BASE),
             teams_base: base_url(TEAMS_BASE),
         }
+    }
+
+    /// Route as backend `kind` would, keeping the token source (tests of the Graph routes on a
+    /// fixed token).
+    #[must_use]
+    pub fn with_kind(mut self, kind: BackendKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The backend kind this client routes for.
+    #[must_use]
+    pub fn kind(&self) -> BackendKind {
+        self.kind
+    }
+
+    /// Which API serves `family` on this client (design 255 §6.2).
+    #[must_use]
+    pub fn route(&self, family: Family) -> Route {
+        self.kind.route(family)
+    }
+
+    /// The backend (status, scopes).
+    #[must_use]
+    pub fn backend(&self) -> &Arc<dyn M365Backend> {
+        &self.backend
     }
 
     /// Use `presence_base` for [`Resource::Presence`] (tests, other clouds).
@@ -480,22 +573,19 @@ impl GraphClient {
         let mut throttled = 0;
         let eventual = needs_eventual(&url);
         let log_path = redact_path(url.path());
+        if !self.backend.resources().contains(&res) {
+            return Err(crate::backend::direct::direct_unavailable(res));
+        }
         let _permit = self.limits[res_index(res)]
             .acquire()
             .await
             .map_err(|_| GraphError::Other("the Microsoft 365 client is shutting down".into()))?;
         loop {
-            let token = self.tokens.token(res).await?;
             let mut headers = HeaderMap::new();
             headers.insert(
                 reqwest::header::ACCEPT,
                 HeaderValue::from_str(accept).unwrap_or_else(|_| HeaderValue::from_static("*/*")),
             );
-            let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                GraphError::Token(TokenError::Other("the captured token is malformed".into()))
-            })?;
-            auth.set_sensitive(true);
-            headers.insert(reqwest::header::AUTHORIZATION, auth);
             // One `Prefer` header, preferences joined with `, ` (Graph convention): UTC times;
             // on Graph, ids that survive folder moves between tool calls; then the caller's.
             let mut prefer = vec!["outlook.timezone=\"UTC\""];
@@ -525,15 +615,19 @@ impl GraphClient {
                     headers.append(k, v);
                 }
             }
-            let mut req = self
-                .http
-                .request(method.clone(), url.clone())
-                .headers(headers);
-            if let Some(b) = body {
-                req = req.json(b);
-            }
             let started = Instant::now();
-            let resp = match req.send().await {
+            let sent = self
+                .backend
+                .send(AuthedRequest {
+                    resource: res,
+                    method: method.clone(),
+                    url: url.clone(),
+                    headers,
+                    body,
+                })
+                .await?;
+            let token_scopes = sent.token_scopes;
+            let resp = match sent.outcome {
                 Ok(r) => r,
                 Err(e) => {
                     let e = e.without_url();
@@ -566,8 +660,19 @@ impl GraphClient {
                     "401: invalidating token and retrying once with a new one"
                 );
                 retried_401 = true;
-                self.tokens.invalidate_after_rejection(res, claims);
+                self.backend.invalidate_after_rejection(res, claims);
                 continue;
+            }
+            if status == 401 && self.backend.kind() == BackendKind::Direct {
+                // A fresh token from the stored sign-in was rejected too: only the user can help.
+                let err = http_error(resp).await;
+                tracing::warn!(target: "m365", %res, %method, path = %log_path, error = %err, "401 with a fresh direct sign-in token");
+                return Err(GraphError::SignInRequired {
+                    reason: format!(
+                        "Microsoft 365 rejected the direct sign-in even with a fresh token ({err})"
+                    ),
+                    do_not_retry: true,
+                });
             }
             let retryable = status == 429 || (matches!(status, 503 | 504) && idempotent);
             if retryable {
@@ -595,7 +700,7 @@ impl GraphClient {
             } = &mut err
             {
                 let scopes = if *status == 403 {
-                    crate::token::jwt_scp(&token).unwrap_or_default()
+                    token_scopes.clone().unwrap_or_default()
                 } else {
                     String::new()
                 };
@@ -611,10 +716,24 @@ impl GraphClient {
                     message = %truncate(message, 300),
                     "request failed"
                 );
-                if *status == 403 && !scopes.is_empty() {
-                    message.push_str(&format!(
-                        " (the token Outlook on the web holds for {res} carries: {scopes})"
-                    ));
+                if *status == 403 {
+                    let (signin, holder) = match self.backend.kind() {
+                        BackendKind::Browser => (
+                            "the theuth desktop app's browser sign-in (Outlook on the web)",
+                            "the token Outlook on the web holds",
+                        ),
+                        BackendKind::Direct => (
+                            "theuth's direct Microsoft 365 sign-in",
+                            "the direct sign-in's token",
+                        ),
+                    };
+                    if scopes.is_empty() {
+                        message.push_str(&format!(" (sign-in in use: {signin})"));
+                    } else {
+                        message.push_str(&format!(
+                            " (sign-in in use: {signin}; {holder} for {res} carries: {scopes})"
+                        ));
+                    }
                 }
             }
             return Err(err);
@@ -752,5 +871,130 @@ fn truncate(s: &str, max: usize) -> &str {
     match s.char_indices().nth(max) {
         Some((i, _)) => &s[..i],
         None => s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::backend::{BackendStatus, RawResponse};
+
+    /// A Graph-only backend of `kind` on a fixed token, counting sends.
+    struct GraphOnly {
+        kind: BackendKind,
+        http: reqwest::Client,
+        sends: AtomicUsize,
+    }
+
+    impl GraphOnly {
+        fn new(kind: BackendKind) -> Arc<Self> {
+            Arc::new(Self {
+                kind,
+                http: crate::backend::http_client(),
+                sends: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl M365Backend for GraphOnly {
+        fn kind(&self) -> BackendKind {
+            self.kind
+        }
+        fn resources(&self) -> &'static [Resource] {
+            &[Resource::Graph]
+        }
+        fn scopes(&self, _: Resource) -> Option<Vec<String>> {
+            None
+        }
+        async fn status(&self) -> BackendStatus {
+            BackendStatus {
+                kind: self.kind,
+                signed_in: true,
+                account: None,
+                scopes: Vec::new(),
+                latched: None,
+                detail: None,
+            }
+        }
+        async fn send(&self, req: AuthedRequest<'_>) -> Result<RawResponse, GraphError> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            crate::backend::send_with_token(&self.http, req, "tok").await
+        }
+        fn invalidate_after_rejection(&self, _: Resource, _: bool) {}
+    }
+
+    #[async_trait::async_trait]
+    impl TokenSource for GraphOnly {
+        async fn token(&self, _: Resource) -> Result<String, TokenError> {
+            Ok("tok".into())
+        }
+        fn invalidate(&self, _: Resource) {}
+    }
+
+    #[tokio::test]
+    async fn a_resource_the_backend_does_not_serve_is_unserved_and_nothing_is_sent() {
+        let b = GraphOnly::new(BackendKind::Direct);
+        let c = GraphClient::with_backend(b.clone(), GRAPH_BASE, OUTLOOK_BASE);
+        let err = c
+            .get_json(Resource::Outlook, "/me/messages")
+            .await
+            .expect_err("outlook on a graph-only backend");
+        assert!(matches!(
+            err,
+            GraphError::Unserved {
+                resource: Resource::Outlook
+            }
+        ));
+        let msg = err.user_message();
+        assert!(!msg.contains("Outlook on the web"), "{msg}");
+        assert!(
+            msg.contains("Settings › Integrations › Microsoft 365"),
+            "{msg}"
+        );
+        assert_eq!(b.sends.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_401_on_the_direct_backend_asks_the_user_to_sign_in() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let b = GraphOnly::new(BackendKind::Direct);
+        let c = GraphClient::with_backend(b.clone(), &server.uri(), &server.uri());
+        let err = c.get_json(Resource::Graph, "/me").await.expect_err("401");
+        assert!(
+            matches!(
+                err,
+                GraphError::SignInRequired {
+                    do_not_retry: true,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(b.sends.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn with_kind_changes_the_routes_and_keeps_the_backend() {
+        let c = GraphClient::with_backend(
+            GraphOnly::new(BackendKind::Browser),
+            GRAPH_BASE,
+            OUTLOOK_BASE,
+        );
+        assert_eq!(c.route(Family::Mail), Route::OutlookRest);
+        let c = c.with_kind(BackendKind::Direct);
+        assert_eq!(c.kind(), BackendKind::Direct);
+        assert_eq!(c.route(Family::Mail), Route::Graph);
+        assert_eq!(c.backend().kind(), BackendKind::Browser);
     }
 }

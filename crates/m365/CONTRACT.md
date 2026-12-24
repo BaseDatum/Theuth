@@ -1,19 +1,36 @@
 # crates/m365 — contract
 
-Read-only Microsoft 365 tools for agents. No app registration: the theuth desktop app loads
-Outlook on the web in a hidden web view, the user's SSO signs it in (the window is shown only
-when interaction is needed), and the desktop captures the bearer tokens OWA itself sends to
-Microsoft Graph, Outlook REST and Teams presence. Tokens live in memory only — never on disk,
-in logs, transcripts or tool output.
+Microsoft 365 tools for agents: read tools for calendar, people, mail, files and Teams, and,
+when the owner turns write access on (`m365.writes`), seven write tools that draft, send, reply,
+forward, create events, answer invitations and post to Teams chats (§3.1). Two ways to sign in,
+chosen in Settings › Integrations › Microsoft 365 (`m365.backend`, §7):
+
+- **browser** (default): no app registration. The theuth desktop app loads Outlook on the web in
+  a hidden web view, the user's SSO signs it in (the window is shown only when interaction is
+  needed), and the desktop captures the bearer tokens OWA itself sends to Microsoft Graph,
+  Outlook REST and Teams presence. These tokens live in memory only — never on disk, in logs,
+  transcripts or tool output.
+- **direct**: theuth signs in itself (OAuth 2.0 authorization code + PKCE, loopback redirect, the
+  system browser) as the public client "Microsoft Graph Command Line Tools"
+  (`14d82eec-204b-4c2f-b7e8-296a70dab67e`), which the tenant admin approved. Microsoft Graph
+  only; the refresh token is kept in theuth's encrypted vault, access tokens in memory.
+
+Neither backend ever starts an interactive sign-in on its own: after a failed sign-in the engine
+latches (§7.3) and only the user's press (Settings, the Attention item) signs in again.
 
 This file is the contract every m365 lane codes to. Changes after the skeleton commit are
-additive only.
+additive only (design 255 changed the scope from read-only to "read + gated writes", the owner's
+2026-12-17 choice).
 
 ## 1. Tokens (`src/token.rs`)
 
 ```rust
 pub enum Resource { Graph, Outlook, Presence, Teams }   // serde: "graph" | "outlook" | "presence" | "teams"
-pub enum TokenError { NotSignedIn(String), NoHost, Unavailable(Resource), Other(String) }
+pub enum TokenError {
+    NotSignedIn(String), NoHost, Unavailable(Resource), Other(String),
+    // additive (fix plan F5/F6): a latched sign-in failure; final for the agent (§7.3)
+    SigninFailed { reason: String, retry_after_s: Option<u64> },
+}
 #[async_trait] pub trait TokenSource: Send + Sync {
     async fn token(&self, resource: Resource) -> Result<String, TokenError>;   // no "Bearer " prefix
     fn invalidate(&self, resource: Resource);
@@ -32,7 +49,8 @@ pub fn audience_match(resource: Resource, aud: &str) -> AudienceMatch; // Matche
 unknown audience is accepted, only one naming another of our resources is refused.
 
 The engine's implementation is `host::EngineTokenSource` (§4). Tests implement `TokenSource`
-with a fixed token.
+with a fixed token. Since design 255 a `TokenSource` reaches the client through the backend seam
+(§7.1): `TokenBackend<T: TokenSource>` adapts it, unchanged on the wire.
 
 ## 2. Client (`src/client.rs`)
 
@@ -59,7 +77,25 @@ pub enum GraphError {
     Throttled { retry_after_s: u64 },   // Retry-After > 30 s
 }
 impl GraphError { pub fn status(&self) -> Option<u16>; pub fn user_message(&self) -> String; }
+
+// additive (design 255 §6.2): which API a tool family uses on the client's backend
+impl GraphClient { pub fn route(&self, family: Family) -> Route; }
+pub enum Route { Graph, OutlookRest }
+pub enum Family { Mail, Calendar, PeopleSearch, Presence, TeamsFiles, Transcripts }
 ```
+
+Routes per backend (`BackendKind::route`): browser → `OutlookRest` for `Mail`, `Calendar` and
+`PeopleSearch` (Outlook on the web's Graph token carries no `Mail.*` / `Calendars.*` scope),
+`Graph` for the rest; direct → `Graph` for every family (`/me/messages`, `/me/mailFolders`,
+`/me/calendarView`, `/me/events`, `/me/people`, `/users`, `POST
+/communications/getPresencesByUserId`, `/me/onlineMeetings/{id}/transcripts`). Each family
+normalises both routes to the same tool output, plus a `backend` field (`"browser"` |
+`"direct"`): ids from one backend are not valid on the other.
+
+A `GraphError::Token(TokenError::SigninFailed { .. })` is final: `user_message` says not to call
+Microsoft 365 tools again now and names Settings › Integrations › Microsoft 365, and
+`tools::finish` adds `structured: {"error": "m365_signin_failed", "retryable": false,
+"retry_after_s": N | null}`.
 
 Bases are API roots: `https://graph.microsoft.com/v1.0`, `https://outlook.office.com/api/v2.0`,
 `https://presence.teams.microsoft.com`, `https://substrate.office.com` (Teams). A relative `path`
@@ -128,7 +164,7 @@ pub struct FooTool;
 #[async_trait]
 impl tools::Tool for FooTool {
     const NAME: &'static str = "m365_foo";
-    const RISK: Risk = Risk::ReadOnly;                              // every m365 tool is read-only
+    const RISK: Risk = Risk::ReadOnly;                              // read tools; write tools: §3.1
     const RETURNS: &'static str = "dict";
     const CONSUMES_SECRETS: bool = false;
     type Args = FooArgs;
@@ -157,6 +193,29 @@ the model how to narrow. Errors say what the user must do (`GraphError::user_mes
 Tool names start with `m365_` (`m365_calendar_view`, `m365_person`, `m365_meeting_*`, ...); the
 `m365` tool category covers the prefix.
 
+### 3.1 Write tools (design 255 §3, §4)
+
+Registered only while `m365.writes` is on (`tools::apply_writes(&registry, writes,
+always_ask_sends)`, at the plugin's start and live from `m365_writes_set`; `tools::write_tools()`,
+`tools::WRITE_TOOLS`, `tools::SEND_TOOLS`). They work on both backends, each on its route (§2).
+
+| Tool | Risk | Approval card |
+|---|---|---|
+| `m365_mail_draft` | `Mutating` | none (like `mail_draft`) |
+| `m365_mail_send` | `Destructive`, `APPROVAL_PREVIEW` | from, recipients, subject, attachments, body (first 400 chars) |
+| `m365_mail_reply` (`reply_all`, `draft` default **true**) | `Destructive`, preview | mode, from, recipients, subject, attachments |
+| `m365_mail_forward` (`draft` default **true**) | `Destructive`, preview | mode, from, recipients, subject, attachments |
+| `m365_calendar_create_event` | `Destructive`, preview | subject, when, attendees ("No invitations (only your calendar)"), teams_meeting, calendar |
+| `m365_calendar_respond` | `Destructive`, preview | event, organizer, when, response, comment, send_response |
+| `m365_chat_send` | `Destructive`, preview | chat, text (first 400 chars), importance |
+
+- Every write goes through `post_json` (never resent after a 503/504; a 429 is resent).
+- `tools::SEND_TOOLS` are the six `Destructive` ones. With `m365.always_ask_sends` on (default)
+  they are in the harness-wide `tools.always_ask` (`tools::set_send_always_ask`, the registry's
+  `SetAlwaysAsk { session: None, .. }`), so they ask even under `tools.approvals: false`. Turning
+  writes on adds them to always-ask before registering the tools (fail closed). `mail_*` and
+  `m365_mail_draft` are never forced into always-ask (owner ruling 255 §11.1.3).
+
 ## 4. Engine ↔ desktop token round trip
 
 Engine → desktop requests are events on the engine's wire feed (same shape as
@@ -168,7 +227,10 @@ events are `Exposure::Internal` and carry no token.
 | engine → desktop (event) | topic `m365.token-request` (`wire::M365TokenRequest`) | `{ "type": "M365TokenRequest", "id": "<uuid>", "resource": "graph"\|"outlook"\|"presence"\|"teams", "timeout_ms": 600000, "after_rejection": false, "claims_challenge": false }` |
 | engine → desktop (event) | topic `m365.token-invalidate` (`wire::M365TokenInvalidate`) | `{ "type": "M365TokenInvalidate", "resource": "graph" }` |
 | engine → desktop (event) | topic `m365.signin-show` (`wire::M365SigninShow`) | `{ "type": "M365SigninShow", "machine": "Sky's MacBook" \| null }` — raise and focus the sign-in window (ignore when `machine` names another machine) |
+| engine → desktop (event, additive) | topic `m365.token-cancel` (`wire::M365TokenCancel`) | `{ "type": "M365TokenCancel", "id": "<uuid>", "resource": "outlook" }` — the tool call that made request `id` was dropped (fix plan F8): drop its waiter; stop the load when nothing waits and the window is hidden |
+| engine → listeners (event, additive) | topic `m365.signed-in` (`wire::M365SignedIn`) | `{ "type": "M365SignedIn" }` — the user signed in explicitly and the latch was lifted (§7.3); re-read `m365_status` |
 | desktop → engine (RPC, owner) | `m365_signin_show(machine?) -> bool` | the Attention item's "Show sign-in window" action; publishes `m365.signin-show` |
+| desktop → engine (RPC, owner, additive) | `m365_signin_reset() -> bool` | the desktop calls it from its explicit sign-in entry points (Settings Sign in, Switch account, the Inbox action): lifts the latch, drops the timed-out Attention item, publishes `m365.signed-in` |
 | desktop → engine (RPC, owner) | `m365_token_answer(id, answer) -> bool` | `answer` is one of `{ "kind": "claimed", "client": "<install id>" }`, `{ "kind": "signin_required", "machine": "<host name>" }`, `{ "kind": "token", "token": "<jwt>", "expires_at_ms": 1800000000000, "origin": "https://graph.microsoft.com", "account": "<tid>:<oid>" }`, `{ "kind": "failed", "error": "not_signed_in"\|"unavailable"\|"other", "message": "..." }` |
 
 Semantics (`host.rs`):
@@ -235,9 +297,11 @@ message), timeouts. Never the token.
 
 ### 4.3 Non-goals
 
-Header capture only, memory only. The desktop never scrapes MSAL's localStorage cache (MSAL v4
-encrypts it) and nobody replays refresh tokens (SPA refresh tokens need a spoofed `Origin`, die
-after 24 h, and would put a long-lived credential on disk). No device-code fallback by default.
+Browser backend: header capture only, memory only. The desktop never scrapes MSAL's localStorage
+cache (MSAL v4 encrypts it) and nobody replays OWA's refresh tokens (SPA refresh tokens need a
+spoofed `Origin`, die after 24 h, and would put a long-lived credential on disk). No device-code
+fallback. (The direct backend's refresh token is its own, from its own sign-in, kept in the vault:
+§7.2.)
 
 ## 5. Wiring and config
 
@@ -245,14 +309,29 @@ after 24 h, and would put a long-lived credential on disk). No device-code fallb
   engine plugin lists and `m365::rpc_module` in the RPC composition behind it. iOS
   (`desktop/src/ios_engine.rs`) does not include it.
 - Config section `m365:` (all optional): `enabled` (default `true`), `graph_base`,
-  `outlook_base`, `signin_wait_secs` (default 600).
+  `outlook_base`, `signin_wait_secs` (default 600), and (design 255 §8):
+
+  ```yaml
+  m365:
+    backend: browser          # browser | direct
+    writes: false             # registers the write tools (§3.1)
+    always_ask_sends: true    # tools::SEND_TOOLS in tools.always_ask
+    direct:
+      tenant_id: null         # null: the "organizations" authority
+      scopes: null            # null: the default set for the current `writes` (§7.2)
+  ```
+
+  `M365Config { backend: BackendKind, writes: bool, always_ask_sends: bool, direct: DirectConfig
+  { tenant_id: Option<String>, scopes: Option<Vec<String>> }, .. }`. The plugin keeps the live copy
+  (`m365::config()`, `m365::update_config`); Settings writes single keys with
+  `runtime::write_config_value` and applies them live (§7.4), with no restart.
 
 ## 6. Desktop side (`crates/desktop/src/m365`)
 
 - Served by the desktop **shell in Rust**, not the UI: it opens its own owner WebSocket to the
   **local engine only** (`launch::Launch::peek`, the engine this app launched or found on this
-  machine), `subscribe_topics(["m365.token-request", "m365.token-invalidate", "m365.signin-show"])`,
-  and answers `m365_token_answer` on that socket. Reconnects with backoff (1 s doubling to 30 s) and
+  machine), `subscribe_topics(["m365.token-request", "m365.token-invalidate", "m365.signin-show",
+  "m365.token-cancel"])`, and answers `m365_token_answer` on that socket. Reconnects with backoff (1 s doubling to 30 s) and
   subscribes again after an engine restart. An engine the UI is linked to on another machine gets no
   answer from this app (→ `NoHost` there). Tokens never pass through the UI's JavaScript.
 - Answers: a usable cached token of its page's current load → `token` at once. Otherwise `claimed`
@@ -288,6 +367,30 @@ after 24 h, and would put a long-lived credential on disk). No device-code fallb
     not see worker or service-worker fetches, so the script refuses service-worker registration in
     this window (and removes existing ones): OWA then calls its APIs from the page. A token OWA sends
     only from a dedicated Worker is not seen there (`unavailable`).
+- Sign-in loop guards (fix plan F1–F4, F7, F8):
+  - **Navigation (F1).** A top-level https page outside the pinned Outlook/Teams pages loads only while a
+    sign-in is in progress, when it follows the site's own page while a request waits or the window is
+    visible (an IdP reached by server redirect), or when its origin is a learned IdP origin (one visited
+    during a sign-in that stored a token; process lifetime, cleared by Switch account and Sign out).
+    Plain http pages are always refused. IdP hops are logged as origin + path, never the query.
+  - **Loop stop (F2).** The second refusal of one origin within a load, or the third refusal within
+    30 s, stops the sign-in: the broker is blocked with "Microsoft 365 sign-in was redirected to
+    <host>, which theuth's sign-in window could not follow. Open theuth Settings › Integrations ›
+    Microsoft 365 and press Sign in.", the window is hidden and unloaded.
+  - **No system browser for refused loads (F3).** Only a page's `window.open` to another site opens in
+    the system browser, at most once per origin and three times in total per 60 s.
+  - **Explicit-only unblock (F4).** A block is lifted only by Settings Sign in, Switch account or the
+    Inbox action; each also calls the engine RPC `m365_signin_reset` (params `[]`). An automatic prompt
+    never lifts it.
+  - **OAuth error redirects (F7).** `error` / `error_description` in a committed top-level URL's query
+    or fragment stop the sign-in with "Microsoft sign-in returned <error>: AADSTSnnnn"
+    (`interaction_required`, `login_required`, `consent_required` excepted).
+  - **Cancel (F8).** `m365.token-cancel { id }` drops that request's waiter without an answer and unloads
+    the window when nothing else waits and it is hidden.
+  - **Status.** The desktop's `m365_status` / `m365-status` payload carries `error: string | null` (the
+    block reason) and `blocked_until_sign_in: bool`; Settings › Integrations › Microsoft 365 shows them
+    with a red dot.
+  - Not done: detecting an IdP's 403 page by its content (needs a security review).
 - Non-goals: no MSAL localStorage scraping, no refresh-token replay, nothing written to disk but the
   window's cookies (its own data store).
 - Config: none needed. `THEUTH_M365_OWA_URL` (environment of the desktop app) may pick another Outlook
@@ -302,3 +405,84 @@ after 24 h, and would put a long-lived credential on disk). No device-code fallb
   each window has its own load epoch, prompt, give-up and idle unload. `m365.signin-show` shows the
   window(s) a request waits on (Outlook when none). OWA's own search token is **not** offered as
   `teams` (unverified inference in TEAMS-TOKENS.md §2).
+
+## 7. Backends, latch and Settings (design 255 §6–§8, owner rulings §11.1)
+
+### 7.1 The seam (`src/backend/`)
+
+```rust
+pub enum BackendKind { Browser, Direct }            // serde: "browser" | "direct"; as_str(), route(Family)
+#[async_trait] pub trait M365Backend: Send + Sync {
+    fn kind(&self) -> BackendKind;
+    fn resources(&self) -> &'static [Resource];      // browser: Graph, Outlook, Presence, Teams; direct: Graph
+    fn scopes(&self, resource: Resource) -> Option<Vec<String>>;   // granted delegated scopes, when known
+    async fn status(&self) -> BackendStatus;         // Settings and m365_status
+    async fn send(&self, req: AuthedRequest<'_>) -> Result<RawResponse, GraphError>;   // one authenticated exchange
+    fn invalidate_after_rejection(&self, resource: Resource, claims_challenge: bool);
+}
+pub struct BackendStatus {                           // Serialize + JsonSchema; never a token
+    kind: BackendKind, signed_in: bool,
+    account: Option<String>,                         // direct: preferred_username; browser: "<tid>:<oid>"
+    scopes: Vec<String>, latched: Option<LatchInfo>,
+    detail: Option<String>,                          // one sentence: what is missing / what to do
+}
+pub struct LatchInfo { reason: String, since_ms: i64, retry_after_ms: Option<i64> }   // src/latch.rs
+```
+
+`GraphClient` keeps everything policy-shaped (bases, origin pinning, `Prefer`, 401/429/503 rules,
+paging, the per-resource cap) and calls `backend.send` for the wire. `TokenBackend<T: TokenSource>`
+adapts any token source; the browser path through it is byte-for-byte what it was. A resource the
+backend does not serve (Outlook on the direct backend) is `Unavailable`, never a sign-in.
+
+The installed client is swappable: `m365::client_handle()` returns the current one;
+`m365::set_backend(kind)` swaps to the prebuilt client of `kind` and clears the latch. Calls in
+flight finish on the old backend. `m365::status()` is the installed backend's `BackendStatus`.
+
+### 7.2 Direct sign-in (`src/backend/direct.rs`)
+
+- Public client "Microsoft Graph Command Line Tools", client id
+  `14d82eec-204b-4c2f-b7e8-296a70dab67e`; authority
+  `https://login.microsoftonline.com/<m365.direct.tenant_id | "organizations">/oauth2/v2.0`;
+  authorization code + PKCE (S256), loopback redirect on the engine's host, the system browser
+  (5 minutes to finish). Admin consent for the app is granted in the tenant.
+- Scopes (`m365.direct.scopes` overrides): `offline_access`, `User.Read People.Read
+  User.ReadBasic.All Mail.Read Calendars.Read Chat.Read Files.Read.All Sites.Read.All
+  OnlineMeetings.Read OnlineMeetingArtifact.Read.All Presence.Read.All
+  OnlineMeetingTranscript.Read.All OnlineMeetingRecording.Read.All` (transcripts on both backends,
+  ruling §11.1.5); with `m365.writes` also `Mail.ReadWrite Mail.Send Calendars.ReadWrite
+  ChatMessage.Send`. `m365::set_writes(on)` changes the set the **next** sign-in asks for; until
+  then `status().detail` lists the missing scopes.
+- The refresh token lives in theuth's encrypted vault; access tokens in memory until 5 minutes
+  before `exp`. Refresh is silent (`grant_type=refresh_token`, one in flight). A failed refresh
+  (`invalid_grant`, revoked, consent withdrawn) latches and reports `signed_in: false`: the
+  backend **never** opens a browser on its own.
+- `m365::direct_sign_in() -> Result<BackendStatus, GraphError>` (the only interactive path; a
+  newer call cancels an older one; success runs `host::signin_reset`) and
+  `m365::direct_sign_out() -> Result<(), GraphError>` (forgets the vault entry and cached tokens).
+
+### 7.3 Latch (`src/latch.rs`, fix plan F5/F6)
+
+One latch per engine, in front of every backend: after a failed sign-in no acquisition starts
+for 60 s, doubling per consecutive failure up to 15 minutes (or until an explicit sign-in, for
+failures that need the user), and every call answers `TokenError::SigninFailed` at once without
+publishing anything. A success resets it; an explicit sign-in (`m365_signin_reset`, a direct
+sign-in, a backend switch) clears it. `Unavailable` and `NoHost` do not latch.
+
+### 7.4 Settings › Integrations › Microsoft 365 (RPCs, `src/rpc.rs`)
+
+Shown on every client (the direct backend is engine-side); the browser method's Sign in / Switch
+account / Sign out buttons drive the desktop shell's window and show in the desktop app only.
+Settings › Tools › Browser links to it. Owner connections only:
+
+| RPC | Does |
+|---|---|
+| `m365_status() -> M365Settings` | `{ running, backend, writes, always_ask_sends, account: BackendStatus \| null, signing_in, signin_error }` |
+| `m365_backend_set(backend) -> M365Settings` | writes `m365.backend`, `m365::set_backend` (live, clears the latch); starts no sign-in |
+| `m365_writes_set(on) -> M365Settings` | `tools::apply_writes` on the running registry, then writes `m365.writes`, `m365::set_writes` |
+| `m365_always_ask_sends_set(on) -> M365Settings` | `tools::set_send_always_ask`, then writes `m365.always_ask_sends` |
+| `m365_direct_signin() -> M365Settings` | the user's press: starts `m365::direct_sign_in` in the background and answers `signing_in: true`; the outcome shows in `m365_status` (`signin_error` on failure) |
+| `m365_direct_signout() -> M365Settings` | `m365::direct_sign_out` |
+| `m365_signin_reset() -> bool` | §4 |
+
+A setter whose live step fails leaves config.yaml unchanged. No sign-in starts anywhere except
+`m365_direct_signin` and the desktop's own buttons.

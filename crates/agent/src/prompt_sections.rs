@@ -295,7 +295,7 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         ),
         "m365" => (
             "Microsoft 365",
-            "Reading the user's Outlook calendar, people, mail, files and Teams through the desktop app's sign-in.",
+            "Reading the user's Outlook mail, calendar, people, files and Teams, and (when write access is on) drafting and sending mail, creating and answering events, and posting in Teams chats.",
         ),
         "cells" => (
             "User cells",

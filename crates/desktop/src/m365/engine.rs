@@ -1,8 +1,13 @@
 //! The engine ↔ desktop token round trip (crates/m365/CONTRACT.md §4), served by the shell itself: its own
 //! owner WebSocket to the local engine (`launch::Launch::peek`, the token in the URL authorises as owner),
-//! `subscribe_topics(["m365.token-request", "m365.token-invalidate"])`, and `m365_token_answer` on the same
-//! socket. Tokens never pass through the UI's JavaScript, and requests are served with the main window
-//! hidden. Local engine only: an engine the UI is linked to elsewhere gets no answer from here.
+//! `subscribe_topics([TOPICS])`, and `m365_token_answer` on the same socket. Tokens never pass through the
+//! UI's JavaScript, and requests are served with the main window hidden. Local engine only: an engine the
+//! UI is linked to elsewhere gets no answer from here.
+//!
+//! `m365.token-cancel` (fix plan F8, additive): the engine dropped a request (the tool call was cancelled);
+//! its wait ends without an answer and, when nothing else of its site waits and no sign-in is on screen, the
+//! page is unloaded. An explicit sign-in calls the owner RPC `m365_signin_reset` (F5) on the same socket
+//! so the engine lifts its sign-in latch; an older engine without it is logged at debug.
 //!
 //! A request with a usable cached token is answered `token` at once; otherwise `claimed` first (the engine
 //! waits [`CLAIM_WAIT`]), then OWA is (re)loaded and the answer is `token` or `failed` when the wait ends.
@@ -24,11 +29,18 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::broker::{Captured, Failure};
-use super::{Begin, Resource, Site};
+use super::{Begin, Resource};
 
-const TOPICS: [&str; 3] = ["m365.token-request", "m365.token-invalidate", SIGNIN_SHOW];
+const TOPICS: [&str; 4] = [
+    "m365.token-request",
+    "m365.token-invalidate",
+    SIGNIN_SHOW,
+    TOKEN_CANCEL,
+];
 /// The Inbox item's "Show sign-in window" action: raise and focus the window.
 const SIGNIN_SHOW: &str = "m365.signin-show";
+/// The engine dropped a token request (`{ "type": "M365TokenCancel", "id": "<uuid>" }`).
+const TOKEN_CANCEL: &str = "m365.token-cancel";
 /// The engine's claim window (`m365::host::CLAIM_WAIT` is 3 s): the claim must be sent well inside it.
 const CLAIM_WAIT: Duration = Duration::from_secs(3);
 /// How long an RPC answer may take before we stop waiting for its reply.
@@ -42,6 +54,42 @@ const CLIENT: &str = "theuth-desktop";
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move { run(app).await });
+}
+
+/// Ask the engine to lift its sign-in latch (`m365_signin_reset`, fix plan F5): the user asked to sign in.
+/// Without a connection there is no latch to lift here; an engine that predates the RPC answers an error,
+/// logged at debug.
+pub(crate) fn signin_reset<R: Runtime>(app: &AppHandle<R>) {
+    let rpc = app
+        .state::<super::M365>()
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(rpc) = rpc else {
+        tracing::debug!("m365: no engine connection; no sign-in latch to reset");
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let (_, rx) = rpc.call("m365_signin_reset", json!([]));
+        match tokio::time::timeout(RPC_REPLY, rx).await {
+            Ok(Ok(reply)) => match reply.get("error") {
+                None => tracing::info!("m365: the engine's sign-in latch is reset"),
+                Some(err) => {
+                    tracing::debug!(error = %err, "m365: the engine did not reset its sign-in latch")
+                }
+            },
+            Ok(Err(_)) => tracing::debug!("m365: engine connection closed before the latch reset"),
+            Err(_) => tracing::debug!("m365: no reply to the latch reset in time"),
+        }
+    });
+}
+
+fn set_link<R: Runtime>(app: &AppHandle<R>, rpc: Option<Rpc>) {
+    *app.state::<super::M365>()
+        .engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = rpc;
 }
 
 async fn run<R: Runtime>(app: AppHandle<R>) {
@@ -66,7 +114,9 @@ async fn run<R: Runtime>(app: AppHandle<R>) {
             }
             Some(conn) => {
                 said_no_engine = false;
-                match session(&app, &conn.url).await {
+                let ended = session(&app, &conn.url).await;
+                set_link(&app, None);
+                match ended {
                     Ok(true) => {
                         tracing::info!("m365: engine connection closed; reconnecting");
                         backoff = MIN_BACKOFF;
@@ -85,12 +135,14 @@ async fn run<R: Runtime>(app: AppHandle<R>) {
     }
 }
 
-/// JSON-RPC calls on one socket: outgoing frames and the replies they wait for.
+/// JSON-RPC calls on one socket: outgoing frames and the replies they wait for, and the token requests
+/// being served on it (by request id), to cancel.
 #[derive(Clone)]
-struct Rpc {
+pub(super) struct Rpc {
     out: mpsc::UnboundedSender<String>,
     replies: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next: Arc<AtomicU64>,
+    cancels: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
 }
 
 impl Rpc {
@@ -146,6 +198,7 @@ async fn session<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<bool, Stri
         out,
         replies: Arc::default(),
         next: Arc::new(AtomicU64::new(1)),
+        cancels: Arc::default(),
     };
     let (sub_id, mut sub_reply) = rpc.call("subscribe_topics", json!([TOPICS, null, false]));
     let mut subscribed = false;
@@ -160,6 +213,7 @@ async fn session<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<bool, Stri
                     return Err(format!("subscribe_topics: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
                 }
                 subscribed = true;
+                set_link(app, Some(rpc.clone()));
                 tracing::info!("m365: listening for Microsoft 365 token requests from the local engine");
             }
             msg = stream.next() => match msg {
@@ -195,9 +249,30 @@ fn on_frame<R: Runtime>(app: &AppHandle<R>, rpc: &Rpc, sub_id: u64, text: &str) 
         return;
     };
     let event = item.get("event").unwrap_or(item);
-    if item.get("topic").and_then(Value::as_str) == Some(SIGNIN_SHOW) {
+    let topic = item.get("topic").and_then(Value::as_str);
+    if topic == Some(SIGNIN_SHOW) {
         tracing::info!("m365: the engine asks to show the sign-in window (Inbox)");
         super::show_waiting(app, "Inbox › Show sign-in window");
+        return;
+    }
+    if topic == Some(TOKEN_CANCEL)
+        || event.get("type").and_then(Value::as_str) == Some("M365TokenCancel")
+    {
+        let Some(rid) = event.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let cancel = rpc
+            .cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(rid);
+        match cancel {
+            Some(tx) => {
+                tracing::info!(id = %rid, "m365: the engine cancelled the token request");
+                let _ = tx.send(());
+            }
+            None => tracing::debug!(id = %rid, "m365: cancel for a token request not served here"),
+        }
         return;
     }
     match event.get("type").and_then(Value::as_str) {
@@ -222,9 +297,20 @@ fn on_frame<R: Runtime>(app: &AppHandle<R>, rpc: &Rpc, sub_id: u64, text: &str) 
             let after_rejection = ["after_rejection", "claims_challenge"]
                 .iter()
                 .any(|k| event.get(*k).and_then(Value::as_bool).unwrap_or(false));
+            // Registered before the task runs, so a cancel that follows at once is not missed.
+            let rid = id.as_str().unwrap_or_default().to_owned();
+            let (cancel_tx, cancel) = oneshot::channel();
+            rpc.cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(rid.clone(), cancel_tx);
             let (app, rpc) = (app.clone(), rpc.clone());
             tauri::async_runtime::spawn(async move {
-                serve(&app, &rpc, id, resource, timeout, after_rejection).await
+                serve(&app, &rpc, id, resource, timeout, after_rejection, cancel).await;
+                rpc.cancels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&rid);
             });
         }
         Some("M365TokenInvalidate") => {
@@ -268,28 +354,12 @@ fn token_answer(c: &Captured) -> Value {
 }
 
 fn failed_answer(f: &Failure) -> Value {
-    let (error, message) = match f {
-        Failure::NotSignedIn(m) => ("not_signed_in", m.clone()),
-        Failure::Unavailable(r) => (
-            "unavailable",
-            format!(
-                "Signed in to Microsoft 365, but {} never called {} for this account, so theuth has no token for it.",
-                if r.site() == Site::Teams {
-                    "Teams on the web"
-                } else {
-                    "Outlook on the web"
-                },
-                match r {
-                    Resource::Graph => "Microsoft Graph",
-                    Resource::Outlook => "the Outlook REST API",
-                    Resource::Presence => "Teams presence",
-                    Resource::Teams => "Substrate (Teams search and meeting files)",
-                }
-            ),
-        ),
-        Failure::Other(m) => ("other", m.clone()),
+    let error = match f {
+        Failure::NotSignedIn(_) => "not_signed_in",
+        Failure::Unavailable(_) => "unavailable",
+        Failure::Other(_) => "other",
     };
-    json!({ "kind": "failed", "error": error, "message": message })
+    json!({ "kind": "failed", "error": error, "message": f.message() })
 }
 
 async fn serve<R: Runtime>(
@@ -299,6 +369,7 @@ async fn serve<R: Runtime>(
     resource: Resource,
     timeout: Duration,
     after_rejection: bool,
+    mut cancel: oneshot::Receiver<()>,
 ) {
     let rid = id.as_str().unwrap_or_default().to_owned();
     tracing::info!(id = %rid, resource = resource.name(), after_rejection, "m365: token request");
@@ -331,25 +402,37 @@ async fn serve<R: Runtime>(
             if load && let Err(e) = super::load(app, site) {
                 tracing::warn!(?site, error = %e, "m365: could not load the page");
             }
-            let wait = super::finish(app, resource, rx, timeout);
-            tokio::pin!(wait);
-            let mut watching = true;
-            if *shown.borrow_and_update() {
-                signin_required(rpc, &id, &rid, resource);
-            }
-            loop {
-                tokio::select! {
-                    r = &mut wait => break r,
-                    changed = shown.changed(), if watching => match changed {
-                        Ok(()) => {
-                            if *shown.borrow_and_update() {
-                                signin_required(rpc, &id, &rid, resource);
-                            }
-                        }
-                        Err(_) => watching = false,
-                    },
+            // The wait (and its broker receiver) is dropped at the end of this block, so a cancelled
+            // request no longer counts as pending when the page is unloaded below.
+            let outcome = {
+                let wait = super::finish(app, resource, rx, timeout);
+                tokio::pin!(wait);
+                let mut watching = true;
+                if *shown.borrow_and_update() {
+                    signin_required(rpc, &id, &rid, resource);
                 }
-            }
+                loop {
+                    tokio::select! {
+                        r = &mut wait => break Some(r),
+                        Ok(()) = &mut cancel => break None,
+                        changed = shown.changed(), if watching => match changed {
+                            Ok(()) => {
+                                if *shown.borrow_and_update() {
+                                    signin_required(rpc, &id, &rid, resource);
+                                }
+                            }
+                            Err(_) => watching = false,
+                        },
+                    }
+                }
+            };
+            let Some(outcome) = outcome else {
+                // F8: nobody waits for this answer. Stop the load when nothing else of the site waits and
+                // the window is not on screen (the user may be mid-sign-in there).
+                super::unload(app, site, "the engine cancelled the token request");
+                return;
+            };
+            outcome
         }
     };
     let (body, what) = match &answer {
@@ -406,6 +489,14 @@ mod tests {
             "unavailable"
         );
         assert_eq!(failed_answer(&Failure::Other("x".into()))["error"], "other");
+        assert!(
+            failed_answer(&Failure::Unavailable(Resource::Teams))["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(
+                    "Signed in to Microsoft 365, but Teams on the web never called Substrate"
+                )
+        );
     }
 
     #[test]
