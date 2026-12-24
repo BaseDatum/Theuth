@@ -165,6 +165,8 @@ pub enum Msg {
     EffortSet(Option<String>),
     /// Authoritative starring order.
     FavoriteModels(Vec<String>),
+    /// The engine's live model catalog reloaded; refresh the open picker if mounted.
+    CatalogChanged,
     /// Title-model setting.
     TitleModel(Option<ModelInfo>),
     /// Existing generic command failure.
@@ -389,6 +391,20 @@ impl Models {
             },
         );
     }
+    fn refresh_open(&mut self, cx: &mut Cx<'_, '_, Msg>) {
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
+        cx.spawn_request(
+            Lane::Concurrent,
+            Request::ListModels,
+            move |api, _| async move {
+                Msg::Loaded {
+                    serial,
+                    result: api.list_models(None).await.map_err(crate::reason),
+                }
+            },
+        );
+    }
     fn request(request: Request, cx: &mut Cx<'_, '_, Msg>) {
         cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
             let result = async {
@@ -594,7 +610,7 @@ impl Component for Models {
             interests: &[Interest {
                 topic: "agent.events",
                 version: 1,
-                variants: &["FavoriteModelsChanged"],
+                variants: &["FavoriteModelsChanged", "ModelCatalogChanged"],
             }],
             slash: &[
                 ("/model", "[id]", "switch model (picker without id)"),
@@ -618,15 +634,23 @@ impl Component for Models {
         {
             return None;
         }
-        if let Some(AgentEvent::FavoriteModelsChanged { models }) = core.agent {
-            return Some(Msg::FavoriteModels(models.clone()));
+        match core.agent {
+            Some(AgentEvent::FavoriteModelsChanged { models }) => {
+                return Some(Msg::FavoriteModels(models.clone()));
+            }
+            Some(AgentEvent::ModelCatalogChanged { .. }) => {
+                return Some(Msg::CatalogChanged);
+            }
+            _ => {}
         }
-        if event.event()["type"] != "FavoriteModelsChanged" {
+        let kind = event.event()["type"].as_str();
+        if !matches!(kind, Some("FavoriteModelsChanged" | "ModelCatalogChanged")) {
             return None;
         }
         use serde::Deserialize;
         match AgentEvent::deserialize(event.event()).ok()? {
             AgentEvent::FavoriteModelsChanged { models } => Some(Msg::FavoriteModels(models)),
+            AgentEvent::ModelCatalogChanged { .. } => Some(Msg::CatalogChanged),
             _ => None,
         }
     }
@@ -738,24 +762,48 @@ impl Component for Models {
                 if serial != self.serial {
                     return;
                 }
-                let Some((selection, chips)) = self.pending.take() else {
-                    return;
-                };
-                if result.is_ok() {
-                    if cx.core.reasoning {
-                        cx.plain(Plain::Text("\x1b[0m\n".into()));
+                if let Some((selection, chips)) = self.pending.take() {
+                    if result.is_ok() {
+                        if cx.core.reasoning {
+                            cx.plain(Plain::Text("\x1b[0m\n".into()));
+                        }
+                        cx.plain(Plain::TtyRequired("menus need a TTY".into()));
                     }
-                    cx.plain(Plain::TtyRequired("menus need a TTY".into()));
+                    match result {
+                        Ok(items) if items.is_empty() => cx.core(CoreAction::Reject(
+                            "no models: no provider is configured".into(),
+                        )),
+                        Ok(items) => {
+                            self.show(items, selection, chips, cx.core);
+                            cx.focus(FocusClass::Modal);
+                        }
+                        Err(error) => cx.error(error),
+                    }
+                } else if self.menu.is_some()
+                    && let Ok(items) = result
+                {
+                    if let Some(menu) = &mut self.menu {
+                        menu.items = items;
+                        if let Some(provider) = menu.provider.as_deref()
+                            && !menu.items.iter().any(|m| m.provider == provider)
+                        {
+                            menu.provider = None;
+                        }
+                    }
+                    let len = self.rows(cx.core).len();
+                    if let Some(menu) = &mut self.menu {
+                        menu.cursor = menu.cursor.min(len.saturating_sub(1));
+                    }
                 }
-                match result {
-                    Ok(items) if items.is_empty() => cx.core(CoreAction::Reject(
-                        "no models: no provider is configured".into(),
-                    )),
-                    Ok(items) => {
-                        self.show(items, selection, chips, cx.core);
-                        cx.focus(FocusClass::Modal);
-                    }
-                    Err(error) => cx.error(error),
+            }
+            Input::Message(Msg::CatalogChanged) => {
+                let is_harness_picker = cx.core.harness.is_some_and(|h| {
+                    self.menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.selection.noun == h)
+                });
+                if self.menu.is_some() && !is_harness_picker {
+                    self.refresh_open(cx);
                 }
             }
             Input::Message(Msg::Picked { session, pick }) => Self::picked(session, pick, cx),

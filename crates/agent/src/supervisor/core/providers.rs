@@ -319,7 +319,11 @@ impl Agents {
         );
         self.catalog
             .providers()
-            .filter(|p| Catalog::is_bundled(&p.id) || custom.contains(&p.id))
+            .filter(|p| {
+                Catalog::is_bundled(&p.id)
+                    || models::ROUTABLE.contains(&p.id.as_str())
+                    || custom.contains(&p.id)
+            })
             .filter(|p| (self.configured)(Catalog::adapter(&p.id)))
             .filter(|p| !(hide_google && p.id == "google"))
             .collect()
@@ -412,7 +416,7 @@ impl Agents {
             builtin,
             configured,
             // Go lists its models publicly, keyed or not; a login kind or account
-            // refreshes (lists with its key, else resets to the bundled list) anyway.
+            // refreshes (lists with its key, else refreshes from the live models.dev catalog) anyway.
             refreshable: configured || name == "opencode-go" || login_kind.is_some(),
             local: gw.as_ref().is_some_and(|g| g.local()),
             runtime: gw.and_then(|g| g.runtime),
@@ -471,6 +475,16 @@ impl Agents {
                 let _ = a.tell(CatalogChanged(self.catalog.clone())).await;
             }
         }
+        self.catalog_generation = self.catalog_generation.saturating_add(1);
+        let source = models::catalog_live::active_source(&self.rt.data_dir);
+        let fetched_at_ms = models::catalog_live::read_meta(&self.rt.data_dir).fetched_at_ms;
+        self.rt
+            .publish(AgentEvent::ModelCatalogChanged {
+                generation: self.catalog_generation,
+                source,
+                fetched_at_ms,
+            })
+            .await;
     }
 
     /// 177 R2-7: the longest a provider's model listing may take (it runs on
@@ -507,7 +521,7 @@ impl Agents {
         })?
         .map_err(|e| format!("listing {name}'s models: {e}"))?;
         let contexts = crate::local::server_contexts(&g.base_url, &g.key, g.local(), &ids).await;
-        crate::providers::write_models(
+        let res = crate::providers::write_models(
             &self.rt.data_dir,
             name,
             &ids,
@@ -515,14 +529,19 @@ impl Agents {
                 local: g.on_this_machine(),
                 contexts: &contexts,
             },
-        )
+        );
+        if res.is_ok() {
+            self.catalog_refresh.mark_self_write();
+        }
+        res
     }
 
-    /// 162 D3: ask `name`'s model-list endpoint again, merge the ids into
+    /// 162 D3 / 255 D8: ask `name`'s model-list endpoint again, merge the ids into
     /// `models.json` (D4), and reload the catalog and costs' price table. A login
     /// kind or account with an API key lists with it; without one (a subscription
-    /// login) its listed extras are dropped back to the bundled list; a signed-in
-    /// Cursor account lists live (`list_cursor`).
+    /// login) it refreshes from the live `models.dev` catalog and never drops user
+    /// `models.json` entries; a signed-in Cursor account lists live (`list_cursor`),
+    /// and a ChatGPT Codex login lists live (`list_codex`).
     async fn refresh_provider_models(&mut self, name: &str) -> Result<RefreshedModels, String> {
         if let Some(kind) = self.login_kind(name) {
             let key = self.login_kind_key(name);
@@ -542,8 +561,7 @@ impl Agents {
                     return self.refreshed(name, added, removed);
                 }
                 (_, None) => {
-                    let mut reset = self.reset_provider_models(Some(name)).await?;
-                    return reset.pop().ok_or_else(|| format!("no provider {name}"));
+                    return self.refresh_login_provider_from_catalog(name).await;
                 }
                 ("anthropic", Some(_)) => (AdapterKind::Anthropic, "https://api.anthropic.com/v1/"),
                 ("xai", Some(_)) => (AdapterKind::Xai, "https://api.x.ai/v1/"),
@@ -636,6 +654,7 @@ impl Agents {
             &ids,
             crate::providers::Listing::Builtin(&catalog),
         )?;
+        self.catalog_refresh.mark_self_write();
         self.reload_catalog().await;
         self.refreshed(name, added, removed)
     }
@@ -718,6 +737,7 @@ impl Agents {
         for n in &names {
             crate::providers::remove_models(&self.rt.data_dir, n)?;
         }
+        self.catalog_refresh.mark_self_write();
         // A custom provider's models are only its listing: list it again.
         for n in &names {
             if let Some(g) = self.auth.gateway(n)

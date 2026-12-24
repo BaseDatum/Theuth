@@ -569,10 +569,11 @@ use super::*;
     }
 
 
-    /// Feature A/B: every login kind has a built-in row with login and refresh; an
-    /// account instance's row follows its kind and carries its models; without a key
-    /// a refresh (and a reset) drops listed extras back to the bundled list; Cursor
-    /// only reloads.
+    /// Feature A/B & 255 D8: every login kind has a built-in row with login and refresh;
+    /// an account instance's row follows its kind and carries its models; explicit reset
+    /// drops listed extras back to the base catalog while a no-key refresh pulls from the
+    /// live `models.dev` catalog without dropping user `models.json` entries; Cursor only
+    /// reloads.
     #[tokio::test]
     async fn login_kinds_and_accounts_refresh_and_reset() {
         let (_scratch, mut a) = agents().await;
@@ -634,12 +635,62 @@ use super::*;
             (1, &["zz-listed".to_owned()][..])
         );
         assert!(a.catalog.get("anthropic-work/zz-listed").is_none());
-        // No key: a refresh is that reset.
-        listed(&mut a, "anthropic-work");
-        a.reload_catalog().await;
-        let r = a.refresh_provider_models("anthropic-work").await.unwrap();
-        assert_eq!(r.removed, ["zz-listed"]);
-        assert!(a.catalog.get("anthropic-work/zz-listed").is_none());
+        // No key (T-875 / 255 D8): a refresh pulls from the live `models.dev` catalog
+        // without dropping user `models.json` entries.
+        {
+            use wiremock::matchers::method;
+            use wiremock::{Mock, MockServer, ResponseTemplate};
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "anthropic": {
+                        "id": "anthropic",
+                        "name": "Anthropic",
+                        "npm": "@ai-sdk/anthropic",
+                        "env": ["ANTHROPIC_API_KEY"],
+                        "models": {
+                            "claude-opus-5-5": {
+                                "id": "claude-opus-5-5",
+                                "name": "Claude Opus 5.5",
+                                "limit": { "context": 1_000_000, "output": 128_000 },
+                                "cost": { "input": 5.0, "output": 25.0 },
+                                "reasoning": true,
+                                "tool_call": true,
+                                "modalities": { "input": ["text", "image"] }
+                            },
+                            "claude-opus-5-6": {
+                                "id": "claude-opus-5-6",
+                                "name": "Claude Opus 5.6",
+                                "limit": { "context": 1_000_000, "output": 128_000 },
+                                "cost": { "input": 5.0, "output": 25.0 },
+                                "reasoning": true,
+                                "tool_call": true,
+                                "modalities": { "input": ["text", "image"] }
+                            }
+                        }
+                    }
+                })))
+                .mount(&server)
+                .await;
+            a.set_test_catalog_url(Some(server.uri()));
+            listed(&mut a, "anthropic-work");
+            a.reload_catalog().await;
+            let r = a.refresh_provider_models("anthropic-work").await.unwrap();
+            assert!(
+                a.catalog.get("anthropic-work/zz-listed").is_some(),
+                "user models.json entry must not be dropped by subscription refresh"
+            );
+            assert!(
+                a.catalog.get("anthropic-work/claude-opus-5-6").is_some(),
+                "newly fetched models.dev model must appear on the account alias"
+            );
+            assert!(
+                r.added.contains(&"claude-opus-5-6".to_owned()),
+                "added={:?}",
+                r.added
+            );
+            a.set_test_catalog_url(None);
+        }
         // `None` resets every built-in and account row; a custom provider keeps its list.
         listed(&mut a, "anthropic-work");
         a.reload_catalog().await;
