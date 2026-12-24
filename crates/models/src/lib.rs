@@ -7,6 +7,7 @@
 //! [`accelerator`] is the `models.accelerator` knob those users (and the candle engine) read.
 
 pub mod accelerator;
+pub mod catalog_live;
 #[cfg(not(target_os = "ios"))]
 pub mod onnx;
 
@@ -553,7 +554,7 @@ fn is_anthropic_model(provider: &str, m: &Model) -> bool {
 
 /// Fill Anthropic's documented 1-hour cache-write rate (2x base input) when the
 /// catalog lists a 5-minute `cache_write` rate without an explicit `cache_write_1h`.
-fn populate_cache_write_1h(providers: &mut BTreeMap<String, Provider>) {
+pub(crate) fn populate_cache_write_1h(providers: &mut BTreeMap<String, Provider>) {
     for (pid, p) in providers {
         for m in p.models.values_mut() {
             if is_anthropic_model(pid, m)
@@ -605,6 +606,9 @@ impl Catalog {
         accounts: &[(String, String)],
     ) -> Catalog {
         let mut providers = BUNDLED.clone();
+        if let Some(fetched) = catalog_live::load_fetched_overlay(data_dir) {
+            catalog_live::apply_fetched_layer(&mut providers, fetched);
+        }
         let path = data_dir.join("models.json");
         match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str(&text) {
@@ -707,6 +711,19 @@ impl Catalog {
     /// All providers, sorted by id.
     pub fn providers(&self) -> impl Iterator<Item = &Provider> {
         self.providers.values()
+    }
+
+    /// Count of non-alias providers and total models across them.
+    pub fn counts(&self) -> (u32, u32) {
+        let mut providers = 0u32;
+        let mut models = 0u32;
+        for (pid, p) in &self.providers {
+            if !self.aliases.contains_key(pid) {
+                providers = providers.saturating_add(1);
+                models = models.saturating_add(p.models.len() as u32);
+            }
+        }
+        (providers, models)
     }
 
     /// Exact `provider/model` lookup; splits at the first `/`.

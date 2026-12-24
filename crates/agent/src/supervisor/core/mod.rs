@@ -3,6 +3,7 @@
 
 include!("actor.rs");
 include!("approvals.rs");
+include!("catalog_live.rs");
 include!("children.rs");
 include!("children_stop.rs");
 include!("delivery.rs");

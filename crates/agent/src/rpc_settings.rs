@@ -407,6 +407,14 @@ pub trait AgentSettingsApi {
     /// left out of the reply.
     #[method(name = "refresh_all_models")]
     async fn refresh_all_models(&self) -> RpcResult<Vec<RefreshedModels>>;
+    /// 255: read-only status of the live `models.dev` catalog cache (source, last fetched time,
+    /// last error, counts, auto-refresh schedule, and last diff). Never hits the network.
+    #[method(name = "model_catalog_status")]
+    async fn model_catalog_status(&self) -> RpcResult<agent::ModelCatalogStatus>;
+    /// 255: fetch `https://models.dev/api.json` now (conditional GET), persist `<data_dir>/models.dev.json`,
+    /// reload the catalog and cost price table live, and return per-provider additions and removals.
+    #[method(name = "refresh_model_catalog")]
+    async fn refresh_model_catalog(&self) -> RpcResult<agent::ModelCatalogRefreshResult>;
     /// Copy this engine's custom providers (`providers.yaml` rows; `names`: only those) to mesh
     /// engine `to`, whose `apply_providers` upserts them by name. Keys stay here unless
     /// `include_keys` (the vault replicates; the target uses its own copy). A row whose address
@@ -1111,6 +1119,14 @@ impl AgentSettingsApiServer for Server {
 
     async fn refresh_all_models(&self) -> RpcResult<Vec<RefreshedModels>> {
         ask::<Agents, _>(agent::AGENT_ACTOR, agent::RefreshAllModels).await
+    }
+
+    async fn model_catalog_status(&self) -> RpcResult<agent::ModelCatalogStatus> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetModelCatalogStatus).await
+    }
+
+    async fn refresh_model_catalog(&self) -> RpcResult<agent::ModelCatalogRefreshResult> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::RefreshModelCatalog).await
     }
 
     async fn sync_providers(

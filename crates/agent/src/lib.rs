@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 
 /// `agent.auto_archive`: archive chats inactive for a while.
 pub mod auto_archive;
+/// 255: live `models.dev` catalog HTTP fetcher, periodic scheduler, and file watcher.
+pub mod catalog_refresh;
 /// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
 pub mod env_hooks;
 pub mod pathac;
@@ -3763,6 +3765,76 @@ pub struct ResetProviderModels {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RefreshAllModels;
 
+/// `ask` → [`ModelCatalogStatus`]: read-only status of the live `models.dev` catalog cache
+/// and periodic refresh configuration (design 255).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetModelCatalogStatus;
+
+/// `ask` → `Result<ModelCatalogRefreshResult, String>`: fetch `models.dev` now (conditional GET),
+/// persist `<data_dir>/models.dev.json` + metadata, reload the catalog live, and report the diff.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct RefreshModelCatalog;
+
+/// `tell` (internal): `<data_dir>/models.dev.json` or `<data_dir>/models.json` changed on disk;
+/// reload the catalog, cost prices, role models, and live sessions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReloadCatalogFromDisk;
+
+/// `tell` (internal): periodic background `models.dev` fetch finished; reload and record diff.
+#[derive(Clone, Debug)]
+pub struct ApplyPeriodicCatalogRefresh {
+    /// Result of the background HTTP fetch.
+    pub outcome: catalog_refresh::CatalogFetchOutcome,
+}
+
+/// Live `models.dev` catalog status returned by `model_catalog_status` (design 255 §5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ModelCatalogStatus {
+    /// Active base layer beneath user `models.json`: `"fetched"` or `"bundled"`.
+    pub source: models::catalog_live::CatalogSource,
+    /// Last successful fetch or `304 Not Modified` confirmation (Unix ms).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub fetched_at_ms: Option<u64>,
+    /// Last fetch attempt timestamp, whether succeeded or failed (Unix ms).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_attempt_at_ms: Option<u64>,
+    /// Error from the most recent failed refresh; `None` after a successful refresh.
+    pub last_error: Option<String>,
+    /// Timestamp of `last_error` (Unix ms); `None` when `last_error` is `None`.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_error_at_ms: Option<u64>,
+    /// Last HTTP `ETag` stored for conditional GETs.
+    pub etag: Option<String>,
+    /// Number of non-alias providers in the active merged catalog.
+    pub provider_count: u32,
+    /// Number of models across non-alias providers in the active merged catalog.
+    pub model_count: u32,
+    /// Whether periodic background refresh is enabled (`agent.model_catalog.auto_refresh`).
+    pub auto_refresh: bool,
+    /// Configured periodic refresh interval in hours (`0` = disabled).
+    pub refresh_interval_hours: u32,
+    /// Whether a `models.dev` HTTP fetch is currently in flight.
+    pub refreshing: bool,
+    /// Timestamp when a refresh last changed at least one model (Unix ms).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_changed_at_ms: Option<u64>,
+    /// Per-provider additions and removals from the last refresh that changed models.
+    pub last_diff: Vec<models::catalog_live::ProviderCatalogDiff>,
+}
+
+/// Reply of `refresh_model_catalog` (design 255 §5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ModelCatalogRefreshResult {
+    /// Whether upstream delivered a new catalog (`"updated"`) or `"not_modified"`.
+    pub outcome: models::catalog_live::CatalogRefreshOutcome,
+    /// Per-provider additions and removals from this refresh (empty when unchanged).
+    pub diff: Vec<models::catalog_live::ProviderCatalogDiff>,
+    /// Updated catalog status snapshot after the refresh.
+    pub status: ModelCatalogStatus,
+}
+
 /// Reply of [`RefreshProviderModels`]: the row after the refresh and the ids it added or removed.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -5047,6 +5119,20 @@ pub enum AgentEvent {
         /// Canonical model ids, in the order they were starred.
         models: Vec<String>,
     },
+    /// The live model catalog reloaded (255): a `models.dev` fetch, provider refresh,
+    /// or external edit to `models.dev.json` / `models.json` updated the engine's catalog
+    /// and cost table. Global, no session; always delivered to every connected client so
+    /// every open model picker refreshes immediately.
+    ModelCatalogChanged {
+        /// Monotonic catalog reload generation on this engine.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        generation: u64,
+        /// Active base catalog source after the reload (`"fetched"` or `"bundled"`).
+        source: models::catalog_live::CatalogSource,
+        /// When `models.dev` was last fetched (Unix ms); `None` when bundled only.
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+        fetched_at_ms: Option<u64>,
+    },
     /// The owner's master kill switch changed, on this engine or another engine of the mesh.
     /// Global, no session; sent to every connection whatever its session filter.
     PauseAllChanged {
@@ -5484,7 +5570,7 @@ impl wire::WireEvent for AgentEvent {
     fn policy(json: &serde_json::Value) -> wire::EventPolicy {
         let mut policy = wire::EventPolicy::legacy_fields(json);
         match json.get("type").and_then(serde_json::Value::as_str) {
-            Some("PauseAllChanged") => policy.always_wanted = true,
+            Some("PauseAllChanged" | "ModelCatalogChanged") => policy.always_wanted = true,
             Some("SubagentSpawned" | "ObservedChildChanged") => policy.announces_child = true,
             Some("StreamForked") => {
                 policy.announces_child = true;
@@ -5568,6 +5654,7 @@ impl AgentEvent {
             Self::DefaultModelChanged { .. }
             | Self::DefaultEffortChanged { .. }
             | Self::FavoriteModelsChanged { .. }
+            | Self::ModelCatalogChanged { .. }
             | Self::PauseAllChanged { .. } => None,
         }
     }
@@ -5716,6 +5803,8 @@ pub struct AgentConfig {
     pub log: LogConfig,
     /// 155 §3.5: the ACP child stall thresholds (D3).
     pub activity: ActivityConfig,
+    /// 255: live `models.dev` catalog refresh schedule and optional URL override.
+    pub model_catalog: ModelCatalogConfig,
     /// The top-level `surface:` section (design doc 30 §12), filled by
     /// `supervisor::start` — not part of `agent:`.
     #[serde(skip)]
@@ -5781,6 +5870,7 @@ impl Default for AgentConfig {
             memory_default: MemoryDefaultConfig::default(),
             log: LogConfig::default(),
             activity: ActivityConfig::default(),
+            model_catalog: ModelCatalogConfig::default(),
             surface: SurfaceConfig::default(),
             durability: durability::DurabilityConfig::default(),
             advisor: AdvisorConfig::default(),
@@ -5830,6 +5920,49 @@ pub struct BroadcastConfig {
 impl Default for BroadcastConfig {
     fn default() -> Self {
         Self { max_targets: 32 }
+    }
+}
+
+/// `agent.model_catalog`: runtime `models.dev` fetch and refresh schedule (design 255 §4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelCatalogConfig {
+    /// Enable periodic background refresh of `models.dev` (default `true`).
+    pub auto_refresh: bool,
+    /// Hours between automatic conditional GET refreshes (default `24`; `0` = off; clamped to `720`).
+    pub refresh_interval_hours: u32,
+    /// Optional URL override (defaults to [`models::catalog_live::DEFAULT_MODELS_DEV_URL`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Default for ModelCatalogConfig {
+    fn default() -> Self {
+        Self {
+            auto_refresh: true,
+            refresh_interval_hours: 24,
+            url: None,
+        }
+    }
+}
+
+impl ModelCatalogConfig {
+    /// Effective catalog fetch URL.
+    pub fn effective_url(&self) -> &str {
+        self.url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(models::catalog_live::DEFAULT_MODELS_DEV_URL)
+    }
+
+    /// Effective automatic refresh interval; `None` when disabled.
+    pub fn effective_interval(&self) -> Option<std::time::Duration> {
+        if !self.auto_refresh || self.refresh_interval_hours == 0 {
+            return None;
+        }
+        let hours = u64::from(self.refresh_interval_hours.min(720));
+        Some(std::time::Duration::from_secs(hours * 3600))
     }
 }
 

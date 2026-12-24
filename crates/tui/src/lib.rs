@@ -911,6 +911,7 @@ fn print_event(out: &mut impl Write, model: &Model, ev: &UiEvent) {
         UiEvent::Agent(AgentEvent::FavoriteModelsChanged { models }) => {
             writeln!(out, "favorites → {} models", models.len())
         }
+        UiEvent::Agent(AgentEvent::ModelCatalogChanged { .. }) => Ok(()),
         UiEvent::Agent(AgentEvent::DefaultEffortChanged { effort }) => {
             writeln!(
                 out,

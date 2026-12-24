@@ -3066,6 +3066,7 @@ impl Worker {
             | AgentEvent::EffortChanged { .. }
             | AgentEvent::DefaultEffortChanged { .. }
             | AgentEvent::FavoriteModelsChanged { .. }
+            | AgentEvent::ModelCatalogChanged { .. }
             | AgentEvent::PauseAllChanged { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::Harvesting { .. }

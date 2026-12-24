@@ -38,6 +38,7 @@ import {
   runtimeLabel,
 } from '@/components/settings/providers'
 import { copyField } from '@/components/settings/copy/fields'
+import { ModelCatalog } from '@/components/settings/ModelCatalog'
 import { useSettingsMachines } from '@/components/settings/machine-target'
 import { type Action, Dot, Empty, Row, Section, useAction } from '@/components/settings/shared'
 import {
@@ -73,10 +74,11 @@ import type { LoginInfo } from "@/rpc/bindings/method.agent.output"
 import type { ProviderSyncReport, ProviderSyncStatus } from "@/rpc/bindings/method.agent.output"
 import { on } from '@/store/sessions'
 
-/** 188 A6: Settings › Models › Providers — every model provider with its key or login, then the AWS profile Bedrock signs with. */
+/** 188 A6: Settings › Models › Providers — live model catalog, every model provider with its key or login, then the AWS profile Bedrock signs with. */
 export function ModelProviders() {
   return (
     <>
+      <ModelCatalog />
       <ProviderList />
       <Bedrock />
     </>
