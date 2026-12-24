@@ -170,6 +170,7 @@ export function remoteAgents(roster: readonly EngineAgent[], mesh: Mesh, tasks: 
         title: r.file.title || r.file.name,
         engineName: engineName(mesh, r.engine),
         reportsTo: r.file.reports_to,
+        org: r.file.org?.trim() || null,
         status: e && !e.online ? 'offline' : r.file.paused ? 'paused' : r.file.proposed_by ? 'proposed' : 'idle',
         open: openOn(tasks, mesh, r.engine, r.file.name),
         subtitle: agentWhere(r.file.name, roster, mesh),

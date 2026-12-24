@@ -169,3 +169,22 @@ test('routines: machine options and the unknown-machine chip', () => {
   expect(machineUnknown(undefined, mesh)).toBe(false)
   expect(machineUnknown('ghost', undefined)).toBe(false)
 })
+
+test('remoteAgents populates trimmed org from file.org, or null when absent/blank', () => {
+  const orgRoster: EngineAgent[] = [
+    { engine: 'A', file: file('local-only', { org: 'GSC' }) },
+    { engine: 'X', file: file('eng-4aday', { org: '  4aDay  ' }) },
+    { engine: 'X', file: file('ops-gsc', { org: 'GSC' }) },
+    { engine: 'M', file: file('blank-org', { org: '   ' }) },
+    { engine: 'M', file: file('no-org') },
+    { engine: 'M', file: file('null-org', { org: null }) },
+  ]
+  const rows = remoteAgents(orgRoster, mesh, [])
+  expect(rows.map((r) => [r.key, r.org])).toEqual([
+    ['X/eng-4aday', '4aDay'],
+    ['X/ops-gsc', 'GSC'],
+    ['M/blank-org', null],
+    ['M/no-org', null],
+    ['M/null-org', null],
+  ])
+})
