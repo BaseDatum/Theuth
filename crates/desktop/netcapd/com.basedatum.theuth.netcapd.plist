@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Frozen contract stub (design 251 Part C D2-3): lane L3-netcapd-helper owns this file. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
   <string>com.basedatum.theuth.netcapd</string>
+  <key>AssociatedBundleIdentifiers</key>
+  <array>
+    <string>com.basedatum.theuth</string>
+  </array>
   <key>BundleProgram</key>
   <string>Contents/Library/HelperTools/theuth-netcapd</string>
   <key>ProgramArguments</key>
