@@ -1,6 +1,7 @@
 //! `EngineTokenSource`: caching by JWT `exp`, single flight, claim/answer timing, failure
-//! mapping, invalidation — against a scripted desktop, and once end to end through the real
-//! event bus and the `m365_token_answer` RPC dispatch.
+//! mapping, invalidation, the sign-in latch (fix plan F5/F6) and cancellation (F8) — against a
+//! scripted desktop, and end to end through the real event bus and the `m365_token_answer` RPC
+//! dispatch.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +11,8 @@ use base64::Engine as _;
 use kameo::message::{Context, Message};
 use m365::host::{EngineTokenSource, TokenHost};
 use m365::wire::{
-    M365TokenAnswer, M365TokenFailure, M365TokenInvalidate, M365TokenRequest, M365TokenRequestId,
+    M365TokenAnswer, M365TokenCancel, M365TokenFailure, M365TokenInvalidate, M365TokenRequest,
+    M365TokenRequestId,
 };
 use m365::{Resource, TokenError, TokenSource};
 use parking_lot::Mutex;
@@ -166,8 +168,154 @@ async fn no_answer_is_no_host_and_a_silent_claim_is_not_signed_in() {
         .token(Resource::Graph)
         .await
         .unwrap_err();
-    assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
+    // A claimed request that times out is a failed sign-in: latched, final (F5/F6).
+    assert!(matches!(err, TokenError::SigninFailed { .. }), "{err:?}");
     assert_eq!(host.done.load(Ordering::SeqCst), 1);
+}
+
+/// `retry_after_s` of a `SigninFailed`.
+fn retry_after(e: &TokenError) -> Option<u64> {
+    match e {
+        TokenError::SigninFailed { retry_after_s, .. } => *retry_after_s,
+        other => panic!("not SigninFailed: {other:?}"),
+    }
+}
+
+fn not_signed_in(message: &str) -> M365TokenAnswer {
+    M365TokenAnswer::Failed {
+        error: M365TokenFailure::NotSignedIn,
+        message: message.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_signin_latches_and_the_next_call_makes_no_request() {
+    let host = FakeHost::new(Box::new(|_| vec![not_signed_in("closed")]));
+    let src = source(host.clone());
+    let err = src.token(Resource::Outlook).await.unwrap_err();
+    assert!(
+        matches!(&err, TokenError::SigninFailed { reason, retry_after_s: Some(60) } if reason == "closed"),
+        "{err:?}"
+    );
+    // Any resource: the latch is per sign-in, not per resource.
+    let err = src.token(Resource::Graph).await.unwrap_err();
+    assert!(matches!(err, TokenError::SigninFailed { .. }), "{err:?}");
+    assert_eq!(
+        host.requests.lock().len(),
+        1,
+        "nothing published while latched"
+    );
+    let info = src.latch_info().expect("latched");
+    assert_eq!(info.reason, "closed");
+    assert!(info.retry_after_ms.is_some_and(|r| r > info.since_ms));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_latch_cools_down_and_doubles() {
+    let host = FakeHost::new(Box::new(|_| vec![not_signed_in("closed")]));
+    let src = source(host.clone());
+    let err = src.token(Resource::Graph).await.unwrap_err();
+    assert_eq!(retry_after(&err), Some(60));
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert!(src.token(Resource::Graph).await.is_err());
+    assert_eq!(host.requests.lock().len(), 1);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let err = src.token(Resource::Graph).await.unwrap_err();
+    assert_eq!(
+        host.requests.lock().len(),
+        2,
+        "one attempt after the cooldown"
+    );
+    assert_eq!(retry_after(&err), Some(120), "the second failure doubles");
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(src.token(Resource::Graph).await.is_err());
+    assert_eq!(host.requests.lock().len(), 2, "still cooling down");
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let err = src.token(Resource::Graph).await.unwrap_err();
+    assert_eq!(host.requests.lock().len(), 3);
+    assert_eq!(retry_after(&err), Some(240));
+}
+
+#[tokio::test]
+async fn an_explicit_signin_clears_the_latch() {
+    let ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let o = ok.clone();
+    let t = jwt(now_s() + 3600);
+    let tt = t.clone();
+    let host = FakeHost::new(Box::new(move |_| {
+        if o.load(Ordering::SeqCst) {
+            vec![token(tt.clone())]
+        } else {
+            vec![not_signed_in("closed")]
+        }
+    }));
+    let src = source(host.clone());
+    assert!(src.token(Resource::Graph).await.is_err());
+    assert!(src.token(Resource::Graph).await.is_err());
+    assert_eq!(host.requests.lock().len(), 1);
+    ok.store(true, Ordering::SeqCst);
+    src.clear_latch();
+    assert_eq!(src.token(Resource::Graph).await.unwrap(), t);
+    assert_eq!(host.requests.lock().len(), 2);
+    assert!(src.latch_info().is_none(), "a success forgets the failure");
+
+    // The RPC path: `signin_reset` lifts the engine-wide latch and the timed-out item.
+    let dir = std::env::temp_dir().join(format!("m365-reset-{}", uuid::Uuid::now_v7()));
+    let rt = runtime::Runtime::new(figment::Figment::new(), dir);
+    let latch = m365::latch::shared(&rt);
+    let _ = latch.fail("closed");
+    assert!(latch.check().is_err());
+    m365::host::signin_reset(&rt).await;
+    assert!(latch.check().is_ok());
+    assert!(latch.info().is_none());
+}
+
+#[tokio::test]
+async fn concurrent_calls_for_graph_and_outlook_make_one_interactive_request() {
+    let host = FakeHost::slow(
+        Box::new(|_| vec![not_signed_in("closed")]),
+        Duration::from_millis(50),
+    );
+    let src = Arc::new(source(host.clone()));
+    let (a, b) = tokio::join!(src.token(Resource::Graph), src.token(Resource::Outlook));
+    assert!(matches!(a, Err(TokenError::SigninFailed { .. })), "{a:?}");
+    assert!(matches!(b, Err(TokenError::SigninFailed { .. })), "{b:?}");
+    assert_eq!(
+        host.requests.lock().len(),
+        1,
+        "the second call queued behind the first and saw its latch"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unavailable_and_no_host_do_not_latch() {
+    let host = FakeHost::new(Box::new(|_| {
+        vec![M365TokenAnswer::Failed {
+            error: M365TokenFailure::Unavailable,
+            message: "no presence token".into(),
+        }]
+    }));
+    let src = source(host.clone());
+    for _ in 0..2 {
+        let err = src.token(Resource::Presence).await.unwrap_err();
+        assert!(
+            matches!(err, TokenError::Unavailable(Resource::Presence)),
+            "{err:?}"
+        );
+    }
+    assert_eq!(host.requests.lock().len(), 2);
+    assert!(src.latch_info().is_none());
+
+    let host = FakeHost::new(Box::new(|_| vec![]));
+    let src = source(host.clone());
+    for _ in 0..2 {
+        let err = src.token(Resource::Graph).await.unwrap_err();
+        assert!(matches!(err, TokenError::NoHost), "{err:?}");
+    }
+    assert_eq!(host.requests.lock().len(), 2);
+    assert!(src.latch_info().is_none());
 }
 
 /// Claims at once, answers the token after 60 s (the user signing in).
@@ -208,17 +356,19 @@ async fn a_claim_extends_the_wait_past_the_claim_window() {
 #[tokio::test]
 async fn failures_map_to_token_errors_and_expired_tokens_are_refused() {
     for (failure, check) in [
+        // `not_signed_in` and `other` are failed sign-ins: latched, reason kept (F5/F6).
         (
             M365TokenFailure::NotSignedIn,
-            (|e: &TokenError| matches!(e, TokenError::NotSignedIn(m) if m == "closed"))
+            (|e: &TokenError| matches!(e, TokenError::SigninFailed { reason, .. } if reason == "closed"))
                 as fn(&TokenError) -> bool,
         ),
         (M365TokenFailure::Unavailable, |e| {
             matches!(e, TokenError::Unavailable(Resource::Outlook))
         }),
-        (M365TokenFailure::Other, |e| {
-            matches!(e, TokenError::Other(_))
-        }),
+        (
+            M365TokenFailure::Other,
+            |e| matches!(e, TokenError::SigninFailed { reason, .. } if reason == "closed"),
+        ),
     ] {
         let host = FakeHost::new(Box::new(move |_| {
             vec![M365TokenAnswer::Failed {
@@ -412,6 +562,101 @@ async fn round_trip_over_the_bus_and_rpc() {
     assert_eq!(*invalidations.lock(), vec![Resource::Graph]);
 }
 
+/// Claims each request, says it shows the sign-in window, never answers; records cancels.
+#[derive(kameo::Actor)]
+struct Canceller {
+    rpc: jsonrpsee::Methods,
+    seen: Arc<Mutex<Vec<M365TokenRequestId>>>,
+    cancelled: Arc<Mutex<Vec<M365TokenCancel>>>,
+}
+
+impl Message<M365TokenRequest> for Canceller {
+    type Reply = ();
+
+    async fn handle(&mut self, r: M365TokenRequest, _: &mut Context<Self, ()>) {
+        self.seen.lock().push(r.id);
+        let rpc = self.rpc.clone();
+        tokio::spawn(async move {
+            let claim = M365TokenAnswer::Claimed {
+                client: "mac".into(),
+            };
+            assert!(answer(&rpc, r.id, claim).await);
+            assert!(answer(&rpc, r.id, signin("mac")).await);
+        });
+    }
+}
+
+impl Message<M365TokenCancel> for Canceller {
+    type Reply = ();
+
+    async fn handle(&mut self, c: M365TokenCancel, _: &mut Context<Self, ()>) {
+        self.cancelled.lock().push(c);
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_call_publishes_cancel_and_clears_its_pending_entry() {
+    use kameo::actor::Spawn as _;
+    let dir = std::env::temp_dir().join(format!("m365-cancel-{}", uuid::Uuid::now_v7()));
+    let rt = runtime::Runtime::new(figment::Figment::new(), dir);
+    m365::declare_wire(&rt).await.expect("declare wire");
+    let mut rpc: jsonrpsee::Methods = m365::rpc_module(rpc_core::Server::new(rt.clone()))
+        .module
+        .into();
+    let (peer, _conn) = rpc_core::RpcPeer::open();
+    rpc.extensions_mut().insert(peer);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
+    let desktop = Canceller::spawn(Canceller {
+        rpc: rpc.clone(),
+        seen: seen.clone(),
+        cancelled: cancelled.clone(),
+    });
+    rt.subscribe::<Canceller, M365TokenRequest>(&desktop).await;
+    rt.subscribe::<Canceller, M365TokenCancel>(&desktop).await;
+
+    let src = Arc::new(EngineTokenSource::new(rt.clone()));
+    let s = src.clone();
+    let call = tokio::spawn(async move { s.token(Resource::Graph).await });
+    for _ in 0..400 {
+        if !src.alert().items().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(src.alert().items().len(), 1, "the sign-in item is up");
+
+    // The agent's cell is cancelled: the tool call's future is dropped.
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    for _ in 0..400 {
+        if !cancelled.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let id = seen.lock()[0];
+    assert_eq!(
+        *cancelled.lock(),
+        vec![M365TokenCancel {
+            id,
+            resource: Resource::Graph
+        }]
+    );
+    assert!(
+        !answer(&rpc, id, token(jwt(now_s() + 3600))).await,
+        "the pending entry is gone: a late token is refused"
+    );
+    assert!(
+        src.alert().items().is_empty(),
+        "the item went with the call"
+    );
+    assert!(
+        src.latch_info().is_none(),
+        "a cancel is not a failed sign-in"
+    );
+}
+
 /// A desktop the test drives by hand: each request's answer channel is kept for the test.
 #[derive(Default)]
 struct Manual {
@@ -465,6 +710,8 @@ fn waiter(tool: &str) -> m365::alert::Waiter {
     }
 }
 
+/// Two tools wait at once (Graph and Outlook): one sign-in request at a time reaches the desktop
+/// (F5), one item names the machine and a waiting tool, and it clears with the token.
 #[tokio::test]
 async fn signin_required_raises_one_item_cleared_by_the_token() {
     let host = Arc::new(Manual::default());
@@ -490,28 +737,28 @@ async fn signin_required_raises_one_item_cleared_by_the_token() {
             s2.token(Resource::Outlook).await
         }),
     );
-    host.wait_requests(2).await;
+    host.wait_requests(1).await;
     host.send(0, signin("Sky's MacBook"));
-    host.send(1, signin("Sky's MacBook"));
     for _ in 0..200 {
-        if alert
-            .items()
-            .first()
-            .is_some_and(|i| i.detail.as_deref().is_some_and(|d| d.contains("1 more")))
-        {
+        if !alert.items().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        host.open.lock().len(),
+        1,
+        "the second call waits behind the sign-in, unpublished"
+    );
     let items = alert.items();
-    assert_eq!(items.len(), 1, "one item for two waiting requests");
+    assert_eq!(items.len(), 1, "one item for two waiting calls");
     let item = &items[0];
     assert_eq!(item.id, m365::alert::ITEM_ID);
     assert_eq!(item.title, "Sign in to Microsoft 365");
     let detail = item.detail.as_deref().unwrap();
     assert!(detail.contains("Sky's MacBook"), "{detail}");
     assert!(detail.contains("m365_"), "{detail}");
-    assert!(detail.contains("1 more request"), "{detail}");
     assert_eq!(
         item.session.as_deref(),
         Some("01900000-0000-7000-8000-000000000001")
@@ -524,17 +771,23 @@ async fn signin_required_raises_one_item_cleared_by_the_token() {
     );
     assert_eq!(notified.load(Ordering::SeqCst), 1, "raised once");
 
+    // The signed-in desktop answers the first request, then the second at once.
     let t = jwt(now_s() + 3600);
     host.send(0, token(t.clone()));
-    assert_eq!(graph.await.unwrap().unwrap(), t);
-    assert_eq!(alert.items().len(), 1, "still one request waiting");
-    host.send(1, token(t.clone()));
-    assert_eq!(outlook.await.unwrap().unwrap(), t);
+    host.wait_requests(2).await;
     assert!(
         alert.items().is_empty(),
-        "cleared once every request has its token"
+        "cleared once the waiting request has its token"
     );
-    assert_eq!(notified.load(Ordering::SeqCst), 2);
+    host.send(1, token(t.clone()));
+    assert_eq!(graph.await.unwrap().unwrap(), t);
+    assert_eq!(outlook.await.unwrap().unwrap(), t);
+    assert!(alert.items().is_empty());
+    assert_eq!(
+        notified.load(Ordering::SeqCst),
+        2,
+        "raised once, cleared once"
+    );
 }
 
 #[tokio::test]
@@ -564,7 +817,10 @@ async fn closing_the_window_clears_the_item() {
         },
     );
     let err = call.await.unwrap().unwrap_err();
-    assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
+    assert!(
+        matches!(&err, TokenError::SigninFailed { reason, .. } if reason == "the sign-in window was closed"),
+        "{err:?}"
+    );
     assert!(src.alert().items().is_empty());
 }
 
@@ -587,7 +843,7 @@ async fn a_sign_in_timeout_marks_the_item_failed_with_the_retry_hint() {
     host.send(0, signin("mac"));
     let started = tokio::time::Instant::now();
     let err = call.await.unwrap().unwrap_err();
-    assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
+    assert!(matches!(err, TokenError::SigninFailed { .. }), "{err:?}");
     assert!(
         started.elapsed() >= Duration::from_secs(599),
         "{:?}",
@@ -665,7 +921,7 @@ async fn the_wait_after_a_claim_comes_from_config() {
     assert_eq!(src.signin_wait(), Duration::from_secs(1));
     let started = std::time::Instant::now();
     let err = src.token(Resource::Graph).await.unwrap_err();
-    assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
+    assert!(matches!(err, TokenError::SigninFailed { .. }), "{err:?}");
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",

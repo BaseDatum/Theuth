@@ -384,7 +384,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "m365",
         label: "Microsoft 365",
-        description: "Read the user's Outlook calendar, people, mail, OneDrive/SharePoint files and Teams",
+        description: "Read the user's Outlook calendar, people, mail, OneDrive/SharePoint files and Teams; with write access, draft and send mail, create and answer events, post in Teams chats",
         exact: &[
             "m365_calendar_view",
             "m365_calendar_event",

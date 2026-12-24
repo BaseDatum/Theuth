@@ -29,6 +29,29 @@ pub(crate) enum Failure {
     Other(String),
 }
 
+impl Failure {
+    /// The sentence the engine passes on (`failed.message`) and Settings shows.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::NotSignedIn(m) | Self::Other(m) => m.clone(),
+            Self::Unavailable(r) => format!(
+                "Signed in to Microsoft 365, but {} never called {} for this account, so theuth has no token for it.",
+                if r.site() == Site::Teams {
+                    "Teams on the web"
+                } else {
+                    "Outlook on the web"
+                },
+                match r {
+                    Resource::Graph => "Microsoft Graph",
+                    Resource::Outlook => "the Outlook REST API",
+                    Resource::Presence => "Teams presence",
+                    Resource::Teams => "Substrate (Teams search and meeting files)",
+                }
+            ),
+        }
+    }
+}
+
 pub(crate) type Reply = Result<Captured, Failure>;
 
 /// One stored token: the bearer value (no `Bearer ` prefix), its expiry (Unix seconds), the origin it
@@ -386,9 +409,15 @@ impl Broker {
         true
     }
 
-    /// An explicit sign-in (Settings) lifts [`Self::block`].
+    /// An explicit sign-in (Settings › Sign in or Switch account, the Inbox action) lifts [`Self::block`];
+    /// the automatic prompts never do.
     pub(crate) fn allow_retry(&mut self) {
         self.blocked = None;
+    }
+
+    /// The failure that blocks every request, until [`Self::allow_retry`].
+    pub(crate) fn blocked(&self) -> Option<&Failure> {
+        self.blocked.as_ref()
     }
 
     /// Sign out / switch account: forget every token, the tenant and the account.
@@ -760,6 +789,64 @@ mod tests {
         b.allow_retry();
         assert!(matches!(
             b.request(Resource::Graph, NOW),
+            Request::Wait { load: true, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_loop_block_fails_every_wait_and_refuses_new_ones() {
+        let mut b = Broker::default();
+        b.begin_load(Site::Outlook);
+        b.begin_load(Site::Teams);
+        let Request::Wait { rx: o, .. } = b.request(Resource::Outlook, NOW) else {
+            panic!()
+        };
+        let Request::Wait { rx: t, .. } = b.request(Resource::Teams, NOW) else {
+            panic!()
+        };
+        let why = Failure::Other("redirected to sso.contoso.test".into());
+        assert!(b.block(why.clone()));
+        assert_eq!(b.blocked(), Some(&why));
+        assert_eq!(o.await.unwrap().unwrap_err(), why);
+        assert_eq!(t.await.unwrap().unwrap_err(), why);
+        assert_eq!(b.pending_on(Site::Outlook) + b.pending_on(Site::Teams), 0);
+        // Nothing loads again (no new wait) until an explicit sign-in.
+        for r in [Resource::Graph, Resource::Presence, Resource::Teams] {
+            assert!(matches!(b.request(r, NOW), Request::Failed(f) if f == why));
+        }
+        // A new page load (an automatic prompt reloading) does not lift it either.
+        b.begin_load(Site::Outlook);
+        assert!(matches!(
+            b.request(Resource::Graph, NOW),
+            Request::Failed(_)
+        ));
+        b.allow_retry();
+        assert_eq!(b.blocked(), None);
+        assert!(matches!(
+            b.request(Resource::Graph, NOW),
+            Request::Wait { load: true, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_last_wait_leaves_nothing_pending() {
+        let mut b = Broker::default();
+        b.begin_load(Site::Outlook);
+        let Request::Wait { rx: first, load } = b.request(Resource::Outlook, NOW) else {
+            panic!()
+        };
+        assert!(load);
+        let Request::Wait { rx: second, .. } = b.request(Resource::Outlook, NOW) else {
+            panic!()
+        };
+        drop(first);
+        assert_eq!(b.pending_on(Site::Outlook), 1);
+        drop(second);
+        assert_eq!(b.pending_on(Site::Outlook), 0);
+        assert!(b.pending_resources().is_empty());
+        // The next request loads again.
+        assert!(matches!(
+            b.request(Resource::Outlook, NOW),
             Request::Wait { load: true, .. }
         ));
     }
