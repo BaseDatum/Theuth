@@ -337,6 +337,11 @@ pub struct AgentFile {
     pub title: String,
     /// Manager: an agent name, or `theuth` (the default).
     pub reports_to: String,
+    /// Optional organisation tag (`org:` in `agents/<name>.md`, design 255);
+    /// presentation-only grouping in the Agents view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub org: Option<String>,
     /// Model for every session it opens.
     pub model: Option<String>,
     /// Effort for every session it opens.
@@ -475,6 +480,8 @@ struct AgentFileDe {
     name: AgentName,
     title: String,
     reports_to: String,
+    #[serde(default)]
+    org: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     tools: Option<String>,
@@ -539,6 +546,10 @@ impl<'de> Deserialize<'de> for AgentFile {
             name: raw.name,
             title: raw.title,
             reports_to: raw.reports_to,
+            org: raw
+                .org
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
             model: raw.model,
             effort: raw.effort,
             tools: raw.tools,

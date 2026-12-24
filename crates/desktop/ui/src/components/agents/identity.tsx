@@ -1,6 +1,7 @@
 import { ThetaGlyph } from '@/components/Mark'
 import { THEUTH } from '@/components/tasks/helpers'
 import type { RemoteAgent } from '@/components/tasks/home'
+import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import type { AgentStatus } from "@/rpc/bindings/method.roster.output"
@@ -152,4 +153,11 @@ export function BudgetBar({ agent: a, withText = true, className }: { agent: Age
       {withText && <span className="tabular-nums">{Math.round(used * 100)}%</span>}
     </span>
   )
+}
+
+/** Optional presentation-only organisation tag pill (`org:` in `agents/<name>.md`, design 255). */
+export function OrgBadge({ org, className }: { org: string | null | undefined; className?: string }): React.ReactElement | null {
+  void org
+  void className
+  throw new Error('TODO: L3-ui-agents-view')
 }

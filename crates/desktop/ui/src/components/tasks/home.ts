@@ -149,6 +149,8 @@ export type RemoteAgent = {
   title: string
   engineName: string
   reportsTo: string
+  /** Optional organisation tag (`org:` in `agents/<name>.md`, design 255). */
+  org?: string | null
   status: 'idle' | 'paused' | 'proposed' | 'offline'
   open: number
   subtitle: string

@@ -40,6 +40,7 @@ pub mod handoff;
 pub mod health;
 pub mod lease;
 pub mod limits;
+pub mod org;
 pub mod pin;
 pub mod profile_draft;
 pub mod proposals;
@@ -67,6 +68,9 @@ pub use config::{RosterConfig, TeamHealthConfig, TheuthOverrides};
 pub use desk::Shared;
 pub use health::{AgentHealth, AnomalyRule, HealthAnomaly, TeamHealthReport};
 pub use limits::{LimitBreach, LimitKind};
+pub use org::{
+    ERR_ORG_CONTROL_CHARS, ERR_ORG_TOO_LONG, ERR_THEUTH_ORG_IMMUTABLE, ORG_MAX_CHARS, normalize_org,
+};
 pub use profile_draft::{
     ProfileDraftArgs, ProfileDraftCard, ProfileDraftChoice, ProfileDraftDecideResult,
     ProfileDraftStore, ProfileDraftTool,
