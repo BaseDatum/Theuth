@@ -35,6 +35,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "pr_watch.py",
         include_str!("../../../../assets/sensors/pr_watch.py"),
     ),
+    (
+        "net_watch.py",
+        include_str!("../../../../assets/sensors/net_watch.py"),
+    ),
     ("rss.py", include_str!("../../../../assets/sensors/rss.py")),
     (
         ".shim.py",

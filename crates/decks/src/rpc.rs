@@ -207,7 +207,7 @@ pub trait DecksApi {
     #[method(name = "deck_list", with_extensions)]
     async fn deck_list(&self, limit: Option<u32>) -> RpcResult<Vec<DeckSummary>>;
 
-    /// Create a new collaborative Deck (or a built-in template such as `"front-page"`, or Workspace Pulse when `example` is true).
+    /// Create a new collaborative Deck (or a built-in template such as `"front-page"` or `"network"`, or Workspace Pulse when `example` is true).
     #[method(name = "deck_create", with_extensions)]
     async fn deck_create(
         &self,

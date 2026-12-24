@@ -3055,6 +3055,15 @@ impl Message<CreateDeckMsg> for DeckSupervisor {
                     )
                     .await?
                 }
+                crate::network_template::NETWORK_TEMPLATE_ID => {
+                    crate::network_template::create_network_deck(
+                        self,
+                        m.title,
+                        m.description,
+                        m.by,
+                    )
+                    .await?
+                }
                 "workspace-pulse" => {
                     crate::example::create_workspace_pulse_example(self, m.by).await?
                 }

@@ -97,23 +97,9 @@ const OS: &str = std::env::consts::OS;
 const ENABLE_CAPTURE: &str = "Settings → Network → Enable packet capture (one admin prompt), or ask for `net_capture \
      action=install_helper`";
 
-/// The capture helper's state from what is on disk.
-// TODO(int): ask the capture lane's helper client (`hello`) to tell running/outdated/requires_approval.
-fn helper_state() -> HelperState {
-    let installed = if cfg!(target_os = "macos") {
-        std::path::Path::new("/var/run/theuth-netcapd.sock").exists()
-    } else if cfg!(target_os = "windows") {
-        std::path::Path::new(r"\\.\pipe\theuth-netcapd").exists()
-    } else if cfg!(target_os = "linux") {
-        std::path::Path::new("/usr/local/libexec/theuth/theuth-netcapd").exists()
-    } else {
-        false
-    };
-    match (installed, cfg!(target_os = "windows")) {
-        (false, _) => HelperState::NotInstalled,
-        (true, true) => HelperState::Running,
-        (true, false) => HelperState::Enabled,
-    }
+/// The capture helper's state via [`crate::capture::CaptureManager::probe_helper`].
+fn helper_state(ctx: &NetmonCtx) -> HelperState {
+    ctx.capture.probe_helper()
 }
 
 /// Whether this user can open a BPF device (ChmodBPF / `access_bpf`), i.e. capture without the helper.
@@ -237,7 +223,7 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
 }
 
 fn gather(ctx: &NetmonCtx) -> Report {
-    let helper = helper_state();
+    let helper = helper_state(ctx);
     let mut status = match &ctx.handle {
         Some(h) => h.status(),
         None => NetStatus::of(&crate::observe::platform()),

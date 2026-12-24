@@ -20,6 +20,8 @@ mod commands;
 #[cfg(desktop)]
 mod companion;
 #[cfg(desktop)]
+mod netcap;
+#[cfg(desktop)]
 mod desktop_zoom;
 #[cfg(target_os = "macos")]
 mod dock;
@@ -869,6 +871,10 @@ mod desktop {
             crate::pages::page_drop,
             companion::companion_alive,
             companion::companion_login_item_status,
+            netcap::netcap_helper_status,
+            netcap::netcap_helper_install,
+            netcap::netcap_helper_uninstall,
+            netcap::netcap_open_login_items,
             crate::webview::web_view_attach,
             crate::webview::web_view_bounds,
             crate::webview::web_view_visible,

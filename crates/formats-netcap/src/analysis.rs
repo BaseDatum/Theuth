@@ -139,6 +139,10 @@ pub struct Flow {
     max_end: [Option<u32>; 2],
     pub app: Option<&'static str>,
     pub detail: Option<String>,
+    /// Owning process id when attributed by capture (PKTAP / helper / socket join).
+    pub pid: Option<u32>,
+    /// Owning process command name when attributed by capture.
+    pub process: Option<String>,
 }
 
 impl Flow {
@@ -467,8 +471,16 @@ impl Analysis {
                 max_end: [None; 2],
                 app: None,
                 detail: None,
+                pid: None,
+                process: None,
             }
         });
+        if f.pid.is_none() && d.pid.is_some() {
+            f.pid = d.pid;
+        }
+        if f.process.is_none() && d.comm.is_some() {
+            f.process = d.comm.clone();
+        }
         let dir = if (src, sp) == f.client { 0 } else { 1 };
         f.pkts[dir] += 1;
         f.bytes[dir] += len;

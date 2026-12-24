@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ChevronDown,
   Copy,
+  Globe,
   Layers,
   LayoutTemplate,
   MoreHorizontal,
@@ -338,6 +339,18 @@ export function DecksList() {
                   <div className="truncate text-xs font-medium">Front page</div>
                   <div className="truncate text-[11px] text-fg-tertiary">
                     Personal front page from your RSS feeds
+                  </div>
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-deck-template="network"
+                onSelect={() => createAndOpen({ template: 'network' })}
+              >
+                <Globe className="size-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium">Network monitor</div>
+                  <div className="truncate text-[11px] text-fg-tertiary">
+                    Live traffic, world map, DNS &amp; mesh engines
                   </div>
                 </div>
               </DropdownMenuItem>

@@ -21,6 +21,9 @@ mod frontpage_tests;
 pub mod hub;
 pub mod mesh;
 pub mod model;
+pub mod network_template;
+#[cfg(test)]
+mod network_tests;
 pub mod owner;
 pub mod render;
 pub mod rpc;

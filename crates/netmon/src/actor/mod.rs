@@ -225,6 +225,7 @@ pub struct NetmonActor {
     sock_counters: Counters<SockKey, 2>,
     seen_cache: HashMap<(SeenKind, String), i64>,
     last_prune: i64,
+    watch: Option<Arc<crate::watch::WatchEngine>>,
     shared: Arc<Shared>,
 }
 
@@ -306,8 +307,15 @@ impl NetmonActor {
             sock_counters: Counters::new(SOCKET_TTL_MS, MAX_COUNTERS),
             seen_cache: HashMap::new(),
             last_prune: 0,
+            watch: None,
             shared,
         }
+    }
+
+    /// Attach a [`crate::watch::WatchEngine`] evaluated at the end of every tick (phase 3).
+    pub fn with_watch(mut self, watch: Arc<crate::watch::WatchEngine>) -> Self {
+        self.watch = Some(watch);
+        self
     }
 
     /// The handle tools read through.
@@ -518,6 +526,63 @@ impl NetmonActor {
                     Ok(p) => tracing::debug!(?p, "netmon retention"),
                     Err(e) => tracing::debug!("netmon prune failed: {e:#}"),
                 }
+            }
+        }
+        if let Some(watch) = &self.watch {
+            let sockets_snap = lock(&shared.state).sockets.clone();
+            let store_ref = store.as_ref();
+            let hist_since = store_ref.and_then(history_since);
+            let proc_bytes_window = |metric: &str, window_ms: i64, group_key: &str| -> u64 {
+                let start = now - window_ms;
+                let (mut samples, flushed_until) = {
+                    let st = lock(&shared.state);
+                    let from = if window_ms <= MEM_SPAN_MS {
+                        start
+                    } else {
+                        st.flushed_until.max(start)
+                    };
+                    (
+                        mem_samples(&st, from, UsageGroup::Process, shared.enrich.as_ref()),
+                        st.flushed_until,
+                    )
+                };
+                if window_ms > MEM_SPAN_MS
+                    && let Some(s) = store_ref
+                    && let Ok(rows) = s.rollups("process", start, flushed_until)
+                {
+                    samples.extend(rows.into_iter().map(|r| report::Sample {
+                        ts: r.ts,
+                        key: r.key,
+                        bytes_in: r.bytes_in,
+                        bytes_out: r.bytes_out,
+                    }));
+                }
+                let mut total_in = 0u64;
+                let mut total_out = 0u64;
+                for s in samples {
+                    if group_key == "*" || s.key.eq_ignore_ascii_case(group_key) {
+                        total_in = total_in.saturating_add(s.bytes_in);
+                        total_out = total_out.saturating_add(s.bytes_out);
+                    }
+                }
+                match metric {
+                    "bytes_in" => total_in,
+                    "bytes_out" => total_out,
+                    _ => total_in.saturating_add(total_out),
+                }
+            };
+            let wt = crate::watch::WatchTick {
+                now_ms: now,
+                history_since: hist_since,
+                sockets: &sockets_snap,
+                new_findings: &findings,
+                sightings: &sightings,
+                enrich: shared.enrich.as_ref(),
+                store: store_ref,
+                proc_bytes_window: &proc_bytes_window,
+            };
+            if let Err(e) = watch.evaluate_tick(&wt) {
+                tracing::debug!("netmon watch evaluation failed: {e:#}");
             }
         }
     }
