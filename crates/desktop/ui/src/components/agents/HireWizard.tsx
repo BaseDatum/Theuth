@@ -15,6 +15,7 @@ import { CharterDoc, useCharterDoc } from './CharterDoc'
 import { AccessFields, Field, RuntimeFields, type Setter } from './RuntimeAccessFields'
 import { AgentAvatar } from './identity'
 import { managerNames } from './hiring'
+import { distinctOrgs } from './org-groups'
 import { useAgentActions, useEndlessSettings } from './queries'
 import {
   type Draft,
@@ -229,7 +230,8 @@ function StepBody({ step, d, set, err, taken }: { step: Step; d: Draft; set: Set
           <p className="text-xs text-fg-tertiary">The avatar is its initials on a colour derived from the name.</p>
         </div>
       )
-    case 'role':
+    case 'role': {
+      const orgSuggestions = distinctOrgs(agents.data ?? [])
       return (
         <div className="flex flex-col gap-4">
           <Field label="Reports to" id="ro-manager" hint="Its manager in the org chart. Escalations and budget notices go up this line." error={err('reports_to')}>
@@ -246,12 +248,35 @@ function StepBody({ step, d, set, err, taken }: { step: Step; d: Draft; set: Set
               </SelectContent>
             </Select>
           </Field>
+          <Field
+            label="Organisation"
+            id="ro-org"
+            hint="Optional grouping tag shown in the Agents view. Presentation only."
+            error={err('org')}
+          >
+            <Input
+              id="ro-org"
+              list="ro-org-options"
+              value={d.org ?? ''}
+              placeholder="e.g. 4aDay, GSC"
+              maxLength={64}
+              onChange={(e) => set('org', e.target.value || undefined)}
+            />
+            {orgSuggestions.length > 0 && (
+              <datalist id="ro-org-options">
+                {orgSuggestions.map((o) => (
+                  <option key={o} value={o} />
+                ))}
+              </datalist>
+            )}
+          </Field>
           <Field label="Capabilities" id="ro-cap" hint="When to hand off to this agent. Read by other agents when routing work; shown on the org chart.">
             <Textarea id="ro-cap" rows={3} value={d.capabilities ?? ''} placeholder="e.g. anything about production incidents, on-call and postmortems" onChange={(e) => set('capabilities', e.target.value || null)} />
           </Field>
           {taken.length === 0 && <p className="text-xs text-fg-tertiary">The roster has no other agents yet, so this one reports to theuth.</p>}
         </div>
       )
+    }
     case 'runtime':
       return <RuntimeFields d={d} set={set} memoryError={err('isolated_memory')} />
     case 'access':
@@ -338,6 +363,7 @@ function Review({ d }: { d: Draft }) {
     ['Name', <code key="n">{d.name}</code>],
     ['Title', d.title],
     ['Reports to', d.reports_to],
+    ['Organisation', d.org?.trim() || <span className="text-fg-tertiary">none</span>],
     ['Capabilities', d.capabilities?.trim() || <span className="text-fg-tertiary">none</span>],
     ['Model', d.model ?? <span className="text-fg-tertiary">node default</span>],
     ['Effort', d.effort ?? <span className="text-fg-tertiary">default</span>],

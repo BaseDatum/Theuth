@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { ERR_ORG_CONTROL_CHARS, ERR_ORG_TOO_LONG, ORG_MAX_CHARS } from './org-groups'
 import { type Draft, emptyDraft, firstInvalid, starterCharter, suggestName, toFile, validate, withCharter } from './wizard'
 
 const draft = (x: Partial<Draft> = {}): Draft => ({ ...emptyDraft(), name: 'ops', title: 'Ops', body: 'You run prod.', ...x })
@@ -82,4 +83,19 @@ test('238: parallel streams defaults to 1, validates 1..=8 on runtime, and persi
   expect(validate('runtime', draft({ memory: 'log', streams: 9 }), roster).streams).toMatch(/1 to 8/)
   expect(validate('runtime', draft({ memory: 'log', streams: 2.5 }), roster).streams).toMatch(/1 to 8/)
   expect(firstInvalid(draft({ memory: 'log', streams: 9 }), roster)).toBe('runtime')
+})
+
+test('255: org validates on role step and normalizes/omits cleanly in toFile', () => {
+  expect('org' in emptyDraft()).toBe(false)
+  expect(validate('role', draft({ org: '4aDay' }), roster)).toEqual({})
+  expect(validate('role', draft({ org: 'x'.repeat(ORG_MAX_CHARS) }), roster)).toEqual({})
+  expect(validate('role', draft({ org: 'x'.repeat(ORG_MAX_CHARS + 1) }), roster).org).toBe(ERR_ORG_TOO_LONG)
+  expect(validate('role', draft({ org: 'a\nb' }), roster).org).toBe(ERR_ORG_CONTROL_CHARS)
+  expect(firstInvalid(draft({ org: 'x'.repeat(ORG_MAX_CHARS + 1) }), roster)).toBe('role')
+  expect(toFile(draft({ org: '  GSC  ' }), false).org).toBe('GSC')
+  const blank = toFile(draft({ org: '   ' }), false)
+  expect('org' in blank).toBe(false)
+  expect(blank.org).toBeUndefined()
+  const unset = toFile(draft(), false)
+  expect('org' in unset).toBe(false)
 })

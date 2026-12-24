@@ -39,7 +39,8 @@ import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
 import { fallbackError } from './FallbackModelEditor'
 import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
-import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
+import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, OrgBadge, PausedChip } from './identity'
+import { distinctOrgs, normalizeOrg, orgError } from './org-groups'
 import { draftEnvironments, environmentsRefusal } from './environments-lock'
 import { MemoryBadge } from './MemoryBadge'
 import { ReplySuggestionsSwitch } from './ReplySuggestions'
@@ -93,6 +94,7 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
                 <span className="font-mono text-xs text-fg-tertiary">{name}</span>
                 {root && <Badge variant="outline">built-in</Badge>}
                 <MemoryBadge agent={file.data} />
+                <OrgBadge org={file.data.org} />
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-fg-secondary">
                 {summary && !proposed && <ActiveSwitch agent={summary} />}
@@ -227,6 +229,24 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
                 </span>
               ),
             ],
+            ...(!root
+              ? [
+                  [
+                    'Org',
+                    <span className="flex items-baseline gap-2">
+                      <span className="min-w-0 truncate">{f.org ?? dim('none')}</span>
+                      <Link
+                        to="/agents/$name/$tab"
+                        params={{ name: f.name, tab: 'runtime' }}
+                        aria-label="Change organisation"
+                        className="shrink-0 text-xs text-fg-tertiary hover:text-primary hover:underline"
+                      >
+                        Change
+                      </Link>
+                    </span>,
+                  ] as [string, React.ReactNode],
+                ]
+              : []),
             [
               'Direct reports',
               reports.length === 0 ? (
@@ -475,6 +495,29 @@ function ManagerField({ current, saved, self, agents, set }: { current: string; 
   )
 }
 
+function OrgField({ value, suggestions, error, set }: { value: string; suggestions: string[]; error?: string; set: (v: string) => void }) {
+  return (
+    <Field label="Organisation" id="rt-org" hint="Optional grouping tag shown in the Agents view. Presentation only." error={error}>
+      <Input
+        id="rt-org"
+        list="rt-org-options"
+        value={value}
+        placeholder="e.g. 4aDay, GSC"
+        maxLength={64}
+        aria-invalid={!!error}
+        onChange={(e) => set(e.target.value)}
+      />
+      {suggestions.length > 0 && (
+        <datalist id="rt-org-options">
+          {suggestions.map((o) => (
+            <option key={o} value={o} />
+          ))}
+        </datalist>
+      )}
+    </Field>
+  )
+}
+
 /** The one editable form of the Runtime & Access tab. The built-in root shows it too, minus what the engine refuses for it
  * (model and effort have the picker above, isolated memory and identity are not editable) plus its budget; it saves the
  * fetched file (with an empty `body` for the root so a `prompt.md` edit never blocks a runtime save), and a refused
@@ -496,7 +539,7 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
     ...('subagents_exceed_parent' in f ? { subagents_exceed_parent: f.subagents_exceed_parent } : {}),
   }
   const dirty = JSON.stringify(draft) !== JSON.stringify(f)
-  const invalid = streamsError(d.streams) !== null || fallbackError(d.fallback) !== null || (root && budgetError(d) !== undefined)
+  const invalid = streamsError(d.streams) !== null || fallbackError(d.fallback) !== null || orgError(d.org) !== null || (root && budgetError(d) !== undefined)
   const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {
     setRefusal(undefined)
     if (k === 'environments') setEnvError(undefined)
@@ -506,7 +549,21 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
       setD(({ environments: _, ...rest }) => (next === undefined ? rest : { ...rest, environments: next }))
       return
     }
+    if (k === 'org') {
+      const raw = v as string | null | undefined
+      const cleared = raw == null || raw === ''
+      if (cleared) setD(({ org: _, ...rest }) => rest)
+      else setD((x) => ({ ...x, org: raw }))
+      return
+    }
     setD((x) => ({ ...x, [k]: v }))
+  }
+  const savePayload = () => {
+    if (!('org' in draft)) return agentPutPayload(draft)
+    const trimmed = normalizeOrg(draft.org)
+    if (trimmed && trimmed === draft.org) return agentPutPayload(draft)
+    const { org: _, ...rest } = draft
+    return agentPutPayload(trimmed ? { ...rest, org: trimmed } : rest)
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -519,7 +576,10 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
         {!root && (
           <section>
             <h4 className="mb-3 text-sm font-semibold">Reporting line</h4>
-            <ManagerField current={d.reports_to} saved={f.reports_to} self={f.name} agents={agents} set={(v) => edit('reports_to', v)} />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <ManagerField current={d.reports_to} saved={f.reports_to} self={f.name} agents={agents} set={(v) => edit('reports_to', v)} />
+              <OrgField value={d.org ?? ''} suggestions={distinctOrgs(agents ?? [])} error={orgError(d.org) ?? undefined} set={(v) => edit('org', v)} />
+            </div>
           </section>
         )}
         <section>
@@ -554,7 +614,7 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
         <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined); setEnvError(undefined) }}>
           Discard
         </Button>
-        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(draft), {
+        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(savePayload(), {
           onError: (error) => {
             const rejected = rootRefusal(error)
             const message = memoryRefusal(error)
