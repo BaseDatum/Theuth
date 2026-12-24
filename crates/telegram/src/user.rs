@@ -14,7 +14,7 @@ const TEXT_MAX: usize = 4096;
 #[async_trait::async_trait]
 impl UserSink for Handle {
     /// `"telegram"` (24 §3).
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "telegram"
     }
 

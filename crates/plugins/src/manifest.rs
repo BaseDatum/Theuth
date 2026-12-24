@@ -267,6 +267,8 @@ pub(crate) struct PlacementDecl {
     pub fallback: Fallback,
     /// `kind == Command` only.
     pub command: Option<CommandDecl>,
+    /// `kind == Settings` only (255 §3.2).
+    pub section: Option<crate::types::SettingsSection>,
 }
 
 /// The command keys of a `command` placement.
@@ -765,6 +767,7 @@ pub(crate) fn placement_info(p: &PlacementDecl, plugin: &str, hidden: bool) -> P
             description: c.description.clone(),
             args: c.args.clone(),
         }),
+        section: p.section,
     }
 }
 
@@ -1347,6 +1350,7 @@ fn placement_decls(v: &mut V, val: &Value, plugin: &str) -> Vec<PlacementDecl> {
             format,
             fallback,
             command,
+            section: None,
         });
         at.push(i);
     }

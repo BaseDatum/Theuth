@@ -12,7 +12,7 @@ use crate::text;
 #[async_trait::async_trait]
 impl UserSink for Handle {
     /// `"signal"`: the `via` value and the word in the tool result (24 §3).
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "signal"
     }
 

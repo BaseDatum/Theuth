@@ -11,7 +11,7 @@ use crate::text;
 #[async_trait::async_trait]
 impl UserSink for Handle {
     /// `"whatsapp"`: the `via` value and the word in the tool result.
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "whatsapp"
     }
 

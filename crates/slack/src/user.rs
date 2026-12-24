@@ -19,7 +19,7 @@ struct Target {
 #[async_trait::async_trait]
 impl UserSink for Handle {
     /// `"slack"` (24 §3).
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "slack"
     }
 
