@@ -679,6 +679,7 @@ mod tests {
             format,
             fallback: Fallback::Text,
             command: None,
+            section: None,
         }
     }
 

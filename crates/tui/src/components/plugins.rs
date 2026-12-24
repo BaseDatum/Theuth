@@ -550,6 +550,7 @@ mod tests {
                 description: "reset".into(),
                 args: None,
             }),
+            section: None,
         }
     }
 

@@ -24,14 +24,16 @@ pub const USER_ACTOR: &str = "user";
 /// Largest file the tool forwards: Signal's ceiling, one cap for both (24 §3).
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 
-/// Tool error when no sink is registered (24 §2).
-const NO_CHANNEL: &str = "no user channel: slack, signal, telegram and whatsapp are not running";
+/// Tool error when no sink is registered (24 §2, 255 §3.1).
+const NO_CHANNEL: &str =
+    "no user channel: slack, signal, telegram, whatsapp and channel plugins are not running";
 
-/// What one frontend can deliver; registered by the Slack, Signal, Telegram and WhatsApp plugins at start (24 §3).
+/// What one frontend can deliver; registered by built-in channels and channel plugins at start (24 §3, 255 §3.1).
 #[async_trait::async_trait]
 pub trait UserSink: Send + Sync {
-    /// `"slack"` / `"signal"` / `"telegram"` / `"whatsapp"`: the `via` value and the word in the tool result.
-    fn name(&self) -> &'static str;
+    /// `"slack"` / `"signal"` / `"telegram"` / `"whatsapp"` or a channel plugin's name:
+    /// the `via` value and the word in the tool result.
+    fn name(&self) -> &str;
     /// Deliver `m` to the first session of `m.sessions` this sink renders
     /// (`fallback == false`), or to the owner (`fallback == true`).
     /// `Ok(None)`: not mine (bound pass only). `Ok(Some(where))`: delivered,
@@ -86,7 +88,7 @@ impl Message<RegisterUserSink> for UserChannels {
 }
 
 /// `ask` → `()`. Drop the sink named `0` (a channel stopped while the engine runs on).
-pub struct UnregisterUserSink(pub &'static str);
+pub struct UnregisterUserSink(pub String);
 
 impl Message<UnregisterUserSink> for UserChannels {
     type Reply = ();
@@ -98,7 +100,8 @@ impl Message<UnregisterUserSink> for UserChannels {
 
 /// On a scoped runtime ([`runtime::Runtime::scoped`]): drop the sink `name` once the scope
 /// stops, so `message_user` no longer routes to a channel that stopped listening.
-pub fn unregister_sink_on_scope_stop(rt: &runtime::Runtime, name: &'static str) {
+pub fn unregister_sink_on_scope_stop(rt: &runtime::Runtime, name: impl Into<String>) {
+    let name = name.into();
     rt.on_scope_stop(async move {
         if let Ok(Some(users)) = kameo::actor::ActorRef::<UserChannels>::lookup(USER_ACTOR) {
             let _ = users.ask(UnregisterUserSink(name)).await;
@@ -165,12 +168,12 @@ pub struct MessageUserArgs {
     /// Absolute paths of files to attach. Images preview inline on both channels.
     #[serde(default)]
     pub files: Vec<PathBuf>,
-    /// Restrict to one channel (`slack`, `signal`, `telegram`, `whatsapp`). Default: the
-    /// channel this session is bound to, else every channel's owner.
+    /// Restrict to one channel (`slack`, `signal`, `telegram`, `whatsapp`, or an installed channel
+    /// plugin name). Default: the channel this session is bound to, else every channel's owner.
     pub via: Option<String>,
 }
 
-/// Out-of-band message to the user on Slack, Signal, Telegram and/or WhatsApp (24 §3).
+/// Out-of-band message to the user on Slack, Signal, Telegram, WhatsApp, or an installed channel plugin (24 §3, 255).
 pub struct MessageUserTool;
 
 #[async_trait::async_trait]
@@ -183,10 +186,10 @@ impl Tool for MessageUserTool {
 
     fn description(&self) -> String {
         "Send a message, optionally with files or images, to the user on their chat channel \
-         (Slack, Signal, Telegram or WhatsApp). Arrives immediately and out of band. Your normal \
-         reply already reaches the user — use this only to hand over files or images, or \
-         when asked to report progress while working. `files` are absolute paths of \
-         existing files."
+         (Slack, Signal, Telegram, WhatsApp, or an installed channel plugin). Arrives immediately \
+         and out of band. Your normal reply already reaches the user — use this only to hand over \
+         files or images, or when asked to report progress while working. `files` are absolute \
+         paths of existing files."
             .into()
     }
 
@@ -312,7 +315,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UserSink for Fake {
-        fn name(&self) -> &'static str {
+        fn name(&self) -> &str {
             self.name
         }
         async fn deliver(&self, m: &Outbound, fallback: bool) -> Result<Option<String>, String> {
