@@ -217,6 +217,7 @@ fn propose_with_envs(name: &str, envs: Option<Vec<&str>>) -> AgentProposeArgs {
         name: AgentName::new(name).unwrap(),
         title: "Ops".into(),
         reports_to: Some("theuth".into()),
+        org: None,
         charter: "You run production.".into(),
         model: None,
         effort: None,

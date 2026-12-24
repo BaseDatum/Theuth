@@ -20,7 +20,7 @@ pub const PROMPT: &str = "## Hiring\n\
 Agents are files (`agents/<name>.md`), but the user never writes one: hiring happens in chat. When the user \
 describes a standing role, asks to hire or add an agent, or a role is plainly missing, call `agents_list()`, then \
 `agent_draft()` with the proposed agents (name `[a-z0-9-]{1,32}`, title, `reports_to` = `theuth` or an existing \
-agent, charter a fresh model can act on alone, plus model / effort / tools / mcp / budget / capabilities as \
+agent, charter a fresh model can act on alone, plus org / model / effort / tools / mcp / budget / capabilities as \
 needed) and wait: the user's press arrives as their next message (`[app agent-drafts …]` naming a draft id and \
 `hire | hire paused | replace | discard`). Then `agent_put()` with that draft's fields — `paused: false` for hire \
 or replace, `paused: true` for hire paused — and nothing for discard. Never tell the user to write or edit a \
@@ -49,6 +49,9 @@ pub struct AgentProposeArgs {
     /// Manager: an agent name, or `theuth`. Default: the proposing agent.
     #[serde(default)]
     pub reports_to: Option<String>,
+    /// Optional organisation tag for grouping in the Agents view (free text, up to 64 chars). On edit: omit to keep stored, pass `""` to clear.
+    #[serde(default)]
+    pub org: Option<String>,
     /// The charter (markdown): standing instructions, what it owns, what it never does.
     pub charter: String,
     /// Model for every session it opens; default: the harness default. On edit: omit to keep stored, pass `""` to clear to default.
@@ -223,11 +226,13 @@ fn file_of(
         }
         None => None,
     };
+    let org = crate::org::normalize_org(merge_clearable_str(a.org, None))?;
     let roles = crate::file::validate_roles(a.roles.unwrap_or_default())?;
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
         reports_to,
+        org,
         model: merge_clearable_str(a.model, None),
         effort: merge_clearable_str(a.effort, None),
         tools: merge_clearable_str(a.tools, None),
@@ -277,6 +282,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         name: _,
         title: _,
         reports_to: prev_reports_to,
+        org: prev_org,
         model: prev_model,
         effort: prev_effort,
         tools: prev_tools,
@@ -313,6 +319,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         name,
         title,
         reports_to,
+        org,
         charter,
         model,
         effort,
@@ -350,6 +357,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         &raw_reports_to,
         Some(prev_reports_to.as_str()),
     )?;
+    let org = crate::org::normalize_org(merge_clearable_str(org, prev_org))?;
     let roles = match roles {
         Some(list) => crate::file::validate_roles(list)?,
         None => prev_roles,
@@ -358,6 +366,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         name,
         title: title.trim().to_owned(),
         reports_to,
+        org,
         model: merge_clearable_str(model, prev_model),
         effort: merge_clearable_str(effort, prev_effort),
         tools: merge_clearable_str(tools, prev_tools),
@@ -523,7 +532,7 @@ impl Tool for AgentPutTool {
          `environments` from the root `theuth` desk is allowed only during a turn opened by the owner's own typed \
          message (narrowing or clearing `environments` is always allowed). Other desks and subagent \
          sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
-         omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
+         omitted optional fields keep their stored values; pass `\"\"` to clear `org`, `model`, `effort`, `tools`, \
          `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
          server; `[]` = none), `[]` to clear `environments` or `roles`, and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
          `theuth` or an existing agent on the roster and cannot form a cycle."
@@ -730,7 +739,7 @@ impl Tool for AgentsListTool {
     type Args = AgentsListArgs;
 
     fn description(&self) -> String {
-        "List the agents on the roster: one line per agent with name, title, who it reports to, its \
+        "List the agents on the roster: one line per agent with name, title, who it reports to, optional org, its \
          graph `roles`, its `capabilities` paragraph (when it is the right one to hand work to), status (idle / working / \
          blocked / paused / proposed / unreachable), open task count and budget use. `theuth` is the \
          built-in default agent and is not listed: anything unaddressed is theirs. Read it before \
@@ -780,6 +789,9 @@ impl Tool for AgentsListTool {
                     a.spent_month
                 ));
             }
+            if let Some(org) = &f.org {
+                s.push_str(&format!(" org: {org}"));
+            }
             if !f.roles.is_empty() {
                 s.push_str(&format!(" roles: {}", f.roles.join(", ")));
             }
@@ -794,6 +806,7 @@ impl Tool for AgentsListTool {
                 "name": f.name,
                 "title": f.title,
                 "reports_to": f.reports_to,
+                "org": f.org,
                 "roles": f.roles,
                 "capabilities": f.capabilities,
                 "status": a.status,
@@ -890,6 +903,7 @@ mod tests {
             name: AgentName::new(name).unwrap(),
             title: " Ops ".into(),
             reports_to: reports_to.map(str::to_owned),
+            org: None,
             charter: "You are Ops.".into(),
             model: Some("gpt-5".into()),
             effort: None,
@@ -1043,6 +1057,7 @@ mod tests {
         let schema = serde_json::to_value(schemars::schema_for!(AgentPutArgs)).unwrap();
         let props = schema["properties"].as_object().unwrap();
         for field in [
+            "org",
             "model",
             "effort",
             "tools",
@@ -1133,6 +1148,164 @@ mod tests {
                 &shared,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn org_round_trip_through_file_of_and_merge_onto() {
+        let shared = Shared::default();
+        // `file_of` trims `org` and preserves original casing.
+        let created = file_of(
+            AgentProposeArgs {
+                org: Some("  4aDay  ".into()),
+                ..args("eng", None)
+            },
+            AgentName::DEFAULT,
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(created.org.as_deref(), Some("4aDay"));
+
+        // `None`, empty `""`, and whitespace-only `"   "` normalize to `None`.
+        assert_eq!(
+            file_of(args("eng", None), AgentName::DEFAULT, &shared)
+                .unwrap()
+                .org,
+            None
+        );
+        assert_eq!(
+            file_of(
+                AgentProposeArgs {
+                    org: Some(String::new()),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .unwrap()
+            .org,
+            None
+        );
+        assert_eq!(
+            file_of(
+                AgentProposeArgs {
+                    org: Some("   ".into()),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .unwrap()
+            .org,
+            None
+        );
+
+        // Exact 64-char boundary is accepted.
+        let max_org = "x".repeat(crate::org::ORG_MAX_CHARS);
+        assert_eq!(
+            file_of(
+                AgentProposeArgs {
+                    org: Some(max_org.clone()),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .unwrap()
+            .org
+            .as_deref(),
+            Some(max_org.as_str())
+        );
+
+        // `file_of` rejects control characters and >64 chars.
+        assert_eq!(
+            file_of(
+                AgentProposeArgs {
+                    org: Some("a\nb".into()),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .unwrap_err(),
+            crate::org::ERR_ORG_CONTROL_CHARS
+        );
+        assert_eq!(
+            file_of(
+                AgentProposeArgs {
+                    org: Some("x".repeat(crate::org::ORG_MAX_CHARS + 1)),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .unwrap_err(),
+            crate::org::ERR_ORG_TOO_LONG
+        );
+
+        // `merge_onto` with omitted `org: None` preserves stored `"4aDay"`.
+        let kept = merge_onto(&created, args("eng", None), &shared).unwrap();
+        assert_eq!(kept.org.as_deref(), Some("4aDay"));
+
+        // `merge_onto` with non-empty `org` replaces `"4aDay"` with `"GSC"`.
+        let updated = merge_onto(
+            &created,
+            AgentProposeArgs {
+                org: Some("GSC".into()),
+                ..args("eng", None)
+            },
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(updated.org.as_deref(), Some("GSC"));
+
+        // `merge_onto` with `""` or whitespace clears `org` back to `None`.
+        let cleared_empty = merge_onto(
+            &created,
+            AgentProposeArgs {
+                org: Some(String::new()),
+                ..args("eng", None)
+            },
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(cleared_empty.org, None);
+
+        let cleared_blank = merge_onto(
+            &created,
+            AgentProposeArgs {
+                org: Some("   ".into()),
+                ..args("eng", None)
+            },
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(cleared_blank.org, None);
+
+        // `merge_onto` rejects invalid `org` (control chars / >64 chars).
+        assert_eq!(
+            merge_onto(
+                &created,
+                AgentProposeArgs {
+                    org: Some("a\nb".into()),
+                    ..args("eng", None)
+                },
+                &shared,
+            )
+            .unwrap_err(),
+            crate::org::ERR_ORG_CONTROL_CHARS
+        );
+        assert_eq!(
+            merge_onto(
+                &created,
+                AgentProposeArgs {
+                    org: Some("x".repeat(crate::org::ORG_MAX_CHARS + 1)),
+                    ..args("eng", None)
+                },
+                &shared,
+            )
+            .unwrap_err(),
+            crate::org::ERR_ORG_TOO_LONG
         );
     }
 }

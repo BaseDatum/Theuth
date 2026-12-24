@@ -34,6 +34,9 @@ pub struct AgentDraft {
     pub title: String,
     /// Manager: `theuth` or an agent on the roster.
     pub reports_to: String,
+    /// Optional organisation tag for grouping in the Agents view (free text, up to 64 chars).
+    #[serde(default)]
+    pub org: Option<String>,
     /// Model for every session it opens; default: the harness default.
     #[serde(default)]
     pub model: Option<String>,
@@ -133,7 +136,7 @@ fn then(desk: Option<&str>) -> String {
             "`hire` or `hire paused` → `{}` with that draft's fields (you are agent {d}'s desk: it lands `paused: {}` \
              and files a `hire_agent` approval up your line; the user approves it in the Agents view); \
              `replace` (existing agent) → `{}` with that draft's fields (`paused: {}`; pass the clear value for every \
-             field the draft leaves unset — `\"\"` for `model`, `effort`, `tools`, `capabilities`, `memory_model`, \
+             field the draft leaves unset — `\"\"` for `org`, `model`, `effort`, `tools`, `capabilities`, `memory_model`, \
              `memory_effort`; `[\"*\"]` for `mcp`; `false` for `isolated_memory` — so the fields `agent_put` applies \
              match the draft; omit `budget` because a desk does not apply a budget: when the draft's budget differs \
              from the stored one, tell the owner the budget was not changed and to set it in the Agents view. Replace \
@@ -149,7 +152,7 @@ fn then(desk: Option<&str>) -> String {
         None => format!(
             "`hire` → `{}` with that draft's fields and `paused: {}`; `hire paused` → `{}` with `paused: {}`; \
              `replace` → `{}` over the existing file (`paused: {}`; pass the clear value for every field the draft \
-             leaves unset — `\"\"` for `model`, `effort`, `tools`, `capabilities`, `memory_model`, `memory_effort`, \
+             leaves unset — `\"\"` for `org`, `model`, `effort`, `tools`, `capabilities`, `memory_model`, `memory_effort`, \
              `budget`; `[\"*\"]` for `mcp`; `false` for `isolated_memory` — so the result equals the draft); \
              `discard` → nothing. The press is the user's approval: do not `agent_propose`.",
             hire.tool, hire.paused, paused.tool, paused.paused, replace.tool, replace.paused
@@ -168,7 +171,7 @@ impl Tool for AgentDraftTool {
     fn description(&self) -> String {
         "Propose agents (hires) for the user's approval before anything is written. When the user describes a \
          standing role or asks to hire / add an agent, call `agents_list`, then this with 1..n drafts {name, \
-         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, roles?, charter}. Each renders as a \
+         title, reports_to, org?, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, roles?, charter}. Each renders as a \
          card (fields + charter) with three buttons: Hire, Hire paused, Discard — Replace instead of Hire when \
          the name already exists. Then STOP and wait: the press arrives as the user's next message (it begins \
          `[app agent-drafts …]`) naming the draft id and the choice; the receipt says which tool to call for \
@@ -289,6 +292,7 @@ fn validate(d: &AgentDraft, existing: &BTreeSet<String>, desk: Option<&str>) -> 
             "reports_to {r:?}: no such agent (see agents_list); use `theuth` or an existing name"
         ));
     }
+    roster::org::normalize_org(d.org.clone())?;
     if let Some(t) = d.tools.as_deref()
         && !matches!(t, "read_only" | "mutating" | "destructive")
     {
@@ -363,13 +367,16 @@ pub fn source(
         } else {
             charter.to_owned()
         };
-        let mut meta = vec![
-            format!("reports to `{}`", d.reports_to.trim()),
+        let mut meta = vec![format!("reports to `{}`", d.reports_to.trim())];
+        if let Some(org) = d.org.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+            meta.push(format!("org `{org}`"));
+        }
+        meta.extend([
             format!("model `{}`", d.model.as_deref().unwrap_or("default")),
             format!("effort `{}`", d.effort.as_deref().unwrap_or("default")),
             format!("tools `{}`", d.tools.as_deref().unwrap_or("destructive")),
             format!("budget `{}`", d.budget.as_deref().unwrap_or("none")),
-        ];
+        ]);
         if d.isolated_memory {
             meta.push("Memory: isolated".to_owned());
         }
@@ -486,6 +493,7 @@ mod tests {
             name: AgentName::new(name).unwrap(),
             title: "Ops".into(),
             reports_to: reports_to.into(),
+            org: None,
             model: None,
             effort: None,
             tools: None,
@@ -686,6 +694,7 @@ mod tests {
         );
         for needle in [
             "\"\"",
+            "`org`",
             "`model`",
             "`effort`",
             "`tools`",
@@ -737,8 +746,8 @@ mod tests {
         // carry the desk-only budget/Agents-view disclaimers in either receipt or card.
         let owner_receipt = then(None);
         assert!(
-            owner_receipt.contains("result equals the draft"),
-            "owner receipt should stay unchanged: {owner_receipt}"
+            owner_receipt.contains("result equals the draft") && owner_receipt.contains("`org`"),
+            "owner receipt should stay unchanged and list `org` clear value: {owner_receipt}"
         );
         for desk_only in [
             "does not apply a budget",
@@ -887,6 +896,60 @@ mod tests {
             validate(&reserved, &existing, None)
                 .unwrap_err()
                 .contains("reserved")
+        );
+    }
+
+    #[test]
+    fn card_renders_and_validates_org() {
+        let existing = BTreeSet::new();
+        let valid = AgentDraft {
+            org: Some("4aDay".into()),
+            ..draft("eng", "theuth")
+        };
+        assert!(validate(&valid, &existing, None).is_ok());
+        let round_trip: AgentDraft =
+            serde_json::from_value(serde_json::to_value(&valid).unwrap()).unwrap();
+        assert_eq!(round_trip.org.as_deref(), Some("4aDay"));
+        let (src, _) = source(&[round_trip], &existing, "o1", None);
+        assert!(
+            src.contains("reports to `theuth` · org `4aDay` · model `default`"),
+            "draft card must show org metadata right after reports to: {src}"
+        );
+
+        let blank = AgentDraft {
+            org: Some("   ".into()),
+            ..draft("eng", "theuth")
+        };
+        assert!(validate(&blank, &existing, None).is_ok());
+        let (blank_src, _) = source(&[blank], &existing, "o2", None);
+        assert!(
+            blank_src.contains("reports to `theuth` · model `default`")
+                && !blank_src.contains("org `"),
+            "blank org must be omitted from draft card metadata: {blank_src}"
+        );
+
+        let max_len = AgentDraft {
+            org: Some("x".repeat(roster::org::ORG_MAX_CHARS)),
+            ..draft("eng", "theuth")
+        };
+        assert!(validate(&max_len, &existing, None).is_ok());
+
+        let control = AgentDraft {
+            org: Some("4a\nDay".into()),
+            ..draft("eng", "theuth")
+        };
+        assert_eq!(
+            validate(&control, &existing, None).unwrap_err(),
+            roster::org::ERR_ORG_CONTROL_CHARS
+        );
+
+        let too_long = AgentDraft {
+            org: Some("x".repeat(roster::org::ORG_MAX_CHARS + 1)),
+            ..draft("eng", "theuth")
+        };
+        assert_eq!(
+            validate(&too_long, &existing, None).unwrap_err(),
+            roster::org::ERR_ORG_TOO_LONG
         );
     }
 }

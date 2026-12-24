@@ -1234,6 +1234,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                             name: AgentName::new("ops").unwrap(),
                             title: "Ops".into(),
                             reports_to: None,
+                            org: None,
                             charter: "You run ops.".into(),
                             model: None,
                             effort: None,
