@@ -32,6 +32,7 @@ import { live } from '@/lib/session-tree';
 import { mergeArtifacts } from '@/lib/artifact-merge';
 import {
   adopt,
+  dedupeToolEntries,
   empty,
   findLastAssistantId,
   fromHistoryPage,
@@ -879,7 +880,7 @@ export const createSessions = (options?: {
         );
         let next: SessionSlice;
         if (mode === "prepend") {
-          const merged = foldCells([...entries, ...cur.entries]);
+          const merged = dedupeToolEntries(foldCells([...entries, ...cur.entries]));
           next = {
             ...cur,
             browser,

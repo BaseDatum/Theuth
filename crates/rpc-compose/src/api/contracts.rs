@@ -135,10 +135,22 @@ impl PendingPrompts {
             out.secrets = admit(v, &mut keep);
         }
         // 183 W-19: cards relayed from the owners of followed sessions, so this
-        // snapshot (and the one after `Lagged`) keeps them.
+        // snapshot (and the one after `Lagged`) keeps them. Deduplicate by id so
+        // an overlapping local and relayed prompt is never sent twice.
         let relayed = sessionsync::events::relayed_prompts();
-        out.approvals.extend(admit(relayed.approvals, &mut keep));
-        out.asks.extend(admit(relayed.asks, &mut keep));
+        let mut seen_approvals: std::collections::HashSet<_> =
+            out.approvals.iter().map(|a| a.id).collect();
+        for a in admit(relayed.approvals, &mut keep) {
+            if seen_approvals.insert(a.id) {
+                out.approvals.push(a);
+            }
+        }
+        let mut seen_asks: std::collections::HashSet<_> = out.asks.iter().map(|a| a.id).collect();
+        for a in admit(relayed.asks, &mut keep) {
+            if seen_asks.insert(a.id) {
+                out.asks.push(a);
+            }
+        }
         out
     }
 }

@@ -525,16 +525,75 @@ export function fromHistory(h: HistoryEntry): Entry[] {
 const openedBy = (h: HistoryEntry): string | null | undefined =>
   h.role !== 'user' || h.turn === null ? undefined : h.peer?.contact_mode === 'full' ? h.peer.from : null
 
+/** Merge two tool entries that share a `callId`, preserving the first card's identity and keeping the richer state. */
+function mergeToolEntry(existing: Tool, incoming: Tool): Tool {
+  const pending = existing.pending && incoming.pending;
+  const result = incoming.result ?? existing.result;
+  const args = incoming.args !== undefined ? incoming.args : existing.args;
+  const at = existing.at ?? incoming.at;
+  const startedAt = existing.startedAt ?? incoming.startedAt;
+  const finishedAt = incoming.finishedAt ?? existing.finishedAt;
+  const job = incoming.job ?? existing.job;
+  const context = incoming.context ?? existing.context;
+  const restart = incoming.restart ?? existing.restart;
+  const by = incoming.by ?? existing.by;
+  const mcpApp = incoming.mcpApp ?? existing.mcpApp;
+  const interrupted = result ? undefined : (existing.interrupted && incoming.interrupted ? true : undefined);
+  return {
+    id: existing.id,
+    kind: "tool",
+    callId: existing.callId,
+    name: incoming.name || existing.name,
+    args,
+    pending,
+    child: existing.child || incoming.child,
+    ...(at !== undefined ? { at } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(finishedAt !== undefined ? { finishedAt } : {}),
+    ...(result ? { result } : {}),
+    ...(job ? { job } : {}),
+    ...(context ? { context } : {}),
+    ...(restart ? { restart } : {}),
+    ...(by ? { by } : {}),
+    ...(mcpApp ? { mcpApp } : {}),
+    ...(interrupted ? { interrupted } : {}),
+  };
+}
+
+/** Deduplicate tool entries by `callId`, upserting duplicates into the first occurrence's slot. */
+export function dedupeToolEntries(entries: Entry[]): Entry[] {
+  const seen = new Map<string, number>();
+  let out: Entry[] | null = null;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.kind !== "tool") {
+      if (out) out.push(e);
+      continue;
+    }
+    const prevIdx = seen.get(e.callId);
+    if (prevIdx === undefined) {
+      seen.set(e.callId, out ? out.length : i);
+      if (out) out.push(e);
+      continue;
+    }
+    if (!out) out = entries.slice(0, i);
+    out[prevIdx] = mergeToolEntry(out[prevIdx] as Tool, e);
+  }
+  return out ?? entries;
+}
+
 /** A page of history as entries; 186: each tool call of a turn a full contact's message opened carries `by`. A page that
  * starts mid-turn leaves those first calls unstamped (no tag rather than a wrong one). */
 export function fromHistoryPage(history: readonly HistoryEntry[]): Entry[] {
   let by: string | null = null
-  return history.flatMap((h) => {
-    const opened = openedBy(h)
-    if (opened !== undefined) by = opened
-    const out = fromHistory(h)
-    return by ? out.map((e) => (e.kind === 'tool' ? { ...e, by: by as string } : e)) : out
-  })
+  return dedupeToolEntries(
+    history.flatMap((h) => {
+      const opened = openedBy(h)
+      if (opened !== undefined) by = opened
+      const out = fromHistory(h)
+      return by ? out.map((e) => (e.kind === 'tool' ? { ...e, by: by as string } : e)) : out
+    }),
+  )
 }
 
 /** 186: the full contact whose message opened a loaded page's last turn; `null` when another input opened it,
@@ -1490,7 +1549,10 @@ function turn(
         activity: "reasoning",
       };
     }
-    case "ToolCallPending":
+    case "ToolCallPending": {
+      if (s.entries.some((t) => t.kind === "tool" && t.callId === e.call_id)) {
+        return undefined;
+      }
       return {
         ...s,
         browser: s.browser || e.name.startsWith("browser_"),
@@ -1512,12 +1574,17 @@ function turn(
         ],
         entriesVersion: s.entriesVersion + 1,
       };
+    }
     case "ToolCallStarted": {
-      const at = s.entries.findIndex(
-        (t) => t.kind === "tool" && t.pending && t.callId === e.call_id,
+      const at = s.entries.findLastIndex(
+        (t) => t.kind === "tool" && t.callId === e.call_id,
       );
+      const existing = at >= 0 ? (s.entries[at] as Tool) : undefined;
+      if (existing?.result) return undefined;
+      const now = Date.now();
+      const by = existing?.by ?? s.turnBy;
       const tool: Entry = {
-        id: s.entries[at]?.id ?? nextId(),
+        id: existing?.id ?? nextId(),
         kind: "tool",
         callId: e.call_id,
         name: e.name,
@@ -1525,9 +1592,12 @@ function turn(
         pending: false,
         // A `.` in the id marks a call made from inside a `python` cell (08 §4.1).
         child: e.call_id.includes("."),
-        startedAt: Date.now(),
-        at: Date.now(),
-        ...(s.turnBy ? { by: s.turnBy } : {}),
+        startedAt: existing?.startedAt ?? now,
+        at: existing?.at ?? now,
+        ...(existing?.job ? { job: existing.job } : {}),
+        ...(existing?.context ? { context: existing.context } : {}),
+        ...(existing?.mcpApp ? { mcpApp: existing.mcpApp } : {}),
+        ...(by ? { by } : {}),
       };
       const entries =
         at < 0 ? [...s.entries, tool] : replaceAt(s.entries, at, tool);

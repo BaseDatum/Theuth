@@ -78,7 +78,10 @@ export function buildRows(
     for (const m of g.members) if (m.outcome === 'pending') groupedIds.add(m.approval.id)
   }
   const loose: Row[] = []
+  const seenPrompts = new Set<string>()
   for (const prompt of pending) {
+    if (seenPrompts.has(prompt.id)) continue
+    seenPrompts.add(prompt.id)
     if (isDecision(prompt)) continue
     if (prompt.type === 'ApprovalRequested' && (batchedIds.has(prompt.id) || groupedIds.has(prompt.id))) continue
     if (prompt.session !== session) {
@@ -110,7 +113,10 @@ export function buildRows(
   for (const group of activeGroups) {
     loose.push({ key: group.id, group })
   }
+  const seenForms = new Set<string>()
   for (const form of forms) {
+    if (seenForms.has(form.id)) continue
+    seenForms.add(form.id)
     const from = form.session !== session ? children?.[form.session] : undefined
     if (from) loose.push({ key: form.id, form, from })
   }

@@ -193,9 +193,19 @@ static RELAYED: LazyLock<parking_lot::Mutex<HashMap<SessionId, RelayedPrompts>>>
 /// Every relayed prompt still pending, for `PendingPrompts::collect` to merge.
 pub fn relayed_prompts() -> RelayedPrompts {
     let mut out = RelayedPrompts::default();
+    let mut seen_approvals = std::collections::HashSet::new();
+    let mut seen_asks = std::collections::HashSet::new();
     for p in RELAYED.lock().values() {
-        out.approvals.extend(p.approvals.iter().cloned());
-        out.asks.extend(p.asks.iter().cloned());
+        for a in &p.approvals {
+            if seen_approvals.insert(a.id) {
+                out.approvals.push(a.clone());
+            }
+        }
+        for a in &p.asks {
+            if seen_asks.insert(a.id) {
+                out.asks.push(a.clone());
+            }
+        }
     }
     out
 }
@@ -1961,5 +1971,53 @@ mod tests {
         t.front.tell(Unfollow(t.session)).await.unwrap();
         t.stores.0.close().await;
         t.stores.1.close().await;
+    }
+
+    #[test]
+    fn relayed_prompts_dedupes_across_watched_sessions() {
+        let parent = SessionId::new();
+        let child = SessionId::new();
+        let approval_id = tools::ApprovalId(uuid::Uuid::now_v7());
+        let ask_id = tools::AskId(uuid::Uuid::now_v7());
+
+        let approval = serde_json::to_value(ApprovalRequested {
+            id: approval_id,
+            session: child,
+            tool: "shell".into(),
+            args: serde_json::json!({}),
+            risk: tools::Risk::Mutating,
+            human_only: false,
+            always_ask: false,
+            always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: Some(parent),
+            deadline_ms: None,
+            requested_by: None,
+        })
+        .unwrap();
+        let ask = serde_json::to_value(AskRequested {
+            id: ask_id,
+            session: child,
+            questions: Vec::new(),
+        })
+        .unwrap();
+
+        note_relayed(parent, "ApprovalRequested", &approval);
+        note_relayed(child, "ApprovalRequested", &approval);
+        note_relayed(parent, "AskRequested", &ask);
+        note_relayed(child, "AskRequested", &ask);
+
+        let snap = relayed_prompts();
+        assert_eq!(
+            snap.approvals
+                .iter()
+                .filter(|a| a.id == approval_id)
+                .count(),
+            1
+        );
+        assert_eq!(snap.asks.iter().filter(|a| a.id == ask_id).count(), 1);
+
+        forget_relayed(parent);
+        forget_relayed(child);
     }
 }

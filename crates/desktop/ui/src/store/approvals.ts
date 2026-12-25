@@ -34,6 +34,22 @@ type PendingStore<R extends { id: I; session: string }, I> = {
  * (`replay: true`, a refocus replay): it did not arrive live, so it has no deadline to count from. */
 const replayed = (request: object): boolean => 'replay' in request && request.replay === true
 
+/** Deduplicate pending prompt records by `id`, preserving first-seen order and keeping the latest payload. */
+function dedupeById<R extends { id: I }, I>(requests: readonly R[]): R[] {
+  const indexById = new Map<I, number>()
+  const out: R[] = []
+  for (const request of requests) {
+    const existing = indexById.get(request.id)
+    if (existing !== undefined) {
+      out[existing] = request
+      continue
+    }
+    indexById.set(request.id, out.length)
+    out.push(request)
+  }
+  return out
+}
+
 const createPending = <R extends { id: I; session: string }, I>(): StoreApi<PendingStore<R, I>> =>
   createStore<PendingStore<R, I>>()((set) => ({
     pending: [],
@@ -53,7 +69,7 @@ const createPending = <R extends { id: I; session: string }, I>(): StoreApi<Pend
         arrived.delete(id)
         return { pending, arrived, resolved: new Set(s.resolved).add(id) }
       }),
-    replace: (requests) => set({ pending: requests, resolved: new Set(), arrived: new Map() }),
+    replace: (requests) => set({ pending: dedupeById(requests), resolved: new Set(), arrived: new Map() }),
     withdraw: (sessions) =>
       set((s) => {
         const pending = s.pending.filter((p) => !sessions.has(p.session))
