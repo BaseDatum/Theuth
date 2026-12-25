@@ -10,6 +10,7 @@
 //   that Inbox item (`theuth://attention/<id>`).
 
 import { invoke } from '@tauri-apps/api/core'
+import { parseDeepLink } from '@/lib/deep-links'
 import { notify as toast } from '@/lib/notify'
 import { isIos } from '@/lib/platform'
 import {
@@ -18,7 +19,7 @@ import {
   type PushTapPayload,
   scanAndSwitchOnForeground,
 } from '@/lib/push'
-import { LOCAL, useEngines } from '@/link/engines'
+import { LOCAL, hasLocal, useEngines } from '@/link/engines'
 import { type RpcClient, RpcError } from '@/rpc/client'
 import { type Discovery, UnsupportedCapability } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
@@ -26,6 +27,15 @@ import { scope } from '@/store/engine-scope'
 import type { TalkOpenWith } from '@/lib/ios-call'
 
 export type { TalkOpenWith }
+
+/** Resolved destination for a push notification tap. */
+export type PushRouteTarget =
+  | { kind: 'call_me'; session?: string; attention?: string; href?: string }
+  | { kind: 'read_aloud'; session?: string; turn?: string; href?: string }
+  | { kind: 'chat'; session: string; href: string }
+  | { kind: 'attention'; attentionId: string; href: string }
+  | { kind: 'route'; href: string }
+  | { kind: 'scan' }
 
 /** Normalized response returned by the engine RPC `session_speak_last`. */
 export interface SpeakLastResult {
@@ -44,8 +54,18 @@ export type SpeakLastOutcome =
 export interface PushActionDeps {
   navigateChat: (sessionId: string) => void
   navigateTalk: (sessionId: string) => void
-  /** Open one Inbox item (`/attention/$id`), for `needs_you` alerts that have no chat. */
+  /** Open one Inbox item (`/attention/$id`), for `needs_you` alerts that open their Inbox screen. */
   navigateAttention: (attentionId: string) => void
+  /** Open any validated app route (e.g. `/tasks/$id`, `/routines/$name/overview`, `/attention`). */
+  navigateRoute?: (href: string) => void
+  /**
+   * Coordinate engine switching / cold-launch landing with `EngineSwitch` so switching engines
+   * lands directly on `targetHref` instead of being overwritten by `lastChat` or `initialHref`.
+   * Return `true` if this callback already performed the navigation to `targetHref`.
+   */
+  switchEngine?: (engineId: string, targetHref: string) => Promise<boolean> | boolean
+  /** Override the cold-launch hydration/pairing gate (defaults to `waitForEnginesReady`). */
+  waitForReady?: (engineHint?: string, timeoutMs?: number) => Promise<void>
   startCall: (engineId: string, sessionId: string, openWith?: TalkOpenWith) => Promise<void>
   playAudioB64?: (audioB64: string, mime?: string) => Promise<void>
   fetchAudioUrl?: (url: string, headers?: Record<string, string>) => Promise<{ bytes: Uint8Array; mime?: string }>
@@ -56,6 +76,129 @@ export interface PushActionDeps {
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
+const DEFAULT_READY_TIMEOUT_MS = 15_000
+
+/**
+ * Attention item ID prefixes whose interactive UI lives in `/attention/$id` rather than inline
+ * inside a chat transcript — even when the roster attaches a worker/proposer `session` to the item.
+ */
+const VIEW_NATIVE_ATTENTION_PREFIXES: readonly string[] = [
+  'review:',
+  'decision:',
+  'blocked:',
+  'misplaced:',
+  'env_access:',
+  'plugin:',
+  'contact_mail:',
+  'mail:',
+  'mail-burst:',
+  'routine_unpinned:',
+  'hire:',
+  'budget:',
+  'limit:',
+  'guardrail:',
+  'node:',
+  'contact_first:',
+  'autoresearch:',
+]
+
+function encodeAttentionPath(attentionId: string): string {
+  return `/attention/${encodeURIComponent(attentionId).replace(/%3A/gi, ':')}`
+}
+
+function isViewNativeAttention(attentionId: string): boolean {
+  return VIEW_NATIVE_ATTENTION_PREFIXES.some((prefix) => attentionId.startsWith(prefix))
+}
+
+/**
+ * Resolve a push tap payload into its canonical in-app destination across every notification kind:
+ * - Session responses / turn failures / inline chat asks, approvals, secrets, handoffs, resumes -> `/c/$session`
+ * - Task review, decision, blocked, misplaced -> `/attention/$id` (even if a worker `session` is present)
+ * - Direct task (`task:<id>` or `task` field) -> `/tasks/$id`
+ * - Standalone approvals, `env_access:`, `plugin:` -> `/attention/$id`
+ * - Mail (`contact_mail:`, `mail:`, `mail-burst:`) -> `/attention/$id`
+ * - Schedule / routine (`routine_unpinned:` -> `/attention/$id`; `schedule:<name>` / `routine:<name>` -> `/routines/$name/overview`)
+ */
+export function resolvePushTarget(payload: PushTapPayload): PushRouteTarget {
+  if (payload.action === PUSH_ACTION_CALL_ME) {
+    return {
+      kind: 'call_me',
+      session: payload.session,
+      attention: payload.attention,
+      ...(payload.session ? { href: `/talk/${encodeURIComponent(payload.session)}` } : {}),
+    }
+  }
+
+  if (payload.action === PUSH_ACTION_READ_ALOUD) {
+    return {
+      kind: 'read_aloud',
+      session: payload.session,
+      turn: payload.turn,
+      ...(payload.session ? { href: `/c/${encodeURIComponent(payload.session)}` } : {}),
+    }
+  }
+
+  // Explicit validated deep link / app route takes precedence when supplied.
+  if (payload.route) {
+    const parsed = parseDeepLink(payload.route)
+    if (parsed) return { kind: 'route', href: parsed.path }
+  }
+
+  // Attention IDs carry exact kind prefixes from the engine roster.
+  if (payload.attention) {
+    const id = payload.attention
+    if (id.startsWith('task:') && id.length > 'task:'.length) {
+      return { kind: 'route', href: `/tasks/${encodeURIComponent(id.slice('task:'.length))}` }
+    }
+    if (id.startsWith('routine:') && id.length > 'routine:'.length) {
+      return { kind: 'route', href: `/routines/${encodeURIComponent(id.slice('routine:'.length))}/overview` }
+    }
+    if (id.startsWith('schedule:') && id.length > 'schedule:'.length) {
+      return { kind: 'route', href: `/routines/${encodeURIComponent(id.slice('schedule:'.length))}/overview` }
+    }
+    if (isViewNativeAttention(id)) {
+      return { kind: 'attention', attentionId: id, href: encodeAttentionPath(id) }
+    }
+  }
+
+  // Explicit task or routine fields (when no session-inline attention or chat takes priority).
+  if (payload.task && !payload.session) {
+    return { kind: 'route', href: `/tasks/${encodeURIComponent(payload.task)}` }
+  }
+  if (payload.routine && !payload.session) {
+    return { kind: 'route', href: `/routines/${encodeURIComponent(payload.routine)}/overview` }
+  }
+
+  // Session-native alerts: response ready, turn failed, chat ask, chat approval, secret, handoff, resume.
+  if (payload.session) {
+    return { kind: 'chat', session: payload.session, href: `/c/${encodeURIComponent(payload.session)}` }
+  }
+
+  // Standalone attention item without a chat session (e.g. approval / secret / handoff / resume).
+  if (payload.attention) {
+    return { kind: 'attention', attentionId: payload.attention, href: encodeAttentionPath(payload.attention) }
+  }
+
+  // Explicit kind-only fallback (e.g. summary notification without an item id).
+  switch (payload.kind?.toLowerCase()) {
+    case 'task':
+      return { kind: 'route', href: payload.task ? `/tasks/${encodeURIComponent(payload.task)}` : '/tasks' }
+    case 'schedule':
+    case 'routine':
+      return {
+        kind: 'route',
+        href: payload.routine ? `/routines/${encodeURIComponent(payload.routine)}/overview` : '/routines',
+      }
+    case 'review':
+    case 'decision':
+    case 'approval':
+    case 'mail':
+    case 'attention':
+      return { kind: 'route', href: '/attention' }
+    default:
+      return { kind: 'scan' }
+  }
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
@@ -129,14 +272,56 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-/** Resolve which paired remote engine a notification payload targets. */
+/** Resolve which paired engine a notification payload targets. */
 export function resolveTargetEngineId(hint?: string): string | null {
   const { engines, active } = useEngines.getState()
+  if (hint === LOCAL && hasLocal()) return LOCAL
   const paired = engines.filter((e) => e.id !== LOCAL && e.pairedAt > 0)
   if (hint && paired.some((e) => e.id === hint)) return hint
   if (active !== LOCAL && paired.some((e) => e.id === active)) return active
   if (paired.length === 1) return paired[0]!.id
   return null
+}
+
+function isEngineStateReady(engineHint?: string): boolean {
+  const { hydrated, engines } = useEngines.getState()
+  if (!hydrated) return false
+  const paired = engines.filter((e) => e.id !== LOCAL && e.pairedAt > 0)
+  if (engineHint && engineHint !== LOCAL) {
+    if (paired.some((e) => e.id === engineHint)) return true
+    // If no remote engine is paired yet (cold launch before pairing finishes), wait for pairing.
+    if (paired.length === 0) return false
+    // Other paired engines already exist: engineHint is stale/removed, proceed with fallback.
+    return true
+  }
+  if (!hasLocal() && paired.length === 0) return false
+  return true
+}
+
+/**
+ * Wait until engine hydration (and pairing when the payload targets a remote engine on an
+ * unpaired device) has completed, or until `timeoutMs` elapses.
+ */
+export function waitForEnginesReady(
+  engineHint?: string,
+  timeoutMs = DEFAULT_READY_TIMEOUT_MS,
+): Promise<void> {
+  if (isEngineStateReady(engineHint)) return Promise.resolve()
+  return new Promise((resolve) => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      unsub()
+      resolve()
+    }
+    const unsub = useEngines.subscribe(() => {
+      if (isEngineStateReady(engineHint)) finish()
+    })
+    const timer = setTimeout(finish, timeoutMs)
+    if (isEngineStateReady(engineHint)) finish()
+  })
 }
 
 /** Wait until `engineId`'s engine-scope RPC connection is open (or return `null` on timeout). */
@@ -276,15 +461,27 @@ export async function handlePushTapAction(
   const playB64 = deps.playAudioB64 ?? defaultPlayAudioB64
   const fetchUrl = deps.fetchAudioUrl ?? defaultFetchAudioUrl
   const waitConn = deps.waitForConnection ?? waitForEngineConnection
+  const waitReady = deps.waitForReady ?? waitForEnginesReady
 
+  await waitReady(payload.engine)
+
+  const target = resolvePushTarget(payload)
   const targetEngineId = resolveTargetEngineId(payload.engine)
-  if (targetEngineId && useEngines.getState().active !== targetEngineId) {
-    useEngines.getState().setActive(targetEngineId)
+  const effectiveEngineId = targetEngineId ?? useEngines.getState().active
+
+  const activateAndLand = async (targetHref?: string): Promise<boolean> => {
+    if (deps.switchEngine && targetHref) {
+      return await deps.switchEngine(effectiveEngineId, targetHref)
+    }
+    if (targetEngineId && useEngines.getState().active !== targetEngineId) {
+      useEngines.getState().setActive(targetEngineId)
+    }
+    return false
   }
 
   // 1. "Call me" action from `theuth.needs_you`
-  if (payload.action === PUSH_ACTION_CALL_ME) {
-    if (!payload.session) {
+  if (target.kind === 'call_me') {
+    if (!target.session) {
       errToast('Notification did not specify a session to call.')
       return
     }
@@ -292,21 +489,23 @@ export async function handlePushTapAction(
       errToast('Select a paired remote engine to start a call.')
       return
     }
-    deps.navigateTalk(payload.session)
-    const openWith: TalkOpenWith | undefined = payload.attention
-      ? { kind: 'needs_you', attention: payload.attention }
+    const landed = await activateAndLand(target.href)
+    if (!landed) deps.navigateTalk(target.session)
+    const openWith: TalkOpenWith | undefined = target.attention
+      ? { kind: 'needs_you', attention: target.attention }
       : undefined
-    await deps.startCall(targetEngineId, payload.session, openWith)
+    await deps.startCall(targetEngineId, target.session, openWith)
     return
   }
 
   // 2. "Read aloud" action from `theuth.response_ready`
-  if (payload.action === PUSH_ACTION_READ_ALOUD) {
-    if (!payload.session) {
+  if (target.kind === 'read_aloud') {
+    if (!target.session) {
       errToast('Notification did not specify a session to read aloud.')
       return
     }
-    deps.navigateChat(payload.session)
+    const landed = await activateAndLand(target.href)
+    if (!landed) deps.navigateChat(target.session)
     if (!targetEngineId) {
       errToast('No paired remote engine available to read aloud.')
       return
@@ -319,8 +518,8 @@ export async function handlePushTapAction(
     const outcome = await callSessionSpeakLast(
       conn.client,
       conn.discovery,
-      payload.session,
-      payload.turn,
+      target.session,
+      target.turn,
     )
     if (outcome.status === 'unsupported') {
       infoToast('This engine does not support reading replies aloud yet.')
@@ -338,7 +537,7 @@ export async function handlePushTapAction(
         const fetched = await fetchUrl(result.url, result.headers)
         await playB64(bytesToBase64(fetched.bytes), result.mime ?? fetched.mime)
       } else if (result.text && deps.speakFallbackText) {
-        await deps.speakFallbackText(targetEngineId, payload.session, result.text)
+        await deps.speakFallbackText(targetEngineId, target.session, result.text)
       } else {
         infoToast('No audio returned for the last reply.')
       }
@@ -348,21 +547,32 @@ export async function handlePushTapAction(
     return
   }
 
-  // 3. Default tap on notification body: open target chat if session is known. A `needs_you` item
-  //    with both a chat and an attention id opens the chat, where its card is answered inline.
-  if (payload.session) {
-    deps.navigateChat(payload.session)
+  // 3. Session-targeted default tap (response ready, turn failed, chat ask/approval/secret/handoff/resume)
+  if (target.kind === 'chat') {
+    const landed = await activateAndLand(target.href)
+    if (!landed) deps.navigateChat(target.session)
     return
   }
 
-  // 4. Attention-only `needs_you` (task review, decision, approval without a chat): open the Inbox item.
-  if (payload.attention) {
-    deps.navigateAttention(payload.attention)
+  // 4. Inbox / Attention view (review, decision, blocked, misplaced, standalone approval, env_access,
+  //    plugin, mail/contact_mail, routine_unpinned, hire, budget/limit, node, autoresearch)
+  if (target.kind === 'attention') {
+    const landed = await activateAndLand(target.href)
+    if (!landed) deps.navigateAttention(target.attentionId)
     return
   }
 
-  // 5. Legacy / zero-metadata fallback
-  if (!targetEngineId) {
+  // 5. Direct route target (task:<id>, schedule:<name>, routine:<name>, explicit route, kind fallback)
+  if (target.kind === 'route') {
+    const landed = await activateAndLand(target.href)
+    if (!landed) deps.navigateRoute?.(target.href)
+    return
+  }
+
+  // 6. Legacy / zero-metadata fallback
+  if (targetEngineId && useEngines.getState().active !== targetEngineId) {
+    useEngines.getState().setActive(targetEngineId)
+  } else if (!targetEngineId) {
     await scanAndSwitchOnForeground()
   }
 }

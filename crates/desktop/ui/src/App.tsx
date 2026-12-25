@@ -45,7 +45,7 @@ import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
 import { isAndroid, isDesktop, isIos, isMobile } from '@/lib/platform'
 import { POPOUT, closePopout, popoutMeeting, popoutSession } from '@/lib/popout'
-import { hydratePushPrefs, installPushForegroundWatcher, primePush, registerPushActionHandler, syncEnginePush, usePush } from '@/lib/push'
+import { ensurePushListeners, hydratePushPrefs, installPushForegroundWatcher, primePush, registerPushActionHandler, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
 import { forgetLastRoute, hasLastRoute, loadLastRoute, saveLastRoute } from '@/lib/last-route'
@@ -965,21 +965,42 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
   useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
   useEffect(() => {
     if (AUX || !isMobile()) return
-    return registerPushActionHandler(async (payload) => {
+    const off = registerPushActionHandler(async (payload) => {
       const [{ handlePushTapAction }, speechMod] = await Promise.all([
         import('@/lib/push-actions'),
         import('@/lib/speech'),
       ])
+      const nav = (href: string) => router.navigate({ href })
       await handlePushTapAction(payload, {
+        switchEngine: async (engineId, targetHref) => {
+          if (switcher.shown === engineId && useEngines.getState().active === engineId) {
+            return false
+          }
+          switcher.setNextTarget(engineId, targetHref)
+          if (useEngines.getState().active !== engineId) {
+            useEngines.getState().setActive(engineId)
+            await switcher.waitForShown(engineId)
+            return true
+          }
+          if (switcher.started) {
+            await switcher.navigateTarget(engineId, targetHref)
+            return true
+          }
+          await switcher.waitForShown(engineId)
+          return true
+        },
         navigateChat: (sessionId) => {
           void router.navigate({ to: '/c/$session', params: { session: sessionId } })
         },
         navigateTalk: (sessionId) => {
           void router.navigate({ to: '/talk/$session', params: { session: sessionId } })
         },
-        // The same opener `theuth://attention/<id>` links use (navigates on phones, a pane on iPad).
+        // Pass `navigate` explicitly so cold-launch / mid-switch taps never drop when Shell hasn't registered it yet.
         navigateAttention: (attentionId) => {
-          openDeepLink(attentionDeepLink(attentionId))
+          openDeepLink(attentionDeepLink(attentionId), { navigate: nav })
+        },
+        navigateRoute: (href) => {
+          openDeepLink(href, { navigate: nav })
         },
         startCall: async (engineId, sessionId, openWith) => {
           if (useEngines.getState().active !== engineId) useEngines.getState().setActive(engineId)
@@ -995,6 +1016,9 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
         },
       })
     })
+    // Always attach native push-tapped listeners and flush cold-launch taps even if push registration is off or unpaired.
+    void ensurePushListeners()
+    return off
   }, [])
   // 42 §8.1: defer mobile push token registration until at least one remote/cloud engine is paired.
   useEffect(() => {

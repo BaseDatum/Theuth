@@ -60,6 +60,18 @@ pub struct PushTapPayload {
     /// Target engine id from `userInfo.theuth.engine`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// Optional notification kind hint (`task`, `review`, `approval`, `mail`, `schedule`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Optional target task id from `userInfo.theuth.task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Optional target routine/schedule name from `userInfo.theuth.routine` or `schedule`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<String>,
+    /// Optional explicit deep link / app route from `userInfo.theuth.route`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
 }
 
 /// Returns `true` if `category` is one of theuth's registered push notification categories.
@@ -104,6 +116,12 @@ pub(crate) fn parse_push_tap_payload(
         turn: obj.and_then(|m| json_string_field(m, "turn")),
         attention: obj.and_then(|m| json_string_field(m, "attention")),
         engine: obj.and_then(|m| json_string_field(m, "engine")),
+        kind: obj.and_then(|m| json_string_field(m, "kind")),
+        task: obj.and_then(|m| json_string_field(m, "task")),
+        routine: obj.and_then(|m| {
+            json_string_field(m, "routine").or_else(|| json_string_field(m, "schedule"))
+        }),
+        route: obj.and_then(|m| json_string_field(m, "route")),
     }
 }
 
@@ -355,6 +373,30 @@ mod tests {
         assert!(is_theuth_category(CATEGORY_NEEDS_YOU));
         assert!(is_theuth_category(CATEGORY_TURN_FAILED));
         assert!(!is_theuth_category("other.category"));
+
+        let extended = parse_push_tap_payload(
+            Some(ACTION_DEFAULT),
+            Some(CATEGORY_NEEDS_YOU),
+            Some(&json!({
+                "kind": "schedule",
+                "task": "T-887",
+                "schedule": "nightly-digest",
+                "route": "/routines/nightly-digest/overview",
+                "engine": "eng-abc"
+            })),
+        );
+        round_trip(
+            &extended,
+            json!({
+                "action": "default",
+                "category": "theuth.needs_you",
+                "engine": "eng-abc",
+                "kind": "schedule",
+                "task": "T-887",
+                "routine": "nightly-digest",
+                "route": "/routines/nightly-digest/overview"
+            }),
+        );
     }
 
     #[test]

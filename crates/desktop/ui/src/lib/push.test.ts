@@ -63,10 +63,12 @@ import {
   type PushRegistration,
   _resetPushForTest,
   _setHiddenAtForTest,
+  ensurePushListeners,
   hydratePushPrefs,
   installPushForegroundWatcher,
   primePush,
   pushHash,
+  registerPushActionHandler,
   scanAndSwitchOnForeground,
   setPushEnabled,
   setPushTurns,
@@ -511,4 +513,106 @@ test('push-tapped event triggers scanAndSwitchOnForeground; visibilitychange tri
   await vi.waitFor(() => expect(useEngines.getState().active).toBe('eng-a'))
 
   off()
+})
+
+test('scanAndSwitchOnForeground preserves the registered push action handler across background resumes', async () => {
+  const listA = vi.fn(async () => [fakeAlertItem(1_000_000)])
+  const disc = discoveryWith(['attention_list'])
+  useEngines.setState({ engines: [fakeEngine('eng-a')], active: 'eng-a', hydrated: true })
+  scope('eng-a').connection.setState({ api: { attention_list: listA } as unknown as Api, state: 'open', discovery: disc })
+
+  await primePush()
+  const received = vi.fn()
+  const unsub = registerPushActionHandler(received)
+
+  // Returning from background triggers scanAndSwitchOnForeground().
+  await scanAndSwitchOnForeground()
+
+  // Subsequent push notification tap MUST still invoke the registered handler.
+  env.listeners.get('push-tapped')?.({
+    payload: {
+      action: 'default',
+      category: 'theuth.response_ready',
+      session: 'sess-after-bg',
+      engine: 'eng-a',
+    },
+  })
+  expect(received).toHaveBeenCalledTimes(1)
+  expect(received).toHaveBeenCalledWith({
+    action: 'default',
+    category: 'theuth.response_ready',
+    session: 'sess-after-bg',
+    engine: 'eng-a',
+  })
+
+  unsub()
+})
+
+test('scanAndSwitchOnForeground does not switch away from an engine just targeted by a push tap', async () => {
+  const now = 2_000_000
+  vi.useFakeTimers()
+  vi.setSystemTime(now)
+  _setHiddenAtForTest(now - 20_000)
+
+  const listA = vi.fn(async () => [fakeAlertItem(now - 2_000)])
+  const listB = vi.fn(async () => [fakeAlertItem(null)])
+  const disc = discoveryWith(['attention_list'])
+  useEngines.setState({
+    engines: [fakeEngine('eng-a'), fakeEngine('eng-b')],
+    active: 'eng-b',
+    hydrated: true,
+  })
+  scope('eng-a').connection.setState({ api: { attention_list: listA } as unknown as Api, state: 'open', discovery: disc })
+  scope('eng-b').connection.setState({ api: { attention_list: listB } as unknown as Api, state: 'open', discovery: disc })
+
+  await primePush()
+  const received = vi.fn()
+  const unsub = registerPushActionHandler(received)
+
+  // User tapped a notification explicitly targeting eng-b.
+  env.listeners.get('push-tapped')?.({
+    payload: {
+      action: 'default',
+      category: 'theuth.response_ready',
+      session: 'sess-b',
+      engine: 'eng-b',
+    },
+  })
+
+  // Concurrent foreground visibility scan must NOT yank active engine back to eng-a.
+  await scanAndSwitchOnForeground()
+  expect(useEngines.getState().active).toBe('eng-b')
+
+  unsub()
+})
+
+test('ensurePushListeners attaches push-tapped and signals plugin:push|ready even when notifications are toggled off', async () => {
+  usePush.setState({ off: true })
+  const received = vi.fn()
+  const unsub = registerPushActionHandler(received)
+
+  await ensurePushListeners()
+
+  expect(mockListen).toHaveBeenCalledWith('push-token', expect.any(Function))
+  expect(mockListen).toHaveBeenCalledWith('push-tapped', expect.any(Function))
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|ready')
+  expect(mockInvoke).not.toHaveBeenCalledWith('plugin:push|register')
+
+  env.listeners.get('push-tapped')?.({
+    payload: {
+      action: 'default',
+      category: 'theuth.response_ready',
+      session: 'sess-while-off',
+      engine: 'eng-a',
+    },
+  })
+  expect(received).toHaveBeenCalledTimes(1)
+  expect(received).toHaveBeenCalledWith({
+    action: 'default',
+    category: 'theuth.response_ready',
+    session: 'sess-while-off',
+    engine: 'eng-a',
+  })
+
+  unsub()
 })

@@ -197,10 +197,10 @@ pub(crate) async fn unregister<R: Runtime>(app: AppHandle<R>) -> Result<(), Stri
 
     let (tx, rx) = oneshot::channel::<()>();
     let dispatch = app.run_on_main_thread(move || {
-        if let Some(mtm) = MainThreadMarker::new() {
-            if let Some(ui_app) = shared_application(mtm) {
-                ui_app.unregisterForRemoteNotifications();
-            }
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(ui_app) = shared_application(mtm)
+        {
+            ui_app.unregisterForRemoteNotifications();
         }
         let _ = tx.send(());
     });
@@ -464,7 +464,7 @@ fn emit_tapped(payload: PushTapPayload) {
     }
 }
 
-/// Extract the `userInfo["theuth"]` dictionary as a `serde_json::Value` if present and JSON-serializable.
+/// Extract the `userInfo["theuth"]` dictionary (or JSON string) as a `serde_json::Value`.
 fn extract_theuth_metadata(user_info: &NSDictionary) -> Option<serde_json::Value> {
     let key = NSString::from_str("theuth");
     // SAFETY: `objectForKey:` is a standard `NSDictionary` lookup taking any ObjC object key.
@@ -472,16 +472,22 @@ fn extract_theuth_metadata(user_info: &NSDictionary) -> Option<serde_json::Value
     let obj = obj?;
     // SAFETY: `isValidJSONObject:` checks whether `obj` can be serialized without throwing an ObjC exception.
     let valid = unsafe { NSJSONSerialization::isValidJSONObject(&obj) };
-    if !valid {
-        return None;
+    if valid {
+        // SAFETY: `obj` was verified by `isValidJSONObject:`.
+        let data = unsafe {
+            NSJSONSerialization::dataWithJSONObject_options_error(
+                &obj,
+                NSJSONWritingOptions::empty(),
+            )
+        }
+        .ok()?;
+        let bytes = data.to_vec();
+        return serde_json::from_slice(&bytes).ok();
     }
-    // SAFETY: `obj` was verified by `isValidJSONObject:`.
-    let data = unsafe {
-        NSJSONSerialization::dataWithJSONObject_options_error(&obj, NSJSONWritingOptions::empty())
+    if let Ok(ns_str) = obj.downcast::<NSString>() {
+        return serde_json::from_str(&ns_str.to_string()).ok();
     }
-    .ok()?;
-    let bytes = data.to_vec();
-    serde_json::from_slice(&bytes).ok()
+    None
 }
 
 /// Register theuth's interactive APNs notification categories on `UNUserNotificationCenter`:
@@ -566,10 +572,12 @@ define_class!(
             let request = response.notification().request();
             let content = request.content();
             let category_str = content.categoryIdentifier().to_string();
+            let user_info = content.userInfo();
+            let theuth_meta = extract_theuth_metadata(&user_info);
             let is_push = request
                 .trigger()
                 .is_some_and(|t| t.isKindOfClass(UNPushNotificationTrigger::class()));
-            if is_push || is_theuth_category(&category_str) {
+            if is_push || is_theuth_category(&category_str) || theuth_meta.is_some() {
                 // SAFETY: `UNNotificationDismissActionIdentifier` and `UNNotificationDefaultActionIdentifier`
                 // are immutable framework constants.
                 let dismiss_id = unsafe { UNNotificationDismissActionIdentifier };
@@ -581,8 +589,6 @@ define_class!(
                     } else {
                         action_ns.to_string()
                     };
-                    let user_info = content.userInfo();
-                    let theuth_meta = extract_theuth_metadata(&user_info);
                     let payload = parse_push_tap_payload(
                         Some(&action_str),
                         if category_str.is_empty() {
@@ -591,6 +597,14 @@ define_class!(
                             Some(&category_str)
                         },
                         theuth_meta.as_ref(),
+                    );
+                    tracing::info!(
+                        action = ?payload.action,
+                        category = ?payload.category,
+                        has_session = payload.session.is_some(),
+                        has_attention = payload.attention.is_some(),
+                        has_engine = payload.engine.is_some(),
+                        "push: iOS notification tap received"
                     );
                     emit_tapped(payload);
                 }

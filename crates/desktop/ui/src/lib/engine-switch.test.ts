@@ -103,3 +103,37 @@ test('a navigation that rejects still shows the destination', async () => {
   await sw.activate('B', at('/c/a1'))
   expect(sw.visible('B')).toBe('B')
 })
+
+test('setNextTarget overrides initialHref on cold launch and lastChat on engine switch', async () => {
+  const { sw, pending } = harness()
+  sw.setNextTarget('A', '/c/from-push')
+  const first = sw.activate('A', at('/'), '/c/stale-last')
+  expect(pending.map((p) => p.href)).toEqual(['/c/from-push'])
+  pending[0]!.land()
+  await first
+  expect(sw.shown).toBe('A')
+
+  sw.lastChat.set('B', '/c/old-b')
+  sw.setNextTarget('B', '/attention/review:task-1')
+  const second = sw.activate('B', at('/c/from-push'))
+  expect(pending.map((p) => p.href)).toEqual(['/c/from-push', '/attention/review:task-1'])
+  expect(sw.lastChat.get('A')).toBe('/c/from-push')
+  pending[1]!.land()
+  await second
+  expect(sw.shown).toBe('B')
+})
+
+test('navigateTarget supersedes an in-flight cold-launch initialHref navigation', async () => {
+  const { sw, pending } = harness()
+  const initial = sw.activate('A', at('/'), '/c/old-session')
+  const override = sw.navigateTarget('A', '/c/new-push-session')
+  expect(pending.map((p) => p.href)).toEqual(['/c/old-session', '/c/new-push-session'])
+
+  pending[0]!.land()
+  await initial
+  expect(sw.shown).toBe(null)
+
+  pending[1]!.land()
+  await override
+  expect(sw.shown).toBe('A')
+})

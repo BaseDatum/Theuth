@@ -178,6 +178,7 @@ mod tests {
             turn: None,
             attention: Some("attn-2".into()),
             engine: Some("eng-1".into()),
+            ..PushTapPayload::default()
         };
 
         // Tap arrives BEFORE token during cold start; neither emits before ready.

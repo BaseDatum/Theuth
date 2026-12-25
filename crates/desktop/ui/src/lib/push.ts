@@ -28,6 +28,10 @@ export type PushTapPayload = {
   turn?: string
   attention?: string
   engine?: string
+  kind?: string
+  task?: string
+  routine?: string
+  route?: string
 }
 
 export type PushActionHandler = (payload: PushTapPayload) => void | Promise<void>
@@ -85,6 +89,7 @@ let primeInFlight: Promise<void> | undefined
 let unlistenToken: (() => void) | undefined
 let unlistenTapped: (() => void) | undefined
 let hiddenAt = 0
+let lastTargetedTapAt = 0
 let scanInFlight: Promise<void> | undefined
 let actionHandler: PushActionHandler | undefined
 let pendingTapAction: PushTapPayload | undefined
@@ -111,12 +116,20 @@ export function parsePushTapPayload(raw: unknown): PushTapPayload {
   const turn = nonEmptyField(rec.turn)
   const attention = nonEmptyField(rec.attention)
   const engine = nonEmptyField(rec.engine)
+  const kind = nonEmptyField(rec.kind)
+  const task = nonEmptyField(rec.task)
+  const routine = nonEmptyField(rec.routine) ?? nonEmptyField(rec.schedule)
+  const route = nonEmptyField(rec.route)
   if (action !== undefined) out.action = action
   if (category !== undefined) out.category = category
   if (session !== undefined) out.session = session
   if (turn !== undefined) out.turn = turn
   if (attention !== undefined) out.attention = attention
   if (engine !== undefined) out.engine = engine
+  if (kind !== undefined) out.kind = kind
+  if (task !== undefined) out.task = task
+  if (routine !== undefined) out.routine = routine
+  if (route !== undefined) out.route = route
   return out
 }
 
@@ -125,7 +138,11 @@ function hasActionOrMetadata(payload: PushTapPayload): boolean {
     (payload.action && payload.action !== PUSH_ACTION_DEFAULT) ||
       payload.session ||
       payload.engine ||
-      payload.attention,
+      payload.attention ||
+      payload.kind ||
+      payload.task ||
+      payload.routine ||
+      payload.route,
   )
 }
 
@@ -134,6 +151,7 @@ function dispatchPushTap(payload: PushTapPayload): void {
     void scanAndSwitchOnForeground()
     return
   }
+  lastTargetedTapAt = Date.now()
   if (actionHandler) {
     void Promise.resolve(actionHandler(payload)).catch(() => undefined)
   } else {
@@ -212,6 +230,16 @@ function ensureListeners(): Promise<void> {
     throw err
   })
   return listenersReady
+}
+
+/**
+ * Attach `push-token` and `push-tapped` listeners and signal `plugin:push|ready` so any
+ * cold-launch notification tap buffered natively flushes even when token registration is
+ * disabled (`off`) or before remote pairing completes. Idempotent.
+ */
+export function ensurePushListeners(): Promise<void> {
+  if (!isMobile()) return Promise.resolve()
+  return ensureListeners()
 }
 
 /**
@@ -368,6 +396,10 @@ export function scanAndSwitchOnForeground(): Promise<void> {
       }),
     )
     const freshIds = checks.filter((id): id is string => id !== null)
+    // Never yank the active engine away from an explicit push notification tap that just ran.
+    if (lastTargetedTapAt > 0 && Date.now() - lastTargetedTapAt < FOREGROUND_SCAN_GAP_MS) {
+      return
+    }
     const active = useEngines.getState().active
     const activeHasFresh = active !== LOCAL && freshIds.includes(active)
     if ((active === LOCAL || !activeHasFresh) && freshIds.length === 1) {
@@ -375,8 +407,6 @@ export function scanAndSwitchOnForeground(): Promise<void> {
     }
   })().finally(() => {
     scanInFlight = undefined
-  actionHandler = undefined
-  pendingTapAction = undefined
   })
   return scanInFlight
 }
@@ -413,6 +443,9 @@ export function _resetPushForTest(): void {
   unlistenTapped?.()
   unlistenTapped = undefined
   hiddenAt = 0
+  lastTargetedTapAt = 0
   scanInFlight = undefined
+  actionHandler = undefined
+  pendingTapAction = undefined
   usePush.setState({ reg: undefined, off: false, turns: true, states: {}, hashes: {} })
 }

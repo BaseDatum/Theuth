@@ -56,7 +56,9 @@ import {
   callSessionSpeakLast,
   handlePushTapAction,
   parseSpeakLastResult,
+  resolvePushTarget,
 } from '@/lib/push-actions'
+import { EngineSwitch } from '@/lib/engine-switch'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import { type RpcClient, RpcError } from '@/rpc/client'
 import type { Discovery } from '@/rpc/discovery'
@@ -211,6 +213,7 @@ describe('handlePushTapAction', () => {
       navigateChat: vi.fn(),
       navigateTalk: vi.fn(),
       navigateAttention: vi.fn(),
+      navigateRoute: vi.fn(),
       startCall: vi.fn(async () => undefined),
       playAudioB64: vi.fn(async () => undefined),
       fetchAudioUrl: vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]), mime: 'audio/mpeg' })),
@@ -440,5 +443,393 @@ describe('handlePushTapAction', () => {
     const deps3 = makeDeps()
     await handlePushTapAction(attentionOnly, deps3)
     expect(deps3.navigateAttention).toHaveBeenCalledWith('review:task-3')
+  })
+
+  test('routes every notification kind to its dedicated view even when a worker session is present', async () => {
+    // 1. Session turn failed opens chat
+    const depsFailed = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: 'theuth.turn_failed',
+        session: 'sess-fail-1',
+        engine: 'eng-a',
+      },
+      depsFailed,
+    )
+    expect(depsFailed.navigateChat).toHaveBeenCalledWith('sess-fail-1')
+
+    // 2. Chat approval with session opens chat inline; standalone approval / env_access / plugin open attention view
+    const depsApprovalChat = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-appr-1',
+        attention: 'approval:ap-1',
+        engine: 'eng-a',
+      },
+      depsApprovalChat,
+    )
+    expect(depsApprovalChat.navigateChat).toHaveBeenCalledWith('sess-appr-1')
+    expect(depsApprovalChat.navigateAttention).not.toHaveBeenCalled()
+
+    const depsApprovalSolo = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        attention: 'approval:ap-2',
+        engine: 'eng-a',
+      },
+      depsApprovalSolo,
+    )
+    expect(depsApprovalSolo.navigateAttention).toHaveBeenCalledWith('approval:ap-2')
+
+    const depsEnvAccess = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-worker-env',
+        attention: 'env_access:ar-9',
+        engine: 'eng-a',
+      },
+      depsEnvAccess,
+    )
+    expect(depsEnvAccess.navigateAttention).toHaveBeenCalledWith('env_access:ar-9')
+    expect(depsEnvAccess.navigateChat).not.toHaveBeenCalled()
+
+    // 3. Task review with worker session opens the review attention view, NOT the worker chat
+    const depsReview = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-worker-1',
+        attention: 'review:task-42',
+        engine: 'eng-b',
+      },
+      depsReview,
+    )
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(depsReview.navigateAttention).toHaveBeenCalledWith('review:task-42')
+    expect(depsReview.navigateChat).not.toHaveBeenCalled()
+
+    // 4. Task decision with worker session opens the decision attention view, NOT the worker chat
+    const depsDecision = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-worker-2',
+        attention: 'decision:task-42:d1',
+        engine: 'eng-a',
+      },
+      depsDecision,
+    )
+    expect(depsDecision.navigateAttention).toHaveBeenCalledWith('decision:task-42:d1')
+    expect(depsDecision.navigateChat).not.toHaveBeenCalled()
+
+    // 5. Blocked task with worker session opens the blocked attention view, NOT the worker chat
+    const depsBlocked = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-worker-3',
+        attention: 'blocked:task-99',
+        engine: 'eng-a',
+      },
+      depsBlocked,
+    )
+    expect(depsBlocked.navigateAttention).toHaveBeenCalledWith('blocked:task-99')
+    expect(depsBlocked.navigateChat).not.toHaveBeenCalled()
+
+    // 6. Mail (contact_mail) opens its attention view even if a session field is present
+    const depsMail = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-mail-ref',
+        attention: 'contact_mail:maya:m-7',
+        engine: 'eng-a',
+      },
+      depsMail,
+    )
+    expect(depsMail.navigateAttention).toHaveBeenCalledWith('contact_mail:maya:m-7')
+    expect(depsMail.navigateChat).not.toHaveBeenCalled()
+
+    // 7. Schedule / routine unpinned opens its attention view even if a creator session is present
+    const depsRoutine = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-creator-1',
+        attention: 'routine_unpinned:nightly-digest',
+        engine: 'eng-a',
+      },
+      depsRoutine,
+    )
+    expect(depsRoutine.navigateAttention).toHaveBeenCalledWith('routine_unpinned:nightly-digest')
+    expect(depsRoutine.navigateChat).not.toHaveBeenCalled()
+
+    // 8. Hire proposal with proposer desk session opens hire attention view
+    const depsHire = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-desk-1',
+        attention: 'hire:reviewer',
+        engine: 'eng-a',
+      },
+      depsHire,
+    )
+    expect(depsHire.navigateAttention).toHaveBeenCalledWith('hire:reviewer')
+    expect(depsHire.navigateChat).not.toHaveBeenCalled()
+  })
+
+  test('cold launch: queues a tap arriving before engines hydrate and navigates once hydrated', async () => {
+    useEngines.setState({
+      engines: [],
+      active: LOCAL,
+      hydrated: false,
+    })
+
+    const deps = makeDeps()
+    const pending = handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_RESPONSE_READY,
+        session: 'sess-cold-1',
+        engine: 'eng-b',
+      },
+      deps,
+    )
+
+    // Before hydration completes, must NOT switch or navigate prematurely.
+    await Promise.resolve()
+    expect(deps.navigateChat).not.toHaveBeenCalled()
+    expect(useEngines.getState().active).toBe(LOCAL)
+
+    // Hydration completes with paired remote engines.
+    useEngines.setState({
+      engines: [fakeEngine('eng-a'), fakeEngine('eng-b')],
+      active: 'eng-a',
+      hydrated: true,
+    })
+
+    await pending
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(deps.navigateChat).toHaveBeenCalledWith('sess-cold-1')
+  })
+
+  test('cold launch: queues a tap arriving before pairing completes and navigates once target engine pairs', async () => {
+    useEngines.setState({
+      engines: [],
+      active: LOCAL,
+      hydrated: true,
+    })
+
+    const deps = makeDeps()
+    const pending = handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_RESPONSE_READY,
+        session: 'sess-after-pair',
+        engine: 'eng-new',
+      },
+      deps,
+    )
+
+    // Before pairing completes, must stay queued rather than navigating under LOCAL.
+    await Promise.resolve()
+    expect(deps.navigateChat).not.toHaveBeenCalled()
+
+    // Pairing finishes and adds eng-new.
+    useEngines.setState({
+      engines: [fakeEngine('eng-new')],
+      active: 'eng-new',
+      hydrated: true,
+    })
+
+    await pending
+    expect(useEngines.getState().active).toBe('eng-new')
+    expect(deps.navigateChat).toHaveBeenCalledWith('sess-after-pair')
+  })
+
+  test('routes task, schedule/routine, mail, plugin, budget, misplaced, and explicit route payloads', async () => {
+    expect(resolvePushTarget({ attention: 'task:T-887' })).toEqual({ kind: 'route', href: '/tasks/T-887' })
+    expect(resolvePushTarget({ attention: 'schedule:nightly-digest' })).toEqual({
+      kind: 'route',
+      href: '/routines/nightly-digest/overview',
+    })
+    expect(resolvePushTarget({ attention: 'routine:morning-brief' })).toEqual({
+      kind: 'route',
+      href: '/routines/morning-brief/overview',
+    })
+    expect(resolvePushTarget({ attention: 'mail:work:msg-42' })).toEqual({
+      kind: 'attention',
+      attentionId: 'mail:work:msg-42',
+      href: '/attention/mail:work:msg-42',
+    })
+    expect(resolvePushTarget({ attention: 'plugin:turns:a1:b2:1', session: 'sess-x' })).toEqual({
+      kind: 'attention',
+      attentionId: 'plugin:turns:a1:b2:1',
+      href: '/attention/plugin:turns:a1:b2:1',
+    })
+    expect(resolvePushTarget({ attention: 'misplaced:task-11', session: 'sess-x' })).toEqual({
+      kind: 'attention',
+      attentionId: 'misplaced:task-11',
+      href: '/attention/misplaced:task-11',
+    })
+    expect(resolvePushTarget({ kind: 'task', task: 'T-500' })).toEqual({ kind: 'route', href: '/tasks/T-500' })
+    expect(resolvePushTarget({ kind: 'schedule', routine: 'weekly-sync' })).toEqual({
+      kind: 'route',
+      href: '/routines/weekly-sync/overview',
+    })
+    expect(resolvePushTarget({ kind: 'mail' })).toEqual({ kind: 'route', href: '/attention' })
+    expect(resolvePushTarget({ route: 'theuth://tasks/T-900' })).toEqual({ kind: 'route', href: '/tasks/T-900' })
+
+    const deps = makeDeps()
+    await handlePushTapAction({ action: PUSH_ACTION_DEFAULT, attention: 'task:T-887', engine: 'eng-b' }, deps)
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(deps.navigateRoute).toHaveBeenCalledWith('/tasks/T-887')
+
+    const depsSchedule = makeDeps()
+    await handlePushTapAction({ action: PUSH_ACTION_DEFAULT, attention: 'schedule:nightly-digest', engine: 'eng-a' }, depsSchedule)
+    expect(depsSchedule.navigateRoute).toHaveBeenCalledWith('/routines/nightly-digest/overview')
+  })
+
+  test('engine switch via EngineSwitch lands directly on push target without being clobbered by lastChat or /', async () => {
+    const history: string[] = []
+    let currentHref = '/c/old-a'
+    const sw = new EngineSwitch(async (href) => {
+      history.push(href)
+      currentHref = href
+    })
+    await sw.activate('eng-a', { pathname: '/c/old-a', href: '/c/old-a' })
+    sw.lastChat.set('eng-b', '/c/old-b')
+    useEngines.setState({
+      engines: [fakeEngine('eng-a'), fakeEngine('eng-b')],
+      active: 'eng-a',
+      hydrated: true,
+    })
+
+    // Mirror App.tsx's reactive effect when `active` changes.
+    const unsub = useEngines.subscribe((s, prev) => {
+      if (s.active !== prev.active) {
+        const pathname = currentHref.split(/[?#]/)[0] ?? '/'
+        void sw.activate(s.active, { pathname, href: currentHref })
+      }
+    })
+
+    const deps = makeDeps({
+      switchEngine: async (engineId, targetHref) => {
+        if (sw.shown === engineId && useEngines.getState().active === engineId) return false
+        sw.setNextTarget(engineId, targetHref)
+        if (useEngines.getState().active !== engineId) {
+          useEngines.getState().setActive(engineId)
+          await sw.waitForShown(engineId)
+          return true
+        }
+        if (sw.started) {
+          await sw.navigateTarget(engineId, targetHref)
+          return true
+        }
+        await sw.waitForShown(engineId)
+        return true
+      },
+    })
+
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_RESPONSE_READY,
+        session: 'sess-target-b',
+        engine: 'eng-b',
+      },
+      deps,
+    )
+    unsub()
+
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(sw.shown).toBe('eng-b')
+    expect(currentHref).toBe('/c/sess-target-b')
+    expect(history).toEqual(['/c/sess-target-b'])
+    expect(sw.lastChat.get('eng-a')).toBe('/c/old-a')
+    expect(deps.navigateChat).not.toHaveBeenCalled()
+  })
+
+  test('cold-launch push tap supersedes persisted initialHref in EngineSwitch', async () => {
+    const history: string[] = []
+    let currentHref = '/'
+    const pendingNavs: { href: string; finish: () => void }[] = []
+    const sw = new EngineSwitch((href) => {
+      history.push(href)
+      const { promise, resolve } = Promise.withResolvers<void>()
+      pendingNavs.push({
+        href,
+        finish: () => {
+          currentHref = href
+          resolve()
+        },
+      })
+      return promise
+    })
+
+    useEngines.setState({
+      engines: [fakeEngine('eng-a')],
+      active: 'eng-a',
+      hydrated: true,
+    })
+
+    // Cold launch already kicked off `activate` toward the stale persisted last route.
+    const initialBoot = sw.activate('eng-a', { pathname: '/', href: '/' }, '/c/stale-last-session')
+    expect(sw.shown).toBe(null)
+    expect(history).toEqual(['/c/stale-last-session'])
+
+    const deps = makeDeps({
+      switchEngine: async (engineId, targetHref) => {
+        if (sw.shown === engineId && useEngines.getState().active === engineId) return false
+        sw.setNextTarget(engineId, targetHref)
+        if (useEngines.getState().active !== engineId) {
+          useEngines.getState().setActive(engineId)
+          await sw.waitForShown(engineId)
+          return true
+        }
+        if (sw.started) {
+          await sw.navigateTarget(engineId, targetHref)
+          return true
+        }
+        await sw.waitForShown(engineId)
+        return true
+      },
+    })
+
+    const tapPromise = handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_RESPONSE_READY,
+        session: 'sess-from-push',
+        engine: 'eng-a',
+      },
+      deps,
+    )
+
+    // Even if the stale initialHref navigation finishes first, the push target supersedes it.
+    await vi.waitFor(() => expect(pendingNavs).toHaveLength(2))
+    pendingNavs[0]!.finish()
+    await initialBoot
+    expect(sw.shown).toBe(null)
+    pendingNavs[1]!.finish()
+    await tapPromise
+
+    expect(sw.shown).toBe('eng-a')
+    expect(currentHref).toBe('/c/sess-from-push')
+    expect(history).toEqual(['/c/stale-last-session', '/c/sess-from-push'])
   })
 })
