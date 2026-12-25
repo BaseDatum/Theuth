@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kameo::actor::ActorRef;
 use models::Catalog;
@@ -59,7 +59,8 @@ pub struct CatalogRefreshCoordinator {
     data_dir: PathBuf,
     refresh_lock: tokio::sync::Mutex<()>,
     refreshing: AtomicBool,
-    last_self_write: parking_lot::Mutex<Option<Instant>>,
+    self_written_fetched: parking_lot::Mutex<Option<FileFingerprint>>,
+    self_written_user: parking_lot::Mutex<Option<FileFingerprint>>,
 }
 
 impl CatalogRefreshCoordinator {
@@ -69,7 +70,8 @@ impl CatalogRefreshCoordinator {
             data_dir,
             refresh_lock: tokio::sync::Mutex::new(()),
             refreshing: AtomicBool::new(false),
-            last_self_write: parking_lot::Mutex::new(None),
+            self_written_fetched: parking_lot::Mutex::new(None),
+            self_written_user: parking_lot::Mutex::new(None),
         }
     }
 
@@ -91,17 +93,32 @@ impl CatalogRefreshCoordinator {
         self.refreshing.load(Ordering::Acquire)
     }
 
-    /// Record that theuth just wrote `models.dev.json` or `models.json` so the file watcher
-    /// does not fire a redundant reload.
-    pub fn mark_self_write(&self) {
-        *self.last_self_write.lock() = Some(Instant::now());
+    /// Record the current on-disk fingerprint of `<data_dir>/models.dev.json` after theuth writes
+    /// it so the file watcher skips that exact write without suppressing later external edits.
+    pub fn mark_self_write_fetched(&self) {
+        let fp = fingerprint(&models::catalog_live::fetched_path(&self.data_dir));
+        *self.self_written_fetched.lock() = Some(fp);
     }
 
-    /// Whether [`Self::mark_self_write`] was called within `window`.
-    pub fn is_recent_self_write(&self, window: Duration) -> bool {
-        self.last_self_write
-            .lock()
-            .is_some_and(|t| t.elapsed() < window)
+    /// Record the current on-disk fingerprint of `<data_dir>/models.json` after theuth writes
+    /// it so the file watcher skips that exact write without suppressing later external edits.
+    pub fn mark_self_write_user(&self) {
+        let fp = fingerprint(&self.data_dir.join("models.json"));
+        *self.self_written_user.lock() = Some(fp);
+    }
+
+    /// Record the current on-disk fingerprints of both `models.dev.json` and `models.json`.
+    pub fn mark_self_write(&self) {
+        self.mark_self_write_fetched();
+        self.mark_self_write_user();
+    }
+
+    fn is_self_written_fetched(&self, fp: FileFingerprint) -> bool {
+        *self.self_written_fetched.lock() == Some(fp)
+    }
+
+    fn is_self_written_user(&self, fp: FileFingerprint) -> bool {
+        *self.self_written_user.lock() == Some(fp)
     }
 
     /// Build a [`ModelCatalogStatus`] snapshot from disk metadata, `catalog`, and `cfg`.
@@ -166,10 +183,14 @@ impl CatalogRefreshCoordinator {
         let mut req = client
             .get(url)
             .header(reqwest::header::ACCEPT, "application/json");
-        if let Some(etag) = meta.etag.as_deref()
-            && models::catalog_live::fetched_path(&self.data_dir).is_file()
-        {
-            req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+        let has_cached_file = models::catalog_live::fetched_path(&self.data_dir).is_file();
+        if has_cached_file {
+            if let Some(etag) = meta.etag.as_deref() {
+                req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            if let Some(last_modified) = meta.last_modified.as_deref() {
+                req = req.header(reqwest::header::IF_MODIFIED_SINCE, last_modified);
+            }
         }
 
         let mut resp = match req.send().await {
@@ -190,12 +211,20 @@ impl CatalogRefreshCoordinator {
             .get(reqwest::header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let new_last_modified = resp
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
 
         if status == reqwest::StatusCode::NOT_MODIFIED {
             let done_ms = now_ms();
             meta.fetched_at_ms = Some(done_ms);
             if let Some(etag) = new_etag {
                 meta.etag = Some(etag);
+            }
+            if let Some(last_modified) = new_last_modified {
+                meta.last_modified = Some(last_modified);
             }
             meta.last_error = None;
             meta.last_error_at_ms = None;
@@ -258,10 +287,14 @@ impl CatalogRefreshCoordinator {
             Ok(p) => p,
             Err(e) => return record_err(&mut meta, e),
         };
+        if let Err(e) = models::catalog_live::validate_fetched_catalog(&providers) {
+            return record_err(&mut meta, e);
+        }
 
-        self.mark_self_write();
         let write_res = models::catalog_live::write_fetched_catalog(&self.data_dir, &providers);
-        self.mark_self_write();
+        if write_res.is_ok() {
+            self.mark_self_write_fetched();
+        }
         if let Err(e) = write_res {
             return record_err(&mut meta, e);
         }
@@ -269,6 +302,7 @@ impl CatalogRefreshCoordinator {
         let done_ms = now_ms();
         meta.fetched_at_ms = Some(done_ms);
         meta.etag = new_etag.clone();
+        meta.last_modified = new_last_modified;
         meta.last_error = None;
         meta.last_error_at_ms = None;
         models::catalog_live::write_meta(&self.data_dir, &meta)?;
@@ -351,10 +385,9 @@ impl CatalogRefreshCoordinator {
     /// Spawn the atomic-rename-safe stat watcher over `<data_dir>/models.dev.json` and
     /// `<data_dir>/models.json` (design 256 D6).
     ///
-    /// Polls every [`FILE_WATCH_POLL`]. When either file's `(exists, len, modified)` fingerprint
-    /// changes (and is not suppressed by [`Self::is_recent_self_write`]), waits
-    /// [`FILE_WATCH_DEBOUNCE`] for writes to settle and tells `agents`
-    /// [`crate::ReloadCatalogFromDisk`]. Exits cleanly on `shutdown`.
+    /// Polls every [`FILE_WATCH_POLL`]. When either file's fingerprint changes (and does not match
+    /// the fingerprint recorded for a self-write), waits [`FILE_WATCH_DEBOUNCE`] for writes to
+    /// settle and tells `agents` [`crate::ReloadCatalogFromDisk`]. Exits cleanly on `shutdown`.
     pub fn spawn_file_watcher(
         agents: ActorRef<Agents>,
         coordinator: Arc<Self>,
@@ -382,15 +415,15 @@ impl CatalogRefreshCoordinator {
                 }
                 let cur_fetched = fingerprint(&fetched_path);
                 let cur_user = fingerprint(&user_path);
-                if cur_user == last_user
-                    && coordinator.is_recent_self_write(FILE_WATCH_POLL + Duration::from_secs(1))
-                {
-                    last_fetched = cur_fetched;
-                    last_user = cur_user;
-                    continue;
-                }
+                let fetched_external = cur_fetched != last_fetched
+                    && !coordinator.is_self_written_fetched(cur_fetched);
+                let user_external =
+                    cur_user != last_user && !coordinator.is_self_written_user(cur_user);
                 last_fetched = cur_fetched;
                 last_user = cur_user;
+                if !fetched_external && !user_external {
+                    continue;
+                }
                 if agents.tell(crate::ReloadCatalogFromDisk).await.is_err() {
                     return;
                 }
@@ -453,19 +486,32 @@ struct FileFingerprint {
     exists: bool,
     len: u64,
     modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
 }
 
 fn fingerprint(path: &std::path::Path) -> FileFingerprint {
     match std::fs::metadata(path) {
-        Ok(m) => FileFingerprint {
-            exists: true,
-            len: m.len(),
-            modified: m.modified().ok(),
-        },
+        Ok(m) => {
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                m.ino()
+            };
+            FileFingerprint {
+                exists: true,
+                len: m.len(),
+                modified: m.modified().ok(),
+                #[cfg(unix)]
+                ino,
+            }
+        }
         Err(_) => FileFingerprint {
             exists: false,
             len: 0,
             modified: None,
+            #[cfg(unix)]
+            ino: 0,
         },
     }
 }
@@ -478,7 +524,7 @@ mod tests {
 
     use super::*;
 
-    fn sample_models_dev_json() -> String {
+    fn undersized_models_dev_json() -> String {
         serde_json::json!({
             "anthropic": {
                 "id": "anthropic",
@@ -510,6 +556,10 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    fn sample_models_dev_json() -> String {
+        full_sample_models_dev_json()
     }
 
     #[tokio::test]
@@ -952,5 +1002,192 @@ mod tests {
             ),
             "single-flight must serialize concurrent fetches so the second observes the first's ETag"
         );
+    }
+
+    fn full_sample_models_dev_json() -> String {
+        let mut root = serde_json::Map::new();
+        for (pid, name, npm, env) in [
+            (
+                "anthropic",
+                "Anthropic",
+                "@ai-sdk/anthropic",
+                "ANTHROPIC_API_KEY",
+            ),
+            ("openai", "OpenAI", "@ai-sdk/openai", "OPENAI_API_KEY"),
+            ("google", "Google", "@ai-sdk/google", "GEMINI_API_KEY"),
+            ("xai", "xAI", "@ai-sdk/xai", "XAI_API_KEY"),
+            (
+                "deepseek",
+                "DeepSeek",
+                "@ai-sdk/deepseek",
+                "DEEPSEEK_API_KEY",
+            ),
+        ] {
+            let mut models = serde_json::Map::new();
+            for i in 1..=4 {
+                let mid = if pid == "anthropic" && i == 1 {
+                    "claude-opus-5-6".to_owned()
+                } else {
+                    format!("{pid}-model-{i}")
+                };
+                models.insert(
+                    mid.clone(),
+                    serde_json::json!({
+                        "id": mid,
+                        "name": format!("{name} Model {i}"),
+                        "limit": { "context": 200_000, "output": 32_000 },
+                        "cost": { "input": 5.0, "output": 25.0 },
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"] }
+                    }),
+                );
+            }
+            root.insert(
+                pid.to_owned(),
+                serde_json::json!({
+                    "id": pid,
+                    "name": name,
+                    "npm": npm,
+                    "env": [env],
+                    "models": models
+                }),
+            );
+        }
+        root.insert(
+            "non-routable-upstream".to_owned(),
+            serde_json::json!({
+                "id": "non-routable-upstream",
+                "name": "Non-Routable Upstream",
+                "models": {
+                    "ignored-model": {
+                        "id": "ignored-model",
+                        "name": "Ignored Model",
+                        "limit": { "context": 8_192, "output": 4_096 }
+                    }
+                }
+            }),
+        );
+        serde_json::Value::Object(root).to_string()
+    }
+
+    #[tokio::test]
+    async fn fetch_undersized_catalog_preserves_last_good_catalog() {
+        let dir = crate::test_dir("modelcat-undersized");
+        let coord = CatalogRefreshCoordinator::new(dir.path().to_path_buf());
+
+        let providers =
+            models::catalog_live::trim_models_dev(&full_sample_models_dev_json()).unwrap();
+        models::catalog_live::write_fetched_catalog(dir.path(), &providers).unwrap();
+        let before_bytes = std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(undersized_models_dev_json()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let err = coord
+            .fetch_and_persist(&format!("{}/api.json", server.uri()))
+            .await
+            .expect_err("1-provider/1-model payload must be rejected before replacing cache");
+        assert!(
+            err.contains("too small"),
+            "expected sane-minimum error message, got: {err}"
+        );
+        assert_eq!(
+            std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap(),
+            before_bytes,
+            "last good models.dev.json must remain untouched"
+        );
+        let meta = models::catalog_live::read_meta(dir.path());
+        assert_eq!(meta.last_error.as_deref(), Some(err.as_str()));
+        assert!(meta.last_error_at_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn fetch_sends_if_modified_since_and_handles_304() {
+        let dir = crate::test_dir("modelcat-ims-304");
+        let coord = CatalogRefreshCoordinator::new(dir.path().to_path_buf());
+        let last_mod = "Fri, 25 Dec 2026 00:00:00 GMT";
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(move |req: &Request| {
+                if req
+                    .headers
+                    .get("if-modified-since")
+                    .and_then(|v| v.to_str().ok())
+                    == Some(last_mod)
+                {
+                    ResponseTemplate::new(304)
+                } else {
+                    ResponseTemplate::new(200)
+                        .insert_header("last-modified", last_mod)
+                        .set_body_string(full_sample_models_dev_json())
+                }
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let url = format!("{}/api.json", server.uri());
+        let first = coord
+            .fetch_and_persist(&url)
+            .await
+            .expect("first fetch 200");
+        assert!(matches!(first, CatalogFetchOutcome::Updated { .. }));
+        let meta = models::catalog_live::read_meta(dir.path());
+        assert_eq!(meta.last_modified.as_deref(), Some(last_mod));
+        let before_bytes = std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap();
+
+        let second = coord
+            .fetch_and_persist(&url)
+            .await
+            .expect("second fetch 304");
+        assert!(
+            matches!(second, CatalogFetchOutcome::NotModified { .. }),
+            "expected NotModified via If-Modified-Since, got {second:?}"
+        );
+        assert_eq!(
+            std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap(),
+            before_bytes
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_offline_connection_refused_preserves_last_good_catalog_and_records_error() {
+        let dir = crate::test_dir("modelcat-offline");
+        let coord = CatalogRefreshCoordinator::new(dir.path().to_path_buf());
+
+        let providers =
+            models::catalog_live::trim_models_dev(&full_sample_models_dev_json()).unwrap();
+        models::catalog_live::write_fetched_catalog(dir.path(), &providers).unwrap();
+        let before_bytes = std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let err = coord
+            .fetch_and_persist(&format!("http://127.0.0.1:{port}/api.json"))
+            .await
+            .expect_err("offline/refused port must fail");
+        assert!(err.contains("models.dev fetch failed"), "err={err}");
+        assert!(!coord.is_refreshing());
+        assert_eq!(
+            std::fs::read(models::catalog_live::fetched_path(dir.path())).unwrap(),
+            before_bytes
+        );
+        assert!(
+            Catalog::load(dir.path())
+                .get("anthropic/claude-opus-5-6")
+                .is_some(),
+            "last good catalog must stay readable after offline failure"
+        );
+        let meta = models::catalog_live::read_meta(dir.path());
+        assert_eq!(meta.last_error.as_deref(), Some(err.as_str()));
+        assert!(meta.last_error_at_ms.is_some());
     }
 }

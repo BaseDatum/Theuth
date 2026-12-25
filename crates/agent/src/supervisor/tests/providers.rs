@@ -641,35 +641,64 @@ use super::*;
             use wiremock::matchers::method;
             use wiremock::{Mock, MockServer, ResponseTemplate};
             let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "anthropic": {
-                        "id": "anthropic",
-                        "name": "Anthropic",
-                        "npm": "@ai-sdk/anthropic",
-                        "env": ["ANTHROPIC_API_KEY"],
-                        "models": {
-                            "claude-opus-5-5": {
-                                "id": "claude-opus-5-5",
-                                "name": "Claude Opus 5.5",
-                                "limit": { "context": 1_000_000, "output": 128_000 },
-                                "cost": { "input": 5.0, "output": 25.0 },
-                                "reasoning": true,
-                                "tool_call": true,
-                                "modalities": { "input": ["text", "image"] }
-                            },
-                            "claude-opus-5-6": {
-                                "id": "claude-opus-5-6",
-                                "name": "Claude Opus 5.6",
-                                "limit": { "context": 1_000_000, "output": 128_000 },
-                                "cost": { "input": 5.0, "output": 25.0 },
-                                "reasoning": true,
-                                "tool_call": true,
-                                "modalities": { "input": ["text", "image"] }
-                            }
+            let mut body = serde_json::json!({
+                "anthropic": {
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "npm": "@ai-sdk/anthropic",
+                    "env": ["ANTHROPIC_API_KEY"],
+                    "models": {
+                        "claude-opus-5-5": {
+                            "id": "claude-opus-5-5",
+                            "name": "Claude Opus 5.5",
+                            "limit": { "context": 1_000_000, "output": 128_000 },
+                            "cost": { "input": 5.0, "output": 25.0 },
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": { "input": ["text", "image"] }
+                        },
+                        "claude-opus-5-6": {
+                            "id": "claude-opus-5-6",
+                            "name": "Claude Opus 5.6",
+                            "limit": { "context": 1_000_000, "output": 128_000 },
+                            "cost": { "input": 5.0, "output": 25.0 },
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": { "input": ["text", "image"] }
                         }
                     }
-                })))
+                }
+            });
+            for (pid, pname, npm, env) in [
+                ("openai", "OpenAI", "@ai-sdk/openai", "OPENAI_API_KEY"),
+                ("google", "Google", "@ai-sdk/google", "GEMINI_API_KEY"),
+                ("xai", "xAI", "@ai-sdk/xai", "XAI_API_KEY"),
+                ("deepseek", "DeepSeek", "@ai-sdk/deepseek", "DEEPSEEK_API_KEY"),
+            ] {
+                let mut filler = serde_json::Map::new();
+                for i in 1..=5 {
+                    let mid = format!("{pid}-filler-{i}");
+                    filler.insert(
+                        mid.clone(),
+                        serde_json::json!({
+                            "id": mid,
+                            "name": format!("{pname} Filler {i}"),
+                            "limit": { "context": 128_000, "output": 16_000 },
+                            "cost": { "input": 1.0, "output": 5.0 },
+                            "modalities": { "input": ["text"] }
+                        }),
+                    );
+                }
+                body[pid] = serde_json::json!({
+                    "id": pid,
+                    "name": pname,
+                    "npm": npm,
+                    "env": [env],
+                    "models": filler
+                });
+            }
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
                 .mount(&server)
                 .await;
             a.set_test_catalog_url(Some(server.uri()));

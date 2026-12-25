@@ -531,7 +531,7 @@ impl Agents {
             },
         );
         if res.is_ok() {
-            self.catalog_refresh.mark_self_write();
+            self.catalog_refresh.mark_self_write_user();
         }
         res
     }
@@ -654,7 +654,7 @@ impl Agents {
             &ids,
             crate::providers::Listing::Builtin(&catalog),
         )?;
-        self.catalog_refresh.mark_self_write();
+        self.catalog_refresh.mark_self_write_user();
         self.reload_catalog().await;
         self.refreshed(name, added, removed)
     }
@@ -737,7 +737,7 @@ impl Agents {
         for n in &names {
             crate::providers::remove_models(&self.rt.data_dir, n)?;
         }
-        self.catalog_refresh.mark_self_write();
+        self.catalog_refresh.mark_self_write_user();
         // A custom provider's models are only its listing: list it again.
         for n in &names {
             if let Some(g) = self.auth.gateway(n)
@@ -988,4 +988,3 @@ const BUILTIN_KEY_PROVIDERS: [&str; 4] = ["google", "opencode", "opencode-go", "
 fn env_key(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
-

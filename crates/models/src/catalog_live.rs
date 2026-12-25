@@ -22,6 +22,12 @@ pub const MODELS_DEV_META_FILE: &str = "models.dev.meta.json";
 /// Maximum accepted response body size when fetching models.dev (32 MiB).
 pub const MAX_CATALOG_BYTES: usize = 32 * 1024 * 1024;
 
+/// Minimum routable providers required in a remote `models.dev` fetch before replacing the cache.
+pub const MIN_FETCHED_PROVIDERS: usize = 5;
+
+/// Minimum total models required in a remote `models.dev` fetch before replacing the cache.
+pub const MIN_FETCHED_MODELS: usize = 20;
+
 /// Which base catalog layer is currently active beneath user `models.json`.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
@@ -72,6 +78,10 @@ pub struct CatalogMeta {
     /// Last HTTP `ETag` returned by `models.dev` for conditional `If-None-Match` GETs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// Last HTTP `Last-Modified` header returned by `models.dev` for conditional
+    /// `If-Modified-Since` GETs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
     /// Error from the most recent failed refresh; cleared on the next success.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -177,6 +187,22 @@ pub fn trim_models_dev(raw: &str) -> Result<BTreeMap<String, Provider>, String> 
     let all: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(raw).map_err(|e| format!("parse models.dev catalog: {e}"))?;
     trim_models_dev_map(all)
+}
+
+/// Validate that a remote `models.dev` fetch contains enough routable providers and models
+/// to safely replace `<data_dir>/models.dev.json`.
+pub fn validate_fetched_catalog(providers: &BTreeMap<String, Provider>) -> Result<(), String> {
+    let provider_count = providers.len();
+    let model_count: usize = providers.values().map(|p| p.models.len()).sum();
+    if provider_count == 0 || model_count == 0 {
+        return Err(EMPTY_CATALOG_ERR.to_owned());
+    }
+    if provider_count < MIN_FETCHED_PROVIDERS || model_count < MIN_FETCHED_MODELS {
+        return Err(format!(
+            "models.dev catalog too small ({provider_count} providers, {model_count} models; need at least {MIN_FETCHED_PROVIDERS} providers and {MIN_FETCHED_MODELS} models)"
+        ));
+    }
+    Ok(())
 }
 
 /// Parse `<data_dir>/models.dev.json`, accepting either the trimmed `BTreeMap<String, Provider>`

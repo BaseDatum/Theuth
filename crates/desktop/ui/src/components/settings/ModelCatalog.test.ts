@@ -147,6 +147,7 @@ test('renders live catalog status, error banner, and last diff', async () => {
 
   expect(container.textContent).toContain('Model catalog')
   expect(container.textContent).toContain('Live catalog (models.dev) · 24 providers, 412 models')
+  expect(container.textContent).toContain('Last fetched 5m ago')
   expect(container.textContent).toContain('Auto-refresh every 24h')
   expect(container.textContent).toContain('Last refresh failed: HTTP 403 Forbidden (using last good catalog)')
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
@@ -188,6 +189,7 @@ test('clicking Refresh model catalog calls refresh_model_catalog, updates status
   const container = await renderCatalog(client)
 
   await vi.waitFor(() => expect(container.textContent).toContain('Bundled catalog (offline fallback)'))
+  expect(container.textContent).toContain('Never fetched')
   const button = [...container.querySelectorAll('button')].find(
     (b) => b.textContent?.trim() === 'Refresh model catalog',
   )
@@ -198,7 +200,53 @@ test('clicking Refresh model catalog calls refresh_model_catalog, updates status
 
   expect(api.refresh_model_catalog).toHaveBeenCalledOnce()
   expect(container.textContent).toContain('Live catalog (models.dev)')
+  expect(container.textContent).toContain('Last fetched just now')
   expect(container.textContent).toContain('anthropic: +2 (claude-opus-5-6, claude-sonnet-5-6)')
+})
+
+test('clicking Refresh model catalog on failure keeps last good catalog and surfaces error state', async () => {
+  const fetchedAt = Date.now() - 5 * 60_000
+  const goodStatus = makeStatus({
+    source: 'fetched',
+    fetched_at_ms: fetchedAt,
+    provider_count: 24,
+    model_count: 412,
+    last_error: null,
+  })
+  const failedStatus = makeStatus({
+    ...goodStatus,
+    last_error: 'HTTP 403 Forbidden',
+    last_error_at_ms: Date.now(),
+  })
+
+  let currentStatus = goodStatus
+  api.model_catalog_status.mockImplementation(async () => currentStatus)
+  api.refresh_model_catalog.mockImplementation(async () => {
+    currentStatus = failedStatus
+    throw new Error('HTTP 403 Forbidden')
+  })
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const container = await renderCatalog(client)
+
+  await vi.waitFor(() => expect(container.textContent).toContain('Live catalog (models.dev) · 24 providers, 412 models'))
+  expect(container.textContent).toContain('Last fetched 5m ago')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
+
+  const button = [...container.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === 'Refresh model catalog',
+  )
+  expect(button).toBeDefined()
+
+  await act(async () => button!.click())
+  await vi.waitFor(() =>
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Last refresh failed: HTTP 403 Forbidden (using last good catalog)',
+    ),
+  )
+
+  expect(container.textContent).toContain('Live catalog (models.dev) · 24 providers, 412 models')
+  expect(container.textContent).toContain('Last fetched 5m ago')
 })
 
 test('hides section when engine lacks model_catalog_status capability', async () => {

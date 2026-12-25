@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use models::catalog_live::{
-    CatalogMeta, CatalogSource, ProviderCatalogDiff, active_source, diff_catalogs, diff_provider,
-    fetched_path, load_fetched_overlay, meta_path, parse_fetched_file, read_meta, trim_models_dev,
+    CatalogMeta, CatalogSource, MIN_FETCHED_MODELS, MIN_FETCHED_PROVIDERS, ProviderCatalogDiff,
+    active_source, diff_catalogs, diff_provider, fetched_path, load_fetched_overlay, meta_path,
+    parse_fetched_file, read_meta, trim_models_dev, validate_fetched_catalog,
     write_fetched_catalog, write_meta,
 };
 use models::{Catalog, Limit, Model, Protocol, Provider};
@@ -398,6 +399,7 @@ fn meta_round_trip_and_corrupt_default() {
         fetched_at_ms: Some(1_798_146_000_000),
         last_attempt_at_ms: Some(1_798_146_001_000),
         etag: Some("\"abc123\"".to_owned()),
+        last_modified: Some("Fri, 25 Dec 2026 00:00:00 GMT".to_owned()),
         last_error: Some("HTTP 503 Service Unavailable".to_owned()),
         last_error_at_ms: Some(1_798_146_002_000),
         last_changed_at_ms: Some(1_798_146_000_000),
@@ -500,4 +502,47 @@ fn diff_catalogs_and_diff_provider_ignore_aliases_and_sort() {
         diff_provider(&before, &after, "nonexistent"),
         (vec![], vec![])
     );
+}
+
+#[test]
+fn validate_fetched_catalog_enforces_sane_minimums() {
+    let empty: BTreeMap<String, Provider> = BTreeMap::new();
+    assert_eq!(
+        validate_fetched_catalog(&empty).unwrap_err(),
+        "models.dev catalog is empty"
+    );
+
+    let too_few_providers = BTreeMap::from([make_provider(
+        "anthropic",
+        &[
+            ("m1", 200_000, 16_000),
+            ("m2", 200_000, 16_000),
+            ("m3", 200_000, 16_000),
+        ],
+    )]);
+    let err = validate_fetched_catalog(&too_few_providers).unwrap_err();
+    assert!(err.contains("too small"), "err={err}");
+
+    let mut too_few_models = BTreeMap::new();
+    for i in 0..MIN_FETCHED_PROVIDERS {
+        let pid = format!("p{i}");
+        let (k, v) = make_provider(&pid, &[("m1", 200_000, 16_000)]);
+        too_few_models.insert(k, v);
+    }
+    let err = validate_fetched_catalog(&too_few_models).unwrap_err();
+    assert!(err.contains("too small"), "err={err}");
+
+    let mut valid = BTreeMap::new();
+    let per_provider = MIN_FETCHED_MODELS.div_ceil(MIN_FETCHED_PROVIDERS);
+    for i in 0..MIN_FETCHED_PROVIDERS {
+        let pid = format!("p{i}");
+        let mut p = make_provider(&pid, &[]).1;
+        for j in 0..per_provider {
+            let mid = format!("m{j}");
+            p.models
+                .insert(mid.clone(), make_model(&mid, 200_000, 16_000));
+        }
+        valid.insert(pid, p);
+    }
+    assert!(validate_fetched_catalog(&valid).is_ok());
 }
