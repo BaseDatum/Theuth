@@ -1,7 +1,5 @@
 //! Zero-dependency Crockford Base32 ULID generator for [`crate::types::WatchEvent::id`]
 //! (design 251 C6, Part C D2-6, lane `L4-watch-sensor`).
-//!
-//! Frozen contract: lane `L4-watch-sensor` owns this file.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

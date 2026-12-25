@@ -1146,7 +1146,10 @@ mod tests {
         // Fresh: everything written, manifest recorded.
         let mut fresh = r.install_builtins().unwrap();
         fresh.sort();
-        assert_eq!(fresh, [".shim.py", "fs_exists.py", "pr_watch.py", "rss.py"]);
+        assert_eq!(
+            fresh,
+            [".shim.py", "fs_exists.py", "net_watch.py", "pr_watch.py", "rss.py"]
+        );
         let manifest: BTreeMap<String, Installed> =
             serde_json::from_slice(&std::fs::read(dir.join("sensors.json")).unwrap()).unwrap();
         assert_eq!(manifest["fs_exists.py"].version, "3");

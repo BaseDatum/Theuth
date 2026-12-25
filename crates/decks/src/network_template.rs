@@ -238,7 +238,9 @@ pub fn network_declared_actions() -> Vec<DeclaredAction> {
         DeclaredAction {
             name: "start_capture".into(),
             title: "Start capture".into(),
-            description: "Start a live packet capture on the local or named mesh engine via net_capture.".into(),
+            description:
+                "Start a live packet capture on the local or named mesh engine via net_capture."
+                    .into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -256,7 +258,9 @@ pub fn network_declared_actions() -> Vec<DeclaredAction> {
         DeclaredAction {
             name: "stop_capture".into(),
             title: "Stop capture".into(),
-            description: "Stop an active packet capture on the local or named mesh engine via net_capture.".into(),
+            description:
+                "Stop an active packet capture on the local or named mesh engine via net_capture."
+                    .into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -307,7 +311,9 @@ pub fn network_declared_actions() -> Vec<DeclaredAction> {
         DeclaredAction {
             name: "set_engines".into(),
             title: "Set mesh engines".into(),
-            description: "Select 1 to 16 mesh engine names or IDs (e.g. [\"local\", \"p50\"]) to aggregate.".into(),
+            description:
+                "Select 1 to 16 mesh engine names or IDs (e.g. [\"local\", \"p50\"]) to aggregate."
+                    .into(),
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -681,7 +687,7 @@ def _update_bandwidth_series(label: str, proc_rates: dict) -> dict:
     active_names = set(top_names)
     for name in list(bw_series_map.keys()):
         if name not in active_names and len(bw_series_map) > MAX_TOP_PROCESSES * 2:
-            del bw_series_map[name]
+            bw_series_map.pop(name, None)
 
     target_len = len(bw_labels)
     for name in top_names:
@@ -1141,7 +1147,7 @@ async def on_action(action, args, ctx):
             res = await net_capture(action="stop", capture_id=cap_id, engine=eng)
         caps = dict(config.get("active_captures", {}))
         if eng in caps:
-            del caps[eng]
+            caps.pop(eng, None)
         config["active_captures"] = caps
         deck_checkpoint(config)
         await collect()
@@ -1205,9 +1211,7 @@ async def on_action(action, args, ctx):
 pub fn network_script(deck_id: &str, deck_title: &str) -> String {
     let deck_id_lit = serde_json::to_string(deck_id).expect("valid json string");
     let title_lit = serde_json::to_string(deck_title).expect("valid json string");
-    format!(
-        "DECK_ID: str = {deck_id_lit}\nDECK_TITLE: str = {title_lit}\n\n{NETWORK_SCRIPT_BODY}"
-    )
+    format!("DECK_ID: str = {deck_id_lit}\nDECK_TITLE: str = {title_lit}\n\n{NETWORK_SCRIPT_BODY}")
 }
 
 /// Create a complete `network` Deck with the 7 §3.4 sections (Overview MetricGrid, Bandwidth AreaChart,

@@ -1,7 +1,5 @@
 //! [`WatchEngine`]: atomic `<data_dir>/netmon/watch.json` persistence, rule CRUD, and tick evaluation
 //! coordinator (design 251 C6, Part C FC4, lane `L4-watch-sensor`).
-//!
-//! Frozen contract: lane `L4-watch-sensor` owns this file.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -160,9 +158,9 @@ impl WatchEngine {
             std::fs::create_dir_all(parent)?;
         }
         let json = format_watch_file(file)?;
-        let tmp = self
-            .path
-            .with_file_name(format!("{}.tmp.{}", super::WATCH_FILE, std::process::id()));
+        let tmp =
+            self.path
+                .with_file_name(format!("{}.tmp.{}", super::WATCH_FILE, std::process::id()));
         let write_res = (|| -> anyhow::Result<()> {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(json.as_bytes())?;

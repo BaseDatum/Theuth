@@ -11,8 +11,8 @@ use tempfile::TempDir;
 use crate::mesh::{SourceEventKind, sanitize_and_validate_source_event};
 use crate::model::{ScriptMode, ScriptStatus};
 use crate::network_template::{
-    DBIP_ATTRIBUTION, NETWORK_MESH_SNAPSHOT_SCHEMA, NETWORK_TEMPLATE_ID,
-    network_declared_actions, network_mesh_source_event, network_script, network_world_map_html,
+    DBIP_ATTRIBUTION, NETWORK_MESH_SNAPSHOT_SCHEMA, NETWORK_TEMPLATE_ID, network_declared_actions,
+    network_mesh_source_event, network_script, network_world_map_html,
 };
 use crate::owner::{CreateDeckMsg, DeckSupervisor};
 use crate::store::DeckStore;
@@ -108,7 +108,11 @@ fn network_declared_actions_cover_all_six_controls() {
 
     let set_engines = actions.iter().find(|a| a.name == "set_engines").unwrap();
     let v_eng = jsonschema::validator_for(&set_engines.schema).unwrap();
-    assert!(v_eng.validate(&json!({ "engines": ["local", "p50"] })).is_ok());
+    assert!(
+        v_eng
+            .validate(&json!({ "engines": ["local", "p50"] }))
+            .is_ok()
+    );
     assert!(v_eng.validate(&json!({ "engines": [] })).is_err());
 
     let pause = actions.iter().find(|a| a.name == "pause_refresh").unwrap();
@@ -205,6 +209,11 @@ fn network_script_is_portable_monty_python() {
     assert!(
         !code.contains(" yield "),
         "Monty script must not use generators"
+    );
+    // Monty's parser rejects `del` when it reaches it (a dry run with no traffic never does); use `.pop`.
+    assert!(
+        !code.lines().any(|l| l.trim_start().starts_with("del ")),
+        "Monty script must not use `del`"
     );
 }
 
@@ -335,5 +344,27 @@ async fn create_network_deck_scaffolds_all_seven_sections_and_pending_script() {
     assert_eq!(pending.declared_actions.len(), 6);
     assert_eq!(detail.doc.script_ref.pending_rev, Some(1));
     assert_eq!(detail.doc.script_ref.active_rev, None);
-    assert_eq!(detail.doc.script_ref.mode.as_deref(), Some("hybrid"));
+    // `build_detail` reconciles `script_ref` from SQLite: `mode` names the ACTIVE script's mode, so it
+    // stays empty until rev 1 is approved (the pending rev's mode is asserted `Hybrid` above).
+    assert_eq!(detail.doc.script_ref.mode, None);
+
+    // The script must run under Monty, not only read like Python (`del` is unsupported, for one): the same
+    // dry run `deck_script_check` does, with tools stubbed. Needs the in-process interpreter.
+    #[cfg(feature = "inproc-monty")]
+    {
+        let check = sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: detail.doc.doc_id.clone(),
+                code: pending.code.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .expect("script check");
+        assert!(
+            check.exception.is_none(),
+            "network script raised under Monty: {:?}",
+            check.exception
+        );
+    }
 }

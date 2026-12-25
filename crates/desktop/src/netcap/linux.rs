@@ -1,7 +1,5 @@
 //! Linux `pkexec` + `setcap` helper management for `theuth-netcapd` (design 251 Part C FC3,
 //! lane `L3-netcapd-helper`).
-//!
-//! Frozen contract: lane `L3-netcapd-helper` owns this file.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

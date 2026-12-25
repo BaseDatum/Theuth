@@ -1,8 +1,6 @@
 //! Existing-access capture backend (first path, design 251 Part C D2-2, lane `L2-capture-tools`):
 //! uses BPF devices the user can already read (macOS ChmodBPF / `access_bpf`), Linux `CAP_NET_RAW`,
 //! or user-installed Windows Npcap (`wpcap.dll`) without requiring `theuth-netcapd`.
-//!
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 use std::net::IpAddr;
 
@@ -136,8 +134,38 @@ fn has_non_link_local_addr(iface: &Iface) -> bool {
     })
 }
 
-/// Pick the best default interface when `iface` is `None` or `"auto"`.
+/// Local source address the kernel would use for internet traffic: a connected UDP socket sends nothing,
+/// it only resolves the route. `None` offline or without any default route.
+fn default_route_local_ip() -> Option<IpAddr> {
+    let probe = |bind: &str, peer: &str| {
+        let sock = std::net::UdpSocket::bind(bind).ok()?;
+        sock.connect(peer).ok()?;
+        let ip = sock.local_addr().ok()?.ip();
+        (!ip.is_unspecified()).then_some(ip)
+    };
+    probe("0.0.0.0:0", "1.1.1.1:53").or_else(|| probe("[::]:0", "[2606:4700:4700::1111]:53"))
+}
+
+fn iface_has_ip(iface: &Iface, ip: IpAddr) -> bool {
+    iface.addrs.iter().any(|raw| {
+        let cleaned = raw.split(['/', '%']).next().unwrap_or(raw).trim();
+        cleaned.parse::<IpAddr>().ok() == Some(ip)
+    })
+}
+
+/// Pick the best default interface when `iface` is `None` or `"auto"`: the one carrying the default
+/// route (a Mac on Ethernet `en14` with Wi-Fi `en0` also up captures on `en14`), else by name heuristics.
 pub fn pick_default_iface(ifaces: &[Iface]) -> Option<String> {
+    pick_default_iface_with(ifaces, default_route_local_ip())
+}
+
+/// [`pick_default_iface`] with the default route's local address given (`None`: name heuristics only).
+pub fn pick_default_iface_with(ifaces: &[Iface], route_ip: Option<IpAddr>) -> Option<String> {
+    if let Some(ip) = route_ip
+        && let Some(found) = ifaces.iter().find(|i| i.up && iface_has_ip(i, ip))
+    {
+        return Some(found.name.clone());
+    }
     const PREFERRED: &[&str] = &["en0", "eth0", "wlan0"];
     for wanted in PREFERRED {
         if let Some(found) = ifaces.iter().find(|i| {
@@ -152,10 +180,7 @@ pub fn pick_default_iface(ifaces: &[Iface]) -> Option<String> {
     {
         return Some(found.name.clone());
     }
-    if let Some(found) = ifaces
-        .iter()
-        .find(|i| i.up && !is_loopback_name(&i.name))
-    {
+    if let Some(found) = ifaces.iter().find(|i| i.up && !is_loopback_name(&i.name)) {
         return Some(found.name.clone());
     }
     if let Some(found) = ifaces.iter().find(|i| i.up) {

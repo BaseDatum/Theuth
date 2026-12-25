@@ -1,7 +1,5 @@
 //! Dynamic runtime loader for system `libpcap` / `Npcap` (`wpcap.dll`) with zero link-time dependency
 //! (design 251 Part C D2-1, lane `L2-capture-tools`).
-//!
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -75,6 +73,16 @@ struct PcapPkthdr {
     len: u32,
 }
 
+// `struct pcap_pkthdr` ABI: 64-bit Unix `timeval` is 16 bytes (macOS pads its i32 `tv_usec`), Npcap's is two i32s.
+#[cfg(all(unix, not(target_os = "ios"), target_pointer_width = "64"))]
+const _: () = assert!(
+    std::mem::size_of::<PcapPkthdr>() == 24 && std::mem::offset_of!(PcapPkthdr, caplen) == 16
+);
+#[cfg(target_os = "windows")]
+const _: () = assert!(
+    std::mem::size_of::<PcapPkthdr>() == 16 && std::mem::offset_of!(PcapPkthdr, caplen) == 8
+);
+
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 #[repr(C)]
 struct BpfProgram {
@@ -132,8 +140,7 @@ type FnFreeCode = unsafe extern "C" fn(*mut BpfProgram);
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 type FnDatalink = unsafe extern "C" fn(*mut PcapT) -> c_int;
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
-type FnNextEx =
-    unsafe extern "C" fn(*mut PcapT, *mut *mut PcapPkthdr, *mut *const u8) -> c_int;
+type FnNextEx = unsafe extern "C" fn(*mut PcapT, *mut *mut PcapPkthdr, *mut *const u8) -> c_int;
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 type FnStats = unsafe extern "C" fn(*mut PcapT, *mut PcapStat) -> c_int;
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
@@ -166,12 +173,7 @@ struct PcapFns {
 }
 
 #[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
-    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
-    fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
-}
+use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryW};
 
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 struct LibHandle {
@@ -330,7 +332,8 @@ fn lookup_raw_symbol(handle: *mut c_void, name: &str) -> Option<*const c_void> {
     let ptr = unsafe { libc::dlsym(handle, c_name.as_ptr()) as *const c_void };
     #[cfg(target_os = "windows")]
     // SAFETY: `handle` is an active `LoadLibraryW` module handle and `c_name` is NUL-terminated.
-    let ptr = unsafe { GetProcAddress(handle, c_name.as_ptr().cast::<u8>()) };
+    let ptr = unsafe { GetProcAddress(handle, c_name.as_ptr().cast::<u8>()) }
+        .map_or(std::ptr::null(), |f| f as *const c_void);
     (!ptr.is_null()).then_some(ptr)
 }
 
@@ -338,7 +341,10 @@ fn lookup_raw_symbol(handle: *mut c_void, name: &str) -> Option<*const c_void> {
 unsafe fn resolve_fn<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, String> {
     let ptr = lookup_raw_symbol(handle, name)
         .ok_or_else(|| format!("libpcap symbol `{name}` not found"))?;
-    debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const c_void>());
+    debug_assert_eq!(
+        std::mem::size_of::<F>(),
+        std::mem::size_of::<*const c_void>()
+    );
     // SAFETY: Caller supplies the exact C function pointer signature matching `name`, and
     // function pointers have the same size as `*const c_void` on supported Unix/Windows targets.
     Ok(unsafe { std::mem::transmute_copy::<*const c_void, F>(&ptr) })
@@ -347,7 +353,10 @@ unsafe fn resolve_fn<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, Stri
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 unsafe fn resolve_opt_fn<F: Copy>(handle: *mut c_void, name: &str) -> Option<F> {
     let ptr = lookup_raw_symbol(handle, name)?;
-    debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const c_void>());
+    debug_assert_eq!(
+        std::mem::size_of::<F>(),
+        std::mem::size_of::<*const c_void>()
+    );
     // SAFETY: Same ABI guarantees as `resolve_fn`.
     Some(unsafe { std::mem::transmute_copy::<*const c_void, F>(&ptr) })
 }
@@ -399,7 +408,9 @@ unsafe fn sockaddr_to_ip(addr: *const c_void) -> Option<IpAddr> {
         libc::AF_INET => {
             // SAFETY: Family is `AF_INET`, so `addr` points to `libc::sockaddr_in`.
             let sin = unsafe { &*(addr.cast::<libc::sockaddr_in>()) };
-            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))))
+            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                sin.sin_addr.s_addr,
+            ))))
         }
         libc::AF_INET6 => {
             // SAFETY: Family is `AF_INET6`, so `addr` points to `libc::sockaddr_in6`.
@@ -528,7 +539,10 @@ impl PcapLib {
             // SAFETY: `alldevs` and `errbuf` are valid output buffers for `pcap_findalldevs`.
             let rc = unsafe { (self.lib.fns.pcap_findalldevs)(&mut alldevs, errbuf.as_mut_ptr()) };
             if rc != 0 {
-                return Err(format!("pcap_findalldevs failed: {}", c_buf_to_string(&errbuf)));
+                return Err(format!(
+                    "pcap_findalldevs failed: {}",
+                    c_buf_to_string(&errbuf)
+                ));
             }
             let mut out = Vec::new();
             let mut cur = alldevs;
@@ -736,7 +750,8 @@ impl PcapHandle {
             let mut hdr_ptr: *mut PcapPkthdr = ptr::null_mut();
             let mut data_ptr: *const u8 = ptr::null();
             // SAFETY: `self.handle` is uniquely owned here and output pointers are valid.
-            let rc = unsafe { (self.lib.fns.pcap_next_ex)(self.handle, &mut hdr_ptr, &mut data_ptr) };
+            let rc =
+                unsafe { (self.lib.fns.pcap_next_ex)(self.handle, &mut hdr_ptr, &mut data_ptr) };
             match rc {
                 1 => {
                     if hdr_ptr.is_null() || data_ptr.is_null() {

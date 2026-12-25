@@ -56,6 +56,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_EventLog",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
 wmi = { version = "=0.18.4", default-features = false }

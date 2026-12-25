@@ -97,14 +97,18 @@ impl Tool for NetFlowsTool {
             let bucket_secs = match a.bucket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(b) => match super::window_ms(b) {
                     Ok(ms) => (ms / 1_000).max(1),
-                    Err(e) => return Ok(ToolOutput::err(format!("net_flows: invalid bucket: {e}"))),
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!("net_flows: invalid bucket: {e}")));
+                    }
                 },
                 None => 1,
             };
             let filter_expr = match a.filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(f) => match parse_text(f) {
                     Ok(expr) => Some(expr),
-                    Err(e) => return Ok(ToolOutput::err(format!("net_flows: invalid filter: {e}"))),
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!("net_flows: invalid filter: {e}")));
+                    }
                 },
                 None => None,
             };
@@ -277,11 +281,23 @@ fn build_socket_proc_map(sockets: &[SocketRow]) -> SockProcMap {
     for s in sockets {
         if let (Some(remote), Some(proc_)) = (s.remote, &s.proc_) {
             map.insert(
-                (s.proto, s.local.ip(), s.local.port(), remote.ip(), remote.port()),
+                (
+                    s.proto,
+                    s.local.ip(),
+                    s.local.port(),
+                    remote.ip(),
+                    remote.port(),
+                ),
                 proc_.name.clone(),
             );
             map.insert(
-                (s.proto, remote.ip(), remote.port(), s.local.ip(), s.local.port()),
+                (
+                    s.proto,
+                    remote.ip(),
+                    remote.port(),
+                    s.local.ip(),
+                    s.local.port(),
+                ),
                 proc_.name.clone(),
             );
         }
@@ -490,64 +506,65 @@ fn execute(
     bucket_secs: i64,
 ) -> anyhow::Result<ToolOutput> {
     let trimmed = source.trim();
-    let (source_kind, mut flows, buckets, sources, mut blind_spots) =
-        if trimmed.eq_ignore_ascii_case("live") {
-            match ctx.capture.live_flows(None) {
-                Ok((backend, flows, buckets)) => (
-                    "live",
-                    flows,
-                    buckets,
-                    vec![format!("capture:{backend}")],
-                    Vec::new(),
-                ),
-                Err(_) => {
-                    return Ok(super::unavailable(
-                        "no active capture matches source",
-                        Some(
-                            "start a capture with `net_capture action=start` or pass a pcap/pcapng artifact id or path",
-                        ),
-                        json!({"source": source}),
-                    ));
-                }
-            }
-        } else if let Ok(cap_id) = trimmed.parse::<u32>() {
-            match ctx.capture.live_flows(Some(cap_id)) {
-                Ok((backend, flows, buckets)) => (
-                    "capture_id",
-                    flows,
-                    buckets,
-                    vec![format!("capture:{backend}")],
-                    Vec::new(),
-                ),
-                Err(_) => {
-                    return Ok(super::unavailable(
-                        "no active capture matches source",
-                        Some(
-                            "start a capture with `net_capture action=start` or pass a pcap/pcapng artifact id or path",
-                        ),
-                        json!({"source": source}),
-                    ));
-                }
-            }
-        } else {
-            let Some(path) = ctx.capture.resolve_artifact(trimmed) else {
+    let (source_kind, mut flows, buckets, sources, mut blind_spots) = if trimmed
+        .eq_ignore_ascii_case("live")
+    {
+        match ctx.capture.live_flows(None) {
+            Ok((backend, flows, buckets)) => (
+                "live",
+                flows,
+                buckets,
+                vec![format!("capture:{backend}")],
+                Vec::new(),
+            ),
+            Err(_) => {
                 return Ok(super::unavailable(
-                    "capture source not found",
+                    "no active capture matches source",
                     Some(
-                        "pass `live`, an active capture id, an artifact id from `net_capture action=stop`, or a readable pcap/pcapng file path",
+                        "start a capture with `net_capture action=start` or pass a pcap/pcapng artifact id or path",
                     ),
                     json!({"source": source}),
                 ));
-            };
-            let (flows, buckets) = read_file_flows(&path, filter)?;
-            (
-                "file",
+            }
+        }
+    } else if let Ok(cap_id) = trimmed.parse::<u32>() {
+        match ctx.capture.live_flows(Some(cap_id)) {
+            Ok((backend, flows, buckets)) => (
+                "capture_id",
                 flows,
                 buckets,
-                vec![format!("file:{}", path.display())],
+                vec![format!("capture:{backend}")],
                 Vec::new(),
-            )
+            ),
+            Err(_) => {
+                return Ok(super::unavailable(
+                    "no active capture matches source",
+                    Some(
+                        "start a capture with `net_capture action=start` or pass a pcap/pcapng artifact id or path",
+                    ),
+                    json!({"source": source}),
+                ));
+            }
+        }
+    } else {
+        let Some(path) = ctx.capture.resolve_artifact(trimmed) else {
+            return Ok(super::unavailable(
+                "capture source not found",
+                Some(
+                    "pass `live`, an active capture id, an artifact id from `net_capture action=stop`, or a readable pcap/pcapng file path",
+                ),
+                json!({"source": source}),
+            ));
         };
+        let (flows, buckets) = read_file_flows(&path, filter)?;
+        (
+            "file",
+            flows,
+            buckets,
+            vec![format!("file:{}", path.display())],
+            Vec::new(),
+        )
+    };
 
     if source_kind != "file"
         && let Some(expr) = filter
@@ -578,7 +595,12 @@ fn execute(
         }
         let key: Vec<String> = group_by
             .iter()
-            .map(|f| fields.get(f.as_str()).cloned().unwrap_or_else(|| "unknown".into()))
+            .map(|f| {
+                fields
+                    .get(f.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".into())
+            })
             .collect();
         let bytes = flow.total_bytes();
         let packets = flow.pkts[0].saturating_add(flow.pkts[1]);
@@ -630,7 +652,10 @@ fn execute(
                         obj.insert("flows".into(), json!(agg.flows));
                     }
                     "duration" => {
-                        obj.insert("duration".into(), json!((agg.duration_s * 1000.0).round() / 1000.0));
+                        obj.insert(
+                            "duration".into(),
+                            json!((agg.duration_s * 1000.0).round() / 1000.0),
+                        );
                     }
                     "retrans" => {
                         obj.insert("retrans".into(), json!(agg.retrans));
@@ -680,8 +705,10 @@ fn execute(
         }),
     ));
 
-    let show_geo_attr =
-        has_sankey || group_by.iter().any(|g| matches!(g.as_str(), "country" | "asn"));
+    let show_geo_attr = has_sankey
+        || group_by
+            .iter()
+            .any(|g| matches!(g.as_str(), "country" | "asn"));
     if show_geo_attr {
         parts.push(cards::attribution());
     }

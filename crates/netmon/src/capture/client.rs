@@ -1,6 +1,4 @@
 //! Client for `theuth-netcapd` over `netcap-proto` (design 251 C4, Part C FC2, lane `L2-capture-tools`).
-//!
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -131,11 +129,7 @@ pub fn probe_helper(data_dir: &Path) -> HelperState {
                         HelperState::NotInstalled
                     }
                 }
-                #[cfg(not(any(
-                    target_os = "macos",
-                    target_os = "linux",
-                    target_os = "windows"
-                )))]
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                 {
                     HelperState::NotInstalled
                 }
@@ -338,11 +332,7 @@ impl HelperClient {
             Self::handshake(Box::new(pipe), Box::new(writer))
         }
 
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "windows"
-        )))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             Err("capture helper is not supported on this platform".into())
         }

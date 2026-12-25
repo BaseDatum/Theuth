@@ -761,8 +761,8 @@ impl Bridge<'_> {
         };
         if let Ok(rel) = Path::new(&given).strip_prefix("/netmon") {
             let root_raw = self.data_dir.join("netmon");
-            let root = std::fs::canonicalize(&root_raw)
-                .map_err(|e| format!("{name}: {given}: {e}"))?;
+            let root =
+                std::fs::canonicalize(&root_raw).map_err(|e| format!("{name}: {given}: {e}"))?;
             let joined = if rel.as_os_str().is_empty() {
                 root.clone()
             } else {

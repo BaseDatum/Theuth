@@ -1,7 +1,4 @@
 //! Desktop privileged capture helper management (design 251 A1.4, A2 §3.6, Part C FC3).
-//!
-//! Shared contract file: owned by the frozen contract; lane `L3-netcapd-helper` owns
-//! `macos.rs`, `linux.rs`, and `windows.rs`.
 
 use serde::{Deserialize, Serialize};
 

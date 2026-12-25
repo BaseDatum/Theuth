@@ -1,9 +1,6 @@
 //! Live capture (phase 2, design 251 Part C FC2): the existing-access dynamic `libpcap`/`wpcap.dll` backend
 //! (first path), the `theuth-netcapd` client over `netcap-proto`, the bounded ring buffer → pcapng artifact
 //! writer, and [`CaptureManager`].
-//!
-//! Shared contract file: owned by the frozen contract; lane `L2-capture-tools` owns the submodules
-//! (`pcap_dl`, `existing`, `client`, `ring`, `manager`, `tests`) and `tools/{capture,flows}.rs`.
 
 use std::path::PathBuf;
 

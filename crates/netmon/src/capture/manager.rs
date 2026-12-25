@@ -1,7 +1,5 @@
 //! [`CaptureManager`]: coordinates active live captures across existing-access pcap and the
 //! `theuth-netcapd` helper (design 251 Part C FC2, lane `L2-capture-tools`).
-//!
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,8 +22,8 @@ use super::existing::{pick_default_iface, probe_existing_access};
 use super::pcap_dl::{PcapBreaker, PcapHandle, PcapLib};
 use super::ring::{CaptureRing, lookup_saved_capture, record_saved_capture};
 use super::{
-    CaptureRunningInfo, CaptureStartInfo, CaptureStartReq, CaptureStopInfo, DEFAULT_RING_FILE_BYTES,
-    DEFAULT_SNAPLEN, HELPER_WISH_FILE, SavedCaptureRecord,
+    CaptureRunningInfo, CaptureStartInfo, CaptureStartReq, CaptureStopInfo,
+    DEFAULT_RING_FILE_BYTES, DEFAULT_SNAPLEN, HELPER_WISH_FILE, SavedCaptureRecord,
 };
 
 static WISH_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -433,11 +431,7 @@ impl CaptureManager {
                     .ok_or_else(|| "no capturable network interface found".to_owned())?
             }
         };
-        let bpf = req
-            .bpf
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let bpf = req.bpf.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let handle = lib.open_live(&iface, snaplen, bpf)?;
         let linktype = handle.datalink();
         let backend = lib.backend_name().to_owned();
@@ -670,11 +664,7 @@ impl CaptureManager {
 
         cap.stop_flag.store(true, Ordering::SeqCst);
         cap.breaker.trigger();
-        let ring = cap
-            .thread
-            .take()
-            .and_then(|h| h.join().ok())
-            .flatten();
+        let ring = cap.thread.take().and_then(|h| h.join().ok()).flatten();
 
         let ended_at = crate::actor::now_ms();
         let duration_ms = ended_at.saturating_sub(cap.started_at).max(0) as u64;

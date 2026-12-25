@@ -123,7 +123,7 @@ fn pktap_decodes_ethernet_ipv4_tcp_with_pid_and_comm() {
     assert_eq!(hdr.pid, Some(4242));
     assert_eq!(hdr.comm.as_deref(), Some("curl"));
 
-    let d = decode(DataLink::Unknown(DLT_PKTAP), &frame, frame.len() as u32);
+    let d = decode(DataLink::from(DLT_PKTAP), &frame, frame.len() as u32);
     assert_eq!(d.stack, ["pktap", "eth", "ipv4", "tcp"]);
     assert_eq!(d.pid, Some(4242));
     assert_eq!(d.comm.as_deref(), Some("curl"));
@@ -169,7 +169,7 @@ fn pktap_falls_back_to_effective_pid_and_rejects_truncated_or_nested() {
     assert_eq!(hdr.comm.as_deref(), Some("Safari"));
 
     let d = decode(
-        DataLink::Unknown(DLT_PKTAP),
+        DataLink::from(DLT_PKTAP),
         &eff_frame,
         eff_frame.len() as u32,
     );
@@ -210,7 +210,7 @@ fn pktap_falls_back_to_effective_pid_and_rejects_truncated_or_nested() {
         ecomm: "",
     });
     nested.extend_from_slice(&inner);
-    let d_nested = decode(DataLink::Unknown(DLT_PKTAP), &nested, nested.len() as u32);
+    let d_nested = decode(DataLink::from(DLT_PKTAP), &nested, nested.len() as u32);
     assert_eq!(d_nested.stack, ["pktap"]);
     assert!(d_nested
         .malformed
@@ -394,6 +394,13 @@ fn live_write_pcapng_roundtrips_through_read_capture() {
 
     let written = LiveAnalysis::write_pcapng(&path, &ifaces, &packets).expect("write_pcapng");
     assert_eq!(written, 2);
+    // Section header in host byte order (pcap-file defaults to big-endian, which Apple's tcpdump cannot read).
+    let head = std::fs::read(&path).expect("read pcapng");
+    assert_eq!(
+        &head[8..12],
+        &0x1A2B_3C4Du32.to_ne_bytes(),
+        "byte-order magic"
+    );
 
     let mut seen = Vec::new();
     let meta = read_capture(&path, None, |_meta, fr| {
@@ -418,7 +425,7 @@ fn live_write_pcapng_roundtrips_through_read_capture() {
     assert_eq!(seen[0].3.sport(), Some(40_001));
     assert_eq!(seen[0].3.dport(), Some(443));
 
-    assert_eq!(seen[1].0, DataLink::Unknown(DLT_PKTAP));
+    assert_eq!(seen[1].0, DataLink::PKTAP);
     assert_eq!(seen[1].1, Duration::from_nanos(ts1));
     assert_eq!(seen[1].2, packets[1].orig_len);
     assert_eq!(seen[1].3.src, Some(IpAddr::V4(pktap_ip_src)));

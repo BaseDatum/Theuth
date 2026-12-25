@@ -398,10 +398,5 @@ pub fn window_ms(s: &str) -> anyhow::Result<i64> {
     Ok(ms.min(30 * 86_400_000))
 }
 
-/// The phase-0 body of every tool until its lane fills it.
-pub(crate) fn not_implemented(tool: &'static str) -> ToolOutput {
-    unavailable("not implemented yet", None, json!({"tool": tool}))
-}
-
 #[cfg(test)]
 mod tests;

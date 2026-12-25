@@ -1,5 +1,4 @@
 //! Unit and integration tests for `crates/netmon/src/capture` (lane `L2-capture-tools`).
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +9,7 @@ use formats_netcap::live::{LiveAnalysis, LivePacket};
 use netcap_proto::Iface;
 use serde_json::{Value, json};
 
-use super::existing::pick_default_iface;
+use super::existing::{pick_default_iface, pick_default_iface_with};
 use super::ring::{CaptureRing, lookup_saved_capture, record_saved_capture};
 use super::{CaptureManager, HELPER_WISH_FILE, SavedCaptureRecord};
 use crate::cards;
@@ -31,8 +30,8 @@ fn test_cx(dir: &Path) -> ToolCx {
 
 fn ipv4_checksum(hdr: &[u8]) -> u16 {
     let mut sum = 0u32;
-    for chunk in hdr.chunks_exact(2) {
-        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    for chunk in hdr.as_chunks::<2>().0 {
+        sum += u32::from(u16::from_be_bytes(*chunk));
     }
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -100,7 +99,7 @@ fn build_tls_client_hello_frame(
     // SNI extension (type 0x0000)
     let name_bytes = sni.as_bytes();
     let list_len = (1 + 2 + name_bytes.len()) as u16;
-    let ext_len = (2 + list_len) as u16;
+    let ext_len = 2 + list_len;
     let mut exts = Vec::new();
     exts.extend_from_slice(&0x0000u16.to_be_bytes());
     exts.extend_from_slice(&ext_len.to_be_bytes());
@@ -278,8 +277,29 @@ fn pick_default_iface_prefers_up_non_loopback() {
             up: true,
         },
     ];
-    assert_eq!(pick_default_iface(&ifaces), Some("en0".into()));
+    assert_eq!(pick_default_iface_with(&ifaces, None), Some("en0".into()));
     assert_eq!(pick_default_iface(&[]), None);
+}
+
+#[test]
+fn pick_default_iface_follows_the_default_route_over_name_preference() {
+    // Machine 333: Ethernet `en14` carries the default route while Wi-Fi `en0` is also up.
+    let iface = |name: &str, addr: &str| Iface {
+        name: name.into(),
+        description: None,
+        linktype: 1,
+        addrs: vec!["fe80::1".into(), addr.into()],
+        up: true,
+    };
+    let ifaces = vec![iface("en14", "192.168.8.11"), iface("en0", "192.168.8.21")];
+    let route = Some("192.168.8.11".parse().unwrap());
+    assert_eq!(pick_default_iface_with(&ifaces, route), Some("en14".into()));
+    // A route address on no listed interface falls back to the name heuristics.
+    let elsewhere = Some("10.9.9.9".parse().unwrap());
+    assert_eq!(
+        pick_default_iface_with(&ifaces, elsewhere),
+        Some("en0".into())
+    );
 }
 
 #[tokio::test]
@@ -362,8 +382,13 @@ async fn net_flows_reads_pcapng_file_groups_and_builds_sankey() {
     let pcap_path = dir.path().join("flows.pcapng");
 
     let dns_bytes = build_dns_query_frame([192, 168, 1, 10], [1, 1, 1, 1], 54321, 53);
-    let tls_bytes =
-        build_tls_client_hello_frame([192, 168, 1, 10], [8, 8, 8, 8], 54322, 443, "api.example.com");
+    let tls_bytes = build_tls_client_hello_frame(
+        [192, 168, 1, 10],
+        [8, 8, 8, 8],
+        54322,
+        443,
+        "api.example.com",
+    );
 
     let pkts = vec![
         LivePacket {
@@ -414,10 +439,7 @@ async fn net_flows_reads_pcapng_file_groups_and_builds_sankey() {
     assert_eq!(v["total_flows"], 2);
     let rows = v["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    let countries: Vec<&str> = rows
-        .iter()
-        .filter_map(|r| r["country"].as_str())
-        .collect();
+    let countries: Vec<&str> = rows.iter().filter_map(|r| r["country"].as_str()).collect();
     assert!(countries.contains(&"AU"), "expected AU in {rows:?}");
     assert!(countries.contains(&"US"), "expected US in {rows:?}");
 

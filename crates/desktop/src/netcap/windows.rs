@@ -1,6 +1,4 @@
 //! Windows `TheuthNetcap` service management (design 251 Part C FC3, lane `L3-netcapd-helper`).
-//!
-//! Frozen contract: lane `L3-netcapd-helper` owns this file.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -94,8 +92,9 @@ pub fn status() -> NetcapHelperStatus {
         state: "not_installed".into(),
         os: "windows".into(),
         can_install: true,
-        detail: "Enable the opt-in TheuthNetcap Windows service for packet capture (one UAC prompt)."
-            .into(),
+        detail:
+            "Enable the opt-in TheuthNetcap Windows service for packet capture (one UAC prompt)."
+                .into(),
         attribution: DBIP_ATTRIBUTION.into(),
     }
 }

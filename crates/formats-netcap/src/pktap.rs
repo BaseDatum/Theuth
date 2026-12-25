@@ -1,7 +1,4 @@
 //! Apple `DLT_PKTAP` (258) header parser and decoder (design 251 Part C FC1, lane `L1-formats-live`).
-//!
-//! Frozen contract: lane `L1-formats-live` owns this file and replaces every `todo!()` body while
-//! keeping all public items and signatures unchanged.
 
 use pcap_file::DataLink;
 
@@ -52,9 +49,10 @@ fn cstr_trimmed(bytes: &[u8]) -> String {
 /// - `40..44`: `pth_protocol_family: u32`
 /// - `44..48`: `pth_frame_pre_length: u32`
 /// - `52..56`: `pth_pid: i32` (`-1` or `0` = unknown)
-/// - `56..76`: `pth_comm: [u8; 20]` (NUL-terminated process name)
+/// - `56..73`: `pth_comm: [u8; MAXCOMLEN + 1]` (17 bytes, NUL-terminated, padded to `76` where
+///   `pth_svc` starts; libpcap reads the same span as `pkt_cmdname[20]`)
 /// - `84..88`: `pth_epid: i32` (effective pid, fallback when `pth_pid <= 0`)
-/// - `88..108`: `pth_ecomm: [u8; 20]` (effective comm, fallback when `pth_comm` is empty)
+/// - `88..105`: `pth_ecomm: [u8; MAXCOMLEN + 1]` (effective comm, fallback when `pth_comm` is empty; padded to `108`)
 pub fn parse_pktap_header(data: &[u8]) -> Result<PktapHeader, String> {
     if data.len() < 4 {
         return Err("pktap header truncated (< 4 bytes)".into());

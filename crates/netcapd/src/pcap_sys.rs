@@ -1,7 +1,5 @@
 //! Dynamic runtime `libpcap` / `Npcap` loader inside `theuth-netcapd`
 //! (design 251 Part C D2-1, lane `L3-netcapd-helper`).
-//!
-//! Frozen contract: lane `L3-netcapd-helper` owns this file.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 #[cfg(any(unix, windows))]
@@ -69,6 +67,16 @@ struct PcapPkthdr {
     caplen: u32,
     len: u32,
 }
+
+// `struct pcap_pkthdr` ABI: 64-bit Unix `timeval` is 16 bytes (macOS pads its i32 `tv_usec`), Npcap's is two i32s.
+#[cfg(all(unix, target_pointer_width = "64"))]
+const _: () = assert!(
+    std::mem::size_of::<PcapPkthdr>() == 24 && std::mem::offset_of!(PcapPkthdr, caplen) == 16
+);
+#[cfg(windows)]
+const _: () = assert!(
+    std::mem::size_of::<PcapPkthdr>() == 16 && std::mem::offset_of!(PcapPkthdr, caplen) == 8
+);
 
 #[repr(C)]
 struct BpfProgram {
@@ -523,7 +531,8 @@ impl PcapLib {
         snaplen: u32,
         bpf: Option<&str>,
     ) -> Result<PcapHandle, String> {
-        let c_iface = CString::new(iface).map_err(|_| format!("invalid interface name {iface:?}"))?;
+        let c_iface =
+            CString::new(iface).map_err(|_| format!("invalid interface name {iface:?}"))?;
         let mut errbuf = [0 as c_char; PCAP_ERRBUF_SIZE];
         // SAFETY: `c_iface` is NUL-terminated and `errbuf` has `PCAP_ERRBUF_SIZE` bytes.
         let p = unsafe { (self.vt.pcap_create)(c_iface.as_ptr(), errbuf.as_mut_ptr()) };

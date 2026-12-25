@@ -1,7 +1,5 @@
 //! Windows named-pipe server (`\\.\pipe\<name>`) for `theuth-netcapd`
 //! (design 251 C4, Part C FC3, lane `L3-netcapd-helper`).
-//!
-//! Frozen contract: lane `L3-netcapd-helper` owns this file.
 
 use crate::server::CaptureBackend;
 
@@ -245,7 +243,7 @@ mod windows_impl {
             .collect();
 
         let mut sec = OwnerSecurity::new()?;
-        let check = SidCheck::default();
+        let check = SidCheck;
 
         loop {
             let sa = sec.as_attrs();

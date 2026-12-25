@@ -1,7 +1,5 @@
 //! Watch rule evaluator for all 8 [`crate::types::WatchKind`] variants
 //! (design 251 Part B §3.5, Part C FC4, lane `L4-watch-sensor`).
-//!
-//! Frozen contract: lane `L4-watch-sensor` owns this file.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -562,7 +560,10 @@ fn eval_favourite(rule: &WatchRule, tick: &WatchTick<'_>) -> Vec<WatchEvent> {
             .clone()
             .or_else(|| e.rdns.clone())
             .unwrap_or_else(|| ip_str.clone());
-        let dedup_key = (proc_name.to_ascii_lowercase(), host_label.to_ascii_lowercase());
+        let dedup_key = (
+            proc_name.to_ascii_lowercase(),
+            host_label.to_ascii_lowercase(),
+        );
         if !emitted.insert(dedup_key) {
             continue;
         }

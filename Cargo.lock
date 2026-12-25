@@ -20330,6 +20330,7 @@ dependencies = [
  "dns-lookup",
  "figment",
  "flate2",
+ "formats-netcap",
  "hex",
  "ipnet",
  "jsonrpsee",
@@ -31495,8 +31496,10 @@ dependencies = [
 name = "theuth-netcapd"
 version = "2.50.4"
 dependencies = [
+ "libc",
  "netcap-proto",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

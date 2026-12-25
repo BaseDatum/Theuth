@@ -83,10 +83,10 @@ impl WindowsBackend {
             .map(|(&id, _)| id)
             .collect();
         for id in done_ids {
-            if let Some(mut cap) = self.captures.remove(&id) {
-                if let Some(t) = cap.thread.take() {
-                    let _ = t.join();
-                }
+            if let Some(mut cap) = self.captures.remove(&id)
+                && let Some(t) = cap.thread.take()
+            {
+                let _ = t.join();
             }
         }
     }
@@ -97,7 +97,11 @@ impl WindowsBackend {
             .as_ref()
             .ok_or_else(|| "npcap (wpcap.dll) is not available on this host".to_string())?;
 
-        let iface = match req.iface.as_deref().filter(|s| !s.is_empty() && *s != "auto") {
+        let iface = match req
+            .iface
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto")
+        {
             Some(name) => name.to_string(),
             None => {
                 let ifaces = lib.list_ifaces()?;

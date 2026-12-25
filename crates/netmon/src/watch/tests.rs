@@ -1,5 +1,4 @@
 //! Unit tests for `crates/netmon/src/watch` and `net_watch` (lane `L4-watch-sensor`).
-//! Frozen contract: lane `L4-watch-sensor` owns this file.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -136,7 +135,10 @@ fn ulid_is_26_chars_crockford_and_monotonic() {
     let ts = 1_766_600_000_000i64;
     let mut prev = ulid::generate(ts);
     assert_eq!(prev.len(), 26);
-    assert!(prev.chars().all(|c| alphabet.contains(c)), "bad ulid: {prev}");
+    assert!(
+        prev.chars().all(|c| alphabet.contains(c)),
+        "bad ulid: {prev}"
+    );
 
     for _ in 0..200 {
         let cur = ulid::generate(ts);
@@ -147,7 +149,10 @@ fn ulid_is_26_chars_crockford_and_monotonic() {
     }
 
     let next_ms = ulid::generate(ts + 1);
-    assert!(prev < next_ms, "expected next ms > prev: {prev} < {next_ms}");
+    assert!(
+        prev < next_ms,
+        "expected next ms > prev: {prev} < {next_ms}"
+    );
 }
 
 #[test]
@@ -312,7 +317,11 @@ fn eval_list_hit_country_asn_threshold_dns_finding_and_new_destination_learning_
         store: Some(&store),
         proc_bytes_window: &proc_bytes,
     };
-    let r_new_dest = rule("new_dest", WatchKind::NewDestination, json!({"process": "*"}));
+    let r_new_dest = rule(
+        "new_dest",
+        WatchKind::NewDestination,
+        json!({"process": "*"}),
+    );
     let r_new_proc = rule("new_proc", WatchKind::NewProcessOnline, json!({}));
     assert!(evaluate_rule(&r_new_dest, &tick_learning).is_empty());
     assert!(evaluate_rule(&r_new_proc, &tick_learning).is_empty());
@@ -347,7 +356,11 @@ fn eval_list_hit_country_asn_threshold_dns_finding_and_new_destination_learning_
     assert!(ev_list[0].title.contains("feodo"));
 
     let ev_country = evaluate_rule(
-        &rule("non_us", WatchKind::Country, json!({"not_in": ["US", "DE"]})),
+        &rule(
+            "non_us",
+            WatchKind::Country,
+            json!({"not_in": ["US", "DE"]}),
+        ),
         &tick_mature,
     );
     assert_eq!(ev_country.len(), 1);
@@ -372,7 +385,11 @@ fn eval_list_hit_country_asn_threshold_dns_finding_and_new_destination_learning_
     assert_eq!(ev_thresh[0].process.as_deref(), Some("curl"));
 
     let ev_dns = evaluate_rule(
-        &rule("dns_dga", WatchKind::DnsFinding, json!({"kinds": ["dga", "tunnel"]})),
+        &rule(
+            "dns_dga",
+            WatchKind::DnsFinding,
+            json!({"kinds": ["dga", "tunnel"]}),
+        ),
         &tick_mature,
     );
     assert_eq!(ev_dns.len(), 1);
@@ -397,7 +414,11 @@ fn eval_list_hit_country_asn_threshold_dns_finding_and_new_destination_learning_
     let dir = tempfile::tempdir().unwrap();
     let engine = WatchEngine::new(dir.path());
     engine
-        .arm(rule("feodo", WatchKind::ListHit, json!({"lists": ["feodo"]})))
+        .arm(rule(
+            "feodo",
+            WatchKind::ListHit,
+            json!({"lists": ["feodo"]}),
+        ))
         .unwrap();
     let fired1 = engine.evaluate_tick(&tick_mature).unwrap();
     assert_eq!(fired1.len(), 1);
@@ -412,7 +433,11 @@ fn eval_list_hit_country_asn_threshold_dns_finding_and_new_destination_learning_
     let prune_dir = tempfile::tempdir().unwrap();
     let prune_engine = WatchEngine::new(prune_dir.path());
     prune_engine
-        .arm(rule("feodo", WatchKind::ListHit, json!({"lists": ["feodo"]})))
+        .arm(rule(
+            "feodo",
+            WatchKind::ListHit,
+            json!({"lists": ["feodo"]}),
+        ))
         .unwrap();
     let mut seed = prune_engine.load().unwrap();
     // 1 expired event (8 days old) + 505 fresh events.
@@ -630,10 +655,18 @@ fn actor_tick_evaluates_watch_rules_and_writes_watch_json() {
     let dir = tempfile::tempdir().unwrap();
     let watch = Arc::new(WatchEngine::new(dir.path()));
     watch
-        .arm(rule("feodo", WatchKind::ListHit, json!({"lists": ["feodo"]})))
+        .arm(rule(
+            "feodo",
+            WatchKind::ListHit,
+            json!({"lists": ["feodo"]}),
+        ))
         .unwrap();
     watch
-        .arm(rule("foreign", WatchKind::Country, json!({"not_in": ["US"]})))
+        .arm(rule(
+            "foreign",
+            WatchKind::Country,
+            json!({"not_in": ["US"]}),
+        ))
         .unwrap();
 
     let mut e_bad = Enrichment::bare("1.2.3.4".parse().unwrap());

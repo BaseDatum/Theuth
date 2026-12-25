@@ -1,7 +1,4 @@
 //! Live streaming accumulator over `formats-netcap` (design 251 Part C FC1, lane `L1-formats-live`).
-//!
-//! Frozen contract: lane `L1-formats-live` owns this file and replaces every `todo!()` body while
-//! keeping all public items and signatures unchanged.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

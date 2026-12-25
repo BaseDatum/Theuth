@@ -1,8 +1,5 @@
 //! Watch rules (phase 3, design 251 Part C FC4): rule evaluation every actor tick and atomic
 //! `<data_dir>/netmon/watch.json` persistence read by the `net_watch.py` Monty sensor.
-//!
-//! Shared contract file: owned by the frozen contract; lane `L4-watch-sensor` owns the submodules
-//! (`ulid`, `store`, `eval`, `tests`) and `tools/watch.rs`.
 
 use crate::enrich::Enrich;
 use crate::store::{SeenKind, Store};

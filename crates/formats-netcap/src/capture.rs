@@ -564,7 +564,12 @@ impl CapWriter {
                 }
             }
             Kind::PcapNg => {
-                let mut shb = src.first_shb.clone().unwrap_or_default();
+                // No source section (live capture, pcap -> pcapng): host byte order like the pcap path above.
+                // pcap-file's default SHB is big-endian, which Apple's tcpdump/libpcap 1.10 cannot read.
+                let mut shb = src.first_shb.clone().unwrap_or_else(|| SectionHeaderBlock {
+                    endianness: Endianness::native(),
+                    ..Default::default()
+                });
                 shb.section_length = -1;
                 if !opts.keep_metadata {
                     shb.options.clear();

@@ -1,7 +1,5 @@
 //! Bounded rotating capture ring buffer → saved pcapng artifact (design 251 C7, Part C D2-8,
 //! lane `L2-capture-tools`).
-//!
-//! Frozen contract: lane `L2-capture-tools` owns this file.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -126,7 +124,9 @@ impl CaptureRing {
                 });
                 Ok(true)
             })
-            .map_err(|e| anyhow::anyhow!("failed to read ring file {}: {e}", ring_file.display()))?;
+            .map_err(|e| {
+                anyhow::anyhow!("failed to read ring file {}: {e}", ring_file.display())
+            })?;
         }
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent)?;

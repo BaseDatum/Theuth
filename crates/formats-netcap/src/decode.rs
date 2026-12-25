@@ -465,7 +465,7 @@ pub fn linktype_name(dl: DataLink) -> String {
         DataLink::LINUX_SLL2 => "LINUX_SLL2 (Linux cooked v2)".into(),
         DataLink::IEEE802_11 => "IEEE802_11".into(),
         DataLink::IEEE802_11_RADIOTAP => "IEEE802_11_RADIOTAP".into(),
-        DataLink::Unknown(crate::pktap::DLT_PKTAP) => "PKTAP (macOS process metadata)".into(),
+        DataLink::PKTAP => "PKTAP (macOS process metadata)".into(),
         other => format!("{other:?} ({})", u32::from(other)),
     }
 }
@@ -529,7 +529,7 @@ pub fn decode(dl: DataLink, data: &[u8], orig_len: u32) -> Decoded {
             let et = u16::from_be_bytes([data[0], data[1]]);
             LaxSlicedPacket::from_ether_type(etherparse::EtherType(et), &data[20..])
         }
-        DataLink::Unknown(crate::pktap::DLT_PKTAP) => {
+        DataLink::PKTAP => {
             return crate::pktap::decode_pktap(data, orig_len);
         }
         other => {

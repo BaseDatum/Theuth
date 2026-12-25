@@ -20,8 +20,6 @@ mod commands;
 #[cfg(desktop)]
 mod companion;
 #[cfg(desktop)]
-mod netcap;
-#[cfg(desktop)]
 mod desktop_zoom;
 #[cfg(target_os = "macos")]
 mod dock;
@@ -61,6 +59,8 @@ mod menu_edit;
 mod menu_tile;
 #[cfg(desktop)]
 mod models;
+#[cfg(desktop)]
+mod netcap;
 #[cfg(desktop)]
 mod open_path;
 mod pages;
@@ -661,7 +661,7 @@ mod desktop {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
     use tauri::{AppHandle, Builder, Emitter, Manager, WebviewWindow, WindowEvent, Wry};
 
-    use crate::{commands, companion, island, launch, models, point, quit, sso, update};
+    use crate::{commands, companion, island, launch, models, netcap, point, quit, sso, update};
 
     /// Initialise tracing to stderr and `<data_dir>/logs/desktop.log.<YYYY-MM-DD>`.
     ///

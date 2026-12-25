@@ -1,7 +1,5 @@
 //! macOS `SMAppService.daemon` registration for `theuth-netcapd` (design 251 Part C D2-3 & FC3,
 //! lane `L3-netcapd-helper`).
-//!
-//! Frozen contract: lane `L3-netcapd-helper` owns this file.
 
 use std::process::Command;
 
@@ -18,8 +16,7 @@ unsafe extern "C" {}
 /// `SMErrors.h`: `kSMErrorAlreadyRegistered = 11`.
 const K_SM_ERROR_ALREADY_REGISTERED: isize = 11;
 const SOCKET_PATH: &str = "/var/run/theuth-netcapd.sock";
-const LOGIN_ITEMS_URL: &str =
-    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
+const LOGIN_ITEMS_URL: &str = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
 
 fn bundled_plist_exists() -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -116,8 +113,7 @@ pub fn install() -> Result<NetcapHelperStatus, String> {
     }
     let svc = daemon_service();
     // SAFETY: `-[SMAppService registerAndReturnError:]` returns BOOL with an NSError out-param.
-    let res: Result<(), Retained<NSError>> =
-        unsafe { msg_send![&*svc, registerAndReturnError: _] };
+    let res: Result<(), Retained<NSError>> = unsafe { msg_send![&*svc, registerAndReturnError: _] };
     match res {
         Ok(()) => {
             tracing::info!("netcap: launchd daemon registered");
@@ -171,14 +167,34 @@ pub fn uninstall() -> Result<NetcapHelperStatus, String> {
 
 /// Open System Settings → General → Login Items & Extensions.
 pub fn open_login_items() -> Result<(), String> {
-    if let Ok(st) = Command::new("open").arg(LOGIN_ITEMS_URL).status() {
-        if st.success() {
-            return Ok(());
-        }
+    if Command::new("open")
+        .arg(LOGIN_ITEMS_URL)
+        .status()
+        .is_ok_and(|st| st.success())
+    {
+        return Ok(());
     }
     // SAFETY: `+[SMAppService openSystemSettingsLoginItems]` is a macOS 13+ class method with no args.
     unsafe {
         let _: () = msg_send![class!(SMAppService), openSystemSettingsLoginItems];
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A dev/test binary is not inside a signed `.app`, so `SMAppService` is never touched: status and
+    /// install both answer a clean `unavailable` (unless a helper socket is already up on this machine).
+    #[test]
+    fn unbundled_run_reports_unavailable_without_touching_smappservice() {
+        assert!(!super::bundled_plist_exists());
+        if super::socket_exists() {
+            return;
+        }
+        let s = super::status();
+        assert_eq!(s.state, "unavailable");
+        assert!(!s.can_install);
+        assert!(s.detail.contains("signed macOS app bundle"), "{}", s.detail);
+        assert_eq!(super::install(), Ok(s));
+    }
 }

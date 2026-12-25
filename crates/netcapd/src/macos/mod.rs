@@ -63,10 +63,10 @@ impl MacosBackend {
             .map(|(&id, _)| id)
             .collect();
         for id in done_ids {
-            if let Some(mut cap) = self.captures.remove(&id) {
-                if let Some(t) = cap.thread.take() {
-                    let _ = t.join();
-                }
+            if let Some(mut cap) = self.captures.remove(&id)
+                && let Some(t) = cap.thread.take()
+            {
+                let _ = t.join();
             }
         }
     }
@@ -126,10 +126,11 @@ impl CaptureBackend for MacosBackend {
         if req.stream != Stream::Packets {
             return Err("macos helper only supports packets stream".into());
         }
-        if let Some(name) = req.backend.as_deref() {
-            if name != "pktap" && name != "bpf" {
-                return Err(format!("unknown macos backend {name:?}"));
-            }
+        if let Some(name) = req.backend.as_deref()
+            && name != "pktap"
+            && name != "bpf"
+        {
+            return Err(format!("unknown macos backend {name:?}"));
         }
 
         let lib = self
