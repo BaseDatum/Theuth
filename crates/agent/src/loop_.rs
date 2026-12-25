@@ -17180,7 +17180,9 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
         //    refuses a large one answers with its own error.
         if header.starts_with(b"%PDF")
             || mime == mime_guess::mime::APPLICATION_PDF
-            || identified.as_ref().is_some_and(filetype::FileIdentity::is_pdf)
+            || identified
+                .as_ref()
+                .is_some_and(filetype::FileIdentity::is_pdf)
         {
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
@@ -17258,9 +17260,9 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
         // 5. Text files (SVG, HTML, Markdown, JSON, YAML, source, extensionless, or
         //    content-identified text under an unknown/binary extension like `.dat`):
         //    inline up to `tools::fs::MAX_BYTES` (64 KiB) when valid UTF-8 with no NUL.
-        let content_is_text = identified
-            .as_ref()
-            .is_some_and(|id| id.is_text && id.is_known() && id.method != filetype::Method::Extension);
+        let content_is_text = identified.as_ref().is_some_and(|id| {
+            id.is_text && id.is_known() && id.method != filetype::Method::Extension
+        });
         if (is_text_candidate(&path, &mime) || content_is_text)
             && file_len <= tools::fs::MAX_BYTES as u64
         {
@@ -17270,7 +17272,9 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
                 && let Ok(body) = std::str::from_utf8(&bytes)
             {
                 let info = if !is_text_candidate(&path, &mime)
-                    && let Some(id) = identified.as_ref().filter(|i| i.is_text && i.label != "txt")
+                    && let Some(id) = identified
+                        .as_ref()
+                        .filter(|i| i.is_text && i.label != "txt")
                 {
                     id.label.clone()
                 } else {

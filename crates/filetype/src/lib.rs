@@ -149,7 +149,9 @@ mod engine {
     use std::path::Path;
     use std::sync::LazyLock;
 
-    use magika::{Backend, DebugInfo, FileType, Options, OverwriteReason, RegularFileType, Runtime};
+    use magika::{
+        Backend, DebugInfo, FileType, Options, OverwriteReason, RegularFileType, Runtime,
+    };
     use parking_lot::Mutex;
 
     use crate::{FileIdentity, Method};
@@ -167,7 +169,9 @@ mod engine {
         Ok(Mutex::new(sess))
     });
 
-    fn with_session<T>(f: impl FnOnce(&mut magika::Session) -> Result<T, String>) -> Result<T, String> {
+    fn with_session<T>(
+        f: impl FnOnce(&mut magika::Session) -> Result<T, String>,
+    ) -> Result<T, String> {
         let lock = SESSION.as_ref().map_err(Clone::clone)?;
         let mut sess = lock.lock();
         f(&mut sess)
@@ -463,7 +467,8 @@ pub fn effective_mime(declared: &str, bytes: &[u8], name_hint: Option<&str>) -> 
 fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     let mut buf = Vec::with_capacity(FALLBACK_SNIFF_BYTES);
-    file.take(FALLBACK_SNIFF_BYTES as u64).read_to_end(&mut buf)?;
+    file.take(FALLBACK_SNIFF_BYTES as u64)
+        .read_to_end(&mut buf)?;
     Ok(buf)
 }
 

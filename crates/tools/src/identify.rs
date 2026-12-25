@@ -54,7 +54,10 @@ impl Tool for FileIdentify {
     }
 
     async fn call(&self, a: FileIdentifyArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        anyhow::ensure!(!a.paths.is_empty(), "`paths` must contain at least one path or pattern");
+        anyhow::ensure!(
+            !a.paths.is_empty(),
+            "`paths` must contain at least one path or pattern"
+        );
         let cap = a
             .max_files
             .unwrap_or(DEFAULT_MAX_FILES)

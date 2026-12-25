@@ -33,7 +33,9 @@ fn make_png() -> Vec<u8> {
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().unwrap();
         writer
-            .write_image_data(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
+            .write_image_data(&[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+            ])
             .unwrap();
     }
     out

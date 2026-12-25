@@ -475,8 +475,9 @@ impl Registry {
         // renamed or extensionless file (e.g. `.xlsx` or `.zip` named `.txt`)
         // still routes to its true format.
         let mut content_id: Option<filetype::FileIdentity> = None;
-        let confident_match = best
-            .is_some_and(|(s, f)| s >= 120 && !ext.is_empty() && f.info().extensions.contains(&ext.as_str()));
+        let confident_match = best.is_some_and(|(s, f)| {
+            s >= 120 && !ext.is_empty() && f.info().extensions.contains(&ext.as_str())
+        });
         if !path.is_dir()
             && !confident_match
             && let Ok(id) = filetype::identify_path(path)

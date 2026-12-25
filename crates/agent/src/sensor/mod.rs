@@ -1148,7 +1148,13 @@ mod tests {
         fresh.sort();
         assert_eq!(
             fresh,
-            [".shim.py", "fs_exists.py", "net_watch.py", "pr_watch.py", "rss.py"]
+            [
+                ".shim.py",
+                "fs_exists.py",
+                "net_watch.py",
+                "pr_watch.py",
+                "rss.py"
+            ]
         );
         let manifest: BTreeMap<String, Installed> =
             serde_json::from_slice(&std::fs::read(dir.join("sensors.json")).unwrap()).unwrap();
