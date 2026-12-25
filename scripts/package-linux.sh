@@ -133,7 +133,18 @@ else
 fi
 
 echo "==> [1/5] building theuth (release, $HOST_TRIPLE)"
-cargo build --release -p theuth
+# On Linux ELF, rustc's `strip = "symbols"` passes `-Wl,--strip-all` at link time, discarding
+# `.symtab` and `.debug_*` before anything can extract them, and `.cargo/config.toml` sets
+# `split-debuginfo=unpacked` on aarch64 for debug tests. Build `t` unstripped with embedded line
+# tables, extract `t.debug`, then strip into `t.stripped` with `.gnu_debuglink` (T-854).
+# `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off` is exported so `cargo tauri build` below shares all
+# compiled rlibs without rebuilding while still stripping `theuth-desktop`.
+export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
+if [[ "$HOST_TRIPLE" == "aarch64-unknown-linux-gnu" ]]; then
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+fp16 -C split-debuginfo=off"
+fi
+CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p theuth
+"$ROOT/scripts/split-linux-debuginfo.sh" target/release/t target/release/t.stripped target/release/t.debug
 
 echo "==> [1/5] building $HELPER (compatibility stub, cargo)"
 build_helper
@@ -141,7 +152,7 @@ build_helper
 echo "==> [2/5] staging sidecars (t, $HELPER)"
 mkdir -p crates/desktop/binaries
 rm -f crates/desktop/binaries/theuth-app-parser-*
-cp target/release/t "crates/desktop/binaries/t-$HOST_TRIPLE"
+cp target/release/t.stripped "crates/desktop/binaries/t-$HOST_TRIPLE"
 cp "$HELPER_SRC" "crates/desktop/binaries/$HELPER-$HOST_TRIPLE"
 
 echo "==> [3/5] tauri build (deb, rpm, appimage)"

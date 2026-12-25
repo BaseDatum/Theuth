@@ -59,11 +59,19 @@ DEST="s3://${BUCKET}/staging/${VERSION}/"
 rm -rf "$OUT"
 if [[ "$NATIVE" == "1" ]]; then
   echo "==> [1/3] native build (linux-$ARCH): cargo build --release -p theuth, $HELPER"
-  cargo build --release -p theuth
-  [[ "$(target/release/t --version 2>&1)" == *"$VERSION"* ]] || { echo "error: target/release/t --version did not print $VERSION" >&2; exit 1; }
+  # Match package-linux.sh (T-854): build unstripped with embedded line tables, extract t.debug,
+  # then stage the stripped + debuglinked binary so the CLI tarball and desktop bundles ship the
+  # exact same `t` matching `t.debug`.
+  export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
+  if [[ "$(rustc -vV | awk '/^host:/ {print $2}')" == "aarch64-unknown-linux-gnu" ]]; then
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+fp16 -C split-debuginfo=off"
+  fi
+  CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p theuth
+  "$ROOT/scripts/split-linux-debuginfo.sh" target/release/t target/release/t.stripped target/release/t.debug
+  [[ "$(target/release/t.stripped --version 2>&1)" == *"$VERSION"* ]] || { echo "error: target/release/t.stripped --version did not print $VERSION" >&2; exit 1; }
   build_helper
   mkdir -p "$OUT"
-  install -m 755 target/release/t "$OUT/t"
+  install -m 755 target/release/t.stripped "$OUT/t"
   install -m 755 "$HELPER_SRC" "$OUT/$HELPER"
 else
   echo "==> [1/3] docker build (native, linux-$ARCH)"

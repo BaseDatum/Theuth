@@ -807,18 +807,34 @@ debug = true
 #
 # `strip = "symbols"`: no symbol table in the shipped `t` (424 MB of the 1,976 MB macOS `t` at
 # v2.50.3; Linux's `.symtab` likewise; Windows keeps none in the image). A panic backtrace shows
-# addresses, not names. Profiles that inherit `release` (release-lite) inherit all three settings.
+# addresses, not names.
+#
+# Split debuginfo for crash symbolication (T-854; docs/release/symbolicate.md):
+# - Workspace crates emit line tables (`debug = "line-tables-only"`); third-party crates stay at
+#   `debug = false` (preserves sccache hits and keeps debuginfo archives compact; dependency frames
+#   still resolve to function names from the split symbol table).
+# - `split-debuginfo = "packed"`: on macOS rustc runs `dsymutil` -> `t.dSYM` before stripping `t`;
+#   on Windows MSVC `link.exe` writes `t.pdb` beside `t.exe` and `strip = "symbols"` keeps it.
+# - On Linux ELF, `-Wl,--strip-all` discards `.symtab`/`.debug_*` at link time (and breaks split
+#   DWARF `.dwp`), so `scripts/package-linux.sh` / `scripts/stage-linux.sh` build `t` with
+#   `CARGO_PROFILE_RELEASE_STRIP=none` and `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off`, then run
+#   `scripts/split-linux-debuginfo.sh` (`objcopy --only-keep-debug`, `--strip-all`,
+#   `--add-gnu-debuglink`) before packaging.
 [profile.release]
 codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"
 strip = "symbols"
 
 [profile.release.package."*"]
 codegen-units = 16
+debug = false
 
 # The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
-# and thin LTO.
+# and thin LTO, no debuginfo.
 [profile.release-lite]
 inherits = "release"
+debug = false
 strip = "symbols"
 lto = "thin"
 

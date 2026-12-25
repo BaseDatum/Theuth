@@ -106,7 +106,8 @@ env:
   THEUTH_BUILD_LITE: 'false'
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  # [profile.release] in Cargo.toml controls debuginfo (workspace `line-tables-only`, deps `false`)
+  # so every platform emits split debuginfo alongside the stripped `t` (T-854).
   BUN_VERSION: '1.4.5'
   SCCACHE_VERSION: '0.20.1'
   SCCACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
@@ -605,6 +606,35 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
         run: ./scripts/package-macos.sh
 
+      - name: Archive macOS debuginfo (t.dSYM)
+        run: |
+          set -euo pipefail
+          test -f target/release/t.dSYM/Contents/Resources/DWARF/t
+          # Use Apple's /usr/bin/dwarfdump explicitly (Homebrew's dwarfdump rejects --uuid).
+          BIN_UUID="$(/usr/bin/dwarfdump --uuid target/release/t | awk '/arm64/ {print $2; exit}')"
+          DSYM_UUID="$(/usr/bin/dwarfdump --uuid target/release/t.dSYM | awk '/arm64/ {print $2; exit}')"
+          if [[ -z "$BIN_UUID" || "$BIN_UUID" != "$DSYM_UUID" ]]; then
+            echo "::error::UUID mismatch between target/release/t ($BIN_UUID) and target/release/t.dSYM ($DSYM_UUID)"
+            exit 1
+          fi
+          mkdir -p target/release/debuginfo
+          OUT="target/release/debuginfo/t-aarch64-apple-darwin-debuginfo.tar.zst"
+          # Cargo's build-dir layout makes target/release/t.dSYM a symlink into build/; -L dereferences it.
+          COPYFILE_DISABLE=1 tar -L --no-xattrs -cf - -C target/release t.dSYM | zstd -T0 -9 -f -o "$OUT"
+          ARCHIVE_LIST="$(zstd -dc "$OUT" | tar -tf -)"
+          grep -qx 't.dSYM/Contents/Resources/DWARF/t' <<<"$ARCHIVE_LIST" \
+            || { echo "::error::$OUT missing t.dSYM/Contents/Resources/DWARF/t"; exit 1; }
+          ls -lh target/release/t "$OUT"
+          du -shL target/release/t.dSYM
+
+      - name: Upload macOS debuginfo artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: debuginfo-macos-aarch64
+          path: target/release/debuginfo/t-aarch64-apple-darwin-debuginfo.tar.zst
+          if-no-files-found: error
+          retention-days: 5
+
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -815,9 +845,11 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             docker_platform: linux/amd64
+            rust_target: x86_64-unknown-linux-gnu
           - arch: aarch64
             runner: ubuntu-24.04-arm
             docker_platform: linux/arm64
+            rust_target: aarch64-unknown-linux-gnu
     steps:
       - name: Free disk space on Linux runner
         run: |
@@ -943,6 +975,44 @@ jobs:
           set -euo pipefail
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
+
+      - name: Archive Linux debuginfo (t.debug)
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          test -s target/release/t.debug
+          test -x target/release/t.stripped
+          STRIPPED_SECS="$(readelf -S -W target/release/t.stripped)"
+          DEBUG_SECS="$(readelf -S -W target/release/t.debug)"
+          if grep -q ' \.symtab ' <<<"$STRIPPED_SECS"; then
+            echo "::error::target/release/t.stripped still contains .symtab"
+            exit 1
+          fi
+          grep -q ' \.gnu_debuglink ' <<<"$STRIPPED_SECS" \
+            || { echo "::error::target/release/t.stripped missing .gnu_debuglink"; exit 1; }
+          grep -q ' \.symtab ' <<<"$DEBUG_SECS" \
+            || { echo "::error::target/release/t.debug missing .symtab"; exit 1; }
+          grep -q ' \.debug_line ' <<<"$DEBUG_SECS" \
+            || { echo "::error::target/release/t.debug missing .debug_line"; exit 1; }
+          BIN_ID="$(readelf -n target/release/t.stripped | awk '/Build ID:/ {print $3; exit}')"
+          DBG_ID="$(readelf -n target/release/t.debug | awk '/Build ID:/ {print $3; exit}')"
+          if [[ -z "$BIN_ID" || "$BIN_ID" != "$DBG_ID" ]]; then
+            echo "::error::Build ID mismatch between t.stripped ($BIN_ID) and t.debug ($DBG_ID)"
+            exit 1
+          fi
+          mkdir -p target/release/debuginfo
+          OUT="target/release/debuginfo/t-${RUST_TARGET}-debuginfo.tar.zst"
+          tar -cf - -C target/release t.debug | zstd -T0 -9 -f -o "$OUT"
+          ls -lh target/release/t target/release/t.stripped target/release/t.debug "$OUT"
+
+      - name: Upload Linux debuginfo artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: debuginfo-linux-${{ matrix.arch }}
+          path: target/release/debuginfo/t-${{ matrix.rust_target }}-debuginfo.tar.zst
+          if-no-files-found: error
+          retention-days: 5
 
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
@@ -1275,6 +1345,42 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
         run: pwsh -NoProfile -File scripts/package-windows.ps1
 
+      - name: Archive Windows debuginfo (t.pdb)
+        shell: pwsh
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pdb = 'target/release/t.pdb'
+          if (-not (Test-Path $pdb) -or (Get-Item $pdb).Length -eq 0) {
+            throw "$pdb missing or empty (expected MSVC PDB beside t.exe)"
+          }
+          $outDir = 'target/release/debuginfo'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $zip = Join-Path $outDir "t-$($env:RUST_TARGET)-debuginfo.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+              $archive,
+              (Resolve-Path $pdb).Path,
+              't.pdb',
+              [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+          } finally {
+            $archive.Dispose()
+          }
+          Write-Host ("t.exe: {0:N0} bytes, t.pdb: {1:N0} bytes, zip: {2:N0} bytes" -f (Get-Item 'target/release/t.exe').Length, (Get-Item $pdb).Length, (Get-Item $zip).Length)
+
+      - name: Upload Windows debuginfo artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: debuginfo-windows-${{ matrix.arch }}
+          path: target/release/debuginfo/t-${{ matrix.rust_target }}-debuginfo.zip
+          if-no-files-found: error
+          retention-days: 5
+
       # The shipped engine must load. Windows refuses a PE image whose SizeOfImage is above 0x77000000
       # (1,996,488,704 bytes: STATUS_INVALID_IMAGE_FORMAT, os error 193); v2.50.3's x86_64 t.exe
       # (SizeOfImage 2,051,203,072) shipped over it and never started. Fail at 1.9e9 bytes (file size or
@@ -1370,6 +1476,13 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: target/release/dist
+
+      - name: Download all platform debuginfo artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: debuginfo-*
+          merge-multiple: true
+          path: target/release/debuginfo
 
       - name: Unpack macOS app bundle for release-s3.sh gates 1-3
         env:
@@ -1503,7 +1616,16 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
+          for dbg in \
+            t-aarch64-apple-darwin-debuginfo.tar.zst \
+            t-x86_64-unknown-linux-gnu-debuginfo.tar.zst \
+            t-aarch64-unknown-linux-gnu-debuginfo.tar.zst \
+            t-x86_64-pc-windows-msvc-debuginfo.zip \
+            t-aarch64-pc-windows-msvc-debuginfo.zip; do
+            test -s "target/release/debuginfo/${dbg}" || { echo "::error::missing debuginfo archive: ${dbg}"; exit 1; }
+          done
           ASSETS=(target/release/dist/theuth_"${VERSION}"_*)
+          ASSETS+=(target/release/debuginfo/t-*-debuginfo.*)
           ASSETS+=(
             target/release/dist/SHA256SUMS
             "$RUNNER_TEMP/gh-release/latest.json"

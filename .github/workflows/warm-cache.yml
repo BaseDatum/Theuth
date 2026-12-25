@@ -31,7 +31,6 @@ env:
   THEUTH_BUILD_LITE: 'false'
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
   SCCACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
   SCCACHE_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
   SCCACHE_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
@@ -250,7 +249,13 @@ jobs:
             echo "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
           fi
 
+      # Match scripts/package-linux.sh (T-854): Linux builds with split-debuginfo=off so rlib cache
+      # keys match release.yml's `build-linux` job.
       - name: cargo build --release -p theuth
+        env:
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: 'off'
+          CARGO_PROFILE_RELEASE_STRIP: 'none'
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: '-C target-feature=+fp16 -C split-debuginfo=off'
         run: cargo build --release -p theuth
 
       # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).

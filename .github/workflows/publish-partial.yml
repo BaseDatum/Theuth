@@ -128,6 +128,16 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
 
+      - name: Download platform debuginfo artifacts of the source run
+        uses: actions/download-artifact@v8
+        with:
+          pattern: debuginfo-*
+          merge-multiple: true
+          path: target/release/debuginfo
+          run-id: ${{ inputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+
       - name: Check which platforms are present (Linux is dropped)
         env:
           VERSION: ${{ needs.meta.outputs.version }}
@@ -135,7 +145,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           ls -lh target/release/dist
-          for f in target/release/dist/theuth_"${VERSION}"_*linux-*; do
+          for f in target/release/dist/theuth_"${VERSION}"_*linux-* target/release/debuginfo/t-*-linux-*-debuginfo.*; do
             echo "dropping Linux artifact $f (partial publish)"
             rm -f "$f"
           done
@@ -282,6 +292,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           ASSETS=(target/release/dist/theuth_"${VERSION}"_*)
+          ASSETS+=(target/release/debuginfo/t-*-debuginfo.*)
           ASSETS+=(
             target/release/dist/SHA256SUMS
             "$RUNNER_TEMP/gh-release/latest.json"
