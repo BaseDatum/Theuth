@@ -76,6 +76,8 @@ import { type Suffix, activeFor, activeSuffix, useSuffixes, withSuffix } from '@
 import { YOUNG_MS, useRemoteStart } from '@/lib/remote-start'
 import { DEBOUNCE_MS as PATH_DEBOUNCE_MS, type PathPopup, accept as acceptPath, pathKey, pathTrigger, step as stepPath } from '@/lib/path-complete'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useHardwareKeyboard, useTouchLayout } from '@/lib/mobile'
+import { remeasureViewport } from '@/lib/viewport'
 import { interrupt, phase, press } from '@/lib/composer-state'
 import { activePaneOf, markActiveComposer, registerComposer, shouldRefocus } from '@/lib/composer-focus'
 import * as speech from '@/lib/speech'
@@ -719,10 +721,20 @@ export function Composer({
     return active === null || active === effectivePane
   })
 
+  const touchLayout = useTouchLayout()
+  const hardwareKeyboard = useHardwareKeyboard()
+  // Touch layout (phone, or tablet without an iOS hardware keyboard): sending dismisses the software keyboard.
+  const dismissKeyboardOnSend = !isDesktop() && (isIos() ? (hardwareKeyboard !== null ? !hardwareKeyboard : touchLayout) : touchLayout)
+  const dismissKeyboard = () => {
+    if (!dismissKeyboardOnSend) return
+    ref.current?.blur()
+    remeasureViewport()
+  }
+
   /** COMPOSER-FOCUS (2026-10-07): the caret comes back after a send on desktop so Esc (`keys.stop`) cancels the turn;
    * never on touch, never away from a dialog or another input (`lib/composer-focus`). */
   const refocus = () => {
-    if (autoFocus && shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
+    if (autoFocus && shouldRefocus(document.activeElement, box.current, touch() || dismissKeyboardOnSend)) ref.current?.focus()
   }
   // A new chat's send navigates to `/c/$session`, whose composer mounts fresh: it takes the caret like the one that sent.
   // Keyed on `paneActive`, not mount: the route's `usePanes.show(session)` runs after this child's effects, so on mount
@@ -934,7 +946,7 @@ export function Composer({
       reconcileHeld(pending.text)
     }
     ta.setSelectionRange(pending.caret, pending.caret)
-    ta.focus()
+    if (!(dismissKeyboardOnSend && autoSend !== null)) ta.focus()
     setPending(null)
   }, [pending, dictating])
 
@@ -1323,6 +1335,7 @@ export function Composer({
     const sentText = spoken ?? text
     const timed = <T,>(p: Promise<T>) => deadline(connection, p, SEND_TIMEOUT_MS, () => new SendTimeout())
     if ((!line && !skills.length && !held && !carries) || busy || starting || uploading) return
+    dismissKeyboard()
     // 153 §6.1: the typed box after a dictation is what was actually sent — the engine learns single-word edits from it.
     if (spoken === undefined && typed === undefined && lastDictation.current) dictation.correction(api, lastDictation.current, line, me.current)
     lastDictation.current = null
@@ -1593,6 +1606,7 @@ export function Composer({
    * in order, as the next input. Withdraw before cancel: cancel's epoch bump would stale them where they stand. */
   const flush = async () => {
     if (!session || !steers?.length || busy) return
+    dismissKeyboard()
     setBusy(true)
     try {
       // `withdraw` answers the text only: the files come from our queue (empty after a reload).
@@ -1636,6 +1650,7 @@ export function Composer({
     }
     const line = text.trim()
     if (!line && !held) return
+    dismissKeyboard()
     const timed = <T,>(p: Promise<T>) => deadline(connection, p, SEND_TIMEOUT_MS, () => new SendTimeout())
     const expanded = expand(line, pastes)
     const body = withSuffix(pinned ? compose([pinned], expanded.text) : expanded.text, suffix?.text)
@@ -1798,12 +1813,14 @@ export function Composer({
         setRawCmd(c.name)
         return
       }
+      dismissKeyboard()
       reset()
       void sendRaw(api, session, c.name).catch(fail)
       return
     }
     edit(`${c.name} `)
     if (c.hint === '') {
+      dismissKeyboard()
       reset()
       void run(c.name, ctx).catch(fail)
     }
