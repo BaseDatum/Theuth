@@ -42,10 +42,11 @@ pub mod user;
 
 pub use contract::{
     CHANNEL_NAME, ChannelDeliverFile, ChannelDeliverParams, ChannelDeliverResult, ChannelState,
-    DoctorReport, HostBridge, IMessageConfig, IMessageOwner, IMessageStatus, IMessageTransport,
-    InboundAttachment, InboundMsg, LoginResult, MAX_CHUNK_CHARS, SECRET_APPLE_ID, SECRET_PASSWORD,
-    SECRET_PREFIX, SECRET_STATE_BUNDLE, SECRET_TWOFA, SendReceipt, TOOL_ALLOW, TOOL_OWNER_SET,
-    TOOL_REMOVE_ALLOWED, TOOL_SIGN_IN, TOOL_STATUS, ThreadBinding, strings,
+    DoctorReport, HostBridge, IMessageConfig, IMessageConfigPatch, IMessageOwner, IMessageStatus,
+    IMessageTransport, InboundAttachment, InboundMsg, LoginResult, MAX_CHUNK_CHARS,
+    SECRET_APPLE_ID, SECRET_PASSWORD, SECRET_PREFIX, SECRET_STATE_BUNDLE, SECRET_TWOFA,
+    SendReceipt, TOOL_ALLOW, TOOL_OWNER_SET, TOOL_REMOVE_ALLOWED, TOOL_SIGN_IN, TOOL_STATUS,
+    ThreadBinding, strings,
 };
 
 /// Registry name of the built-in iMessage actor.
@@ -85,8 +86,82 @@ pub enum IMessageEvent {
     },
 }
 
+/// Map a raw transport or Apple error string into a short, non-sensitive public category
+/// (`blocked`, `registration_needed`, `auth_failed`, `network`, or `unknown`).
+#[must_use]
+pub fn classify_error_reason(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    match trimmed {
+        "blocked" => return "blocked",
+        "auth_failed" => return "auth_failed",
+        "network" => return "network",
+        "registration_needed" => return "registration_needed",
+        "unknown" => return "unknown",
+        _ => {}
+    }
+    if channel::is_apple_blocked(trimmed) {
+        return "blocked";
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("id-register")
+        || lower.contains("ids_cert")
+        || lower.contains("no registered handle")
+        || lower.contains("not registered")
+        || lower.contains("registration")
+        || lower.contains("baa")
+    {
+        return "registration_needed";
+    }
+    if lower.contains("auth")
+        || lower.contains("login")
+        || lower.contains("password")
+        || lower.contains("credential")
+        || lower.contains("2fa")
+        || lower.contains("two-factor")
+        || lower.contains("two factor")
+        || lower.contains("grandslam")
+        || lower.contains("mme")
+        || lower.contains("unauthorized")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("sign in")
+        || lower.contains("sign-in")
+        || lower.contains("expired")
+        || lower.contains("token")
+    {
+        return "auth_failed";
+    }
+    if lower.contains("network")
+        || lower.contains("connect")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("eof")
+        || lower.contains("reset")
+        || lower.contains("broken pipe")
+        || lower.contains("dns")
+        || lower.contains("tls")
+        || lower.contains("socket")
+        || lower.contains("courier")
+        || lower.contains("apns")
+        || lower.contains("unreachable")
+        || lower.contains("refused")
+        || lower.contains("closed")
+        || lower.contains("offline")
+        || lower.contains("503")
+        || lower.contains("502")
+        || lower.contains("504")
+    {
+        return "network";
+    }
+    "unknown"
+}
+
 impl IMessageEvent {
     /// Convert a [`ChannelState`] transition into its wire [`IMessageEvent`].
+    ///
+    /// Public `reason` values are strictly mapped to short category labels
+    /// (`blocked`, `auth_failed`, `network`, `registration_needed`, `unknown`) so raw
+    /// transport or Apple error strings are never exposed on the event wire.
     #[must_use]
     pub fn from_state(state: &ChannelState) -> Self {
         let phase = channel::phase_name(state).to_owned();
@@ -103,19 +178,19 @@ impl IMessageEvent {
             } => Self::IMessageStateChanged {
                 phase,
                 handle: None,
-                reason: Some(reason.clone()),
+                reason: Some(classify_error_reason(reason).to_owned()),
                 retry_in_secs: Some(*retry_in_secs),
             },
-            ChannelState::Blocked { reason } => Self::IMessageStateChanged {
+            ChannelState::Blocked { .. } => Self::IMessageStateChanged {
                 phase,
                 handle: None,
-                reason: Some(reason.clone()),
+                reason: Some("blocked".to_owned()),
                 retry_in_secs: None,
             },
             ChannelState::Error { message } => Self::IMessageStateChanged {
                 phase,
                 handle: None,
-                reason: Some(message.clone()),
+                reason: Some(classify_error_reason(message).to_owned()),
                 retry_in_secs: None,
             },
             ChannelState::Unconfigured
@@ -227,26 +302,30 @@ impl IMessage {
     }
 
     fn persist_baa_signer(&self) -> Result<(), String> {
-        let cmd_val = self.cfg.baa_signer_cmd.as_deref().unwrap_or("");
-        let url_val = self.cfg.baa_signer_url.as_deref().unwrap_or("");
-        if !cmd_val.is_empty() {
-            runtime::write_config_value(
-                &self.config_path,
-                CHANNEL_NAME,
-                "baa_signer_cmd",
-                &yaml_str(cmd_val),
-            )
+        let cmd_yaml = match self
+            .cfg
+            .baa_signer_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(cmd) => yaml_str(cmd),
+            None => "~".to_owned(),
+        };
+        let url_yaml = match self
+            .cfg
+            .baa_signer_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(url) => yaml_str(url),
+            None => "~".to_owned(),
+        };
+        runtime::write_config_value(&self.config_path, CHANNEL_NAME, "baa_signer_cmd", &cmd_yaml)
             .map_err(|e| format!("write {}: {e}", self.config_path.display()))?;
-        }
-        if !url_val.is_empty() {
-            runtime::write_config_value(
-                &self.config_path,
-                CHANNEL_NAME,
-                "baa_signer_url",
-                &yaml_str(url_val),
-            )
+        runtime::write_config_value(&self.config_path, CHANNEL_NAME, "baa_signer_url", &url_yaml)
             .map_err(|e| format!("write {}: {e}", self.config_path.display()))?;
-        }
         Ok(())
     }
 }
@@ -415,6 +494,9 @@ impl Message<SetBaaSigner> for IMessage {
         }
         if let Some(h) = &self.handle {
             h.set_baa_signer(trimmed)?;
+        } else {
+            let mut st = state::IMessageState::load(&self.data_dir.join(CHANNEL_NAME));
+            st.set_baa_signer(trimmed)?;
         }
         self.persist_baa_signer()
     }
@@ -441,11 +523,14 @@ pub async fn set_owner(rt: &runtime::Runtime, owner: String) -> Result<IMessageO
 // ---------------------------------------------------------------------------------------------
 // Transport selection and Plugin implementation.
 
+fn mock_env_enabled() -> bool {
+    std::env::var("THEUTH_IMESSAGE_MOCK")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 fn mock_enabled(cfg: &IMessageConfig) -> bool {
-    cfg.mock
-        || std::env::var("THEUTH_IMESSAGE_MOCK")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    cfg.mock || mock_env_enabled()
 }
 
 fn default_transport(data_dir: &Path, cfg: &IMessageConfig) -> Arc<dyn IMessageTransport> {
@@ -542,27 +627,24 @@ impl runtime::Plugin for IMessagePlugin {
 
     async fn start(self: Box<Self>, rt: &runtime::Runtime) -> anyhow::Result<()> {
         declare_wire(rt).await?;
-        let mut cfg: IMessageConfig = rt.section(CHANNEL_NAME).unwrap_or_else(|e| {
+        let mut patch: IMessageConfigPatch = rt.section(CHANNEL_NAME).unwrap_or_else(|e| {
             tracing::debug!("no [imessage] config section, using defaults: {e}");
-            IMessageConfig::default()
+            IMessageConfigPatch::default()
         });
-        if mock_enabled(&cfg) {
-            cfg.mock = true;
+        if mock_env_enabled() {
+            patch.mock = Some(true);
         }
+        let imessage_dir = rt.data_dir.join(CHANNEL_NAME);
+        let cfg = state::IMessageState::load_with_patch(&imessage_dir, &patch).config;
         if !cfg.enabled {
             tracing::info!("imessage disabled by config");
             return Ok(());
-        }
-        if !cfg.owner.trim().is_empty()
-            && let Ok(norm) = state::normalize_handle(&cfg.owner)
-        {
-            cfg.owner = norm;
         }
         let config_path = rt.data_dir.join("config.yaml");
 
         let handle = self.channel.then(|| {
             let transport = default_transport(&rt.data_dir, &cfg);
-            channel::spawn(transport, cfg.clone(), rt.clone())
+            channel::spawn_with_patch(transport, patch, rt.clone())
         });
         let sink = handle.clone();
         let actor = IMessage::spawn(IMessage {
@@ -791,20 +873,66 @@ impl Tool for IMessageRemoveAllowedTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use figment::providers::Format as _;
 
     #[test]
-    fn imessage_event_wire_tag_and_strip_rules() {
-        let ev = IMessageEvent::from_state(&ChannelState::Connected {
+    fn imessage_event_external_view_strips_handle_and_classifies_reasons() {
+        let desc = wire::EventDescriptor::of::<IMessageEvent>();
+
+        let connected = IMessageEvent::from_state(&ChannelState::Connected {
             handle: "mailto:bot@example.com".into(),
         });
-        let val = serde_json::to_value(&ev).unwrap();
-        assert_eq!(val["type"], "IMessageStateChanged");
-        assert_eq!(val["phase"], "connected");
-        assert_eq!(val["handle"], "mailto:bot@example.com");
+        let raw_val = serde_json::to_value(&connected).unwrap();
+        assert_eq!(raw_val["type"], "IMessageStateChanged");
+        assert_eq!(raw_val["phase"], "connected");
+        assert_eq!(raw_val["handle"], "mailto:bot@example.com");
 
-        use wire::WireEvent as _;
-        assert_eq!(IMessageEvent::TOPIC, "imessage.events");
-        assert_eq!(IMessageEvent::STRIP, &["IMessageStateChanged.handle"]);
+        let external = desc
+            .external_view(&raw_val)
+            .expect("connected event is public");
+        assert_eq!(external["type"], "IMessageStateChanged");
+        assert_eq!(external["phase"], "connected");
+        assert!(
+            external.get("handle").is_none(),
+            "external_view must strip handle, got {external}"
+        );
+
+        let disconn = IMessageEvent::from_state(&ChannelState::Disconnected {
+            retry_in_secs: 5,
+            reason: "TLS handshake EOF on courier 17.57.144.83:5223".into(),
+        });
+        let disconn_val = serde_json::to_value(&disconn).unwrap();
+        assert_eq!(disconn_val["reason"], "network");
+        assert_eq!(disconn_val["retry_in_secs"], 5);
+
+        let blocked = IMessageEvent::from_state(&ChannelState::Blocked {
+            reason: "Apple IDS status=6005 for dsid=99999".into(),
+        });
+        assert_eq!(serde_json::to_value(&blocked).unwrap()["reason"], "blocked");
+
+        let auth_err = IMessageEvent::from_state(&ChannelState::Error {
+            message: "GrandSlam SRP login failed: 401 unauthorized".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&auth_err).unwrap()["reason"],
+            "auth_failed"
+        );
+
+        let reg_err = IMessageEvent::from_state(&ChannelState::Error {
+            message: "missing ids_cert.der; run id-register".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&reg_err).unwrap()["reason"],
+            "registration_needed"
+        );
+
+        let unknown_err = IMessageEvent::from_state(&ChannelState::Error {
+            message: "unexpected internal state xyz".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&unknown_err).unwrap()["reason"],
+            "unknown"
+        );
     }
 
     #[tokio::test]
@@ -843,6 +971,20 @@ mod tests {
         assert!(yaml.contains("mailto:owner@example.com"));
         assert!(yaml.contains("tel:+15551234567"));
         assert!(yaml.contains("https://baa.internal/sign"));
+
+        // Clearing BAA signer persists `~` in config.yaml and survives reload.
+        actor.ask(SetBaaSigner(String::new())).await.unwrap();
+        let cleared_status = actor.ask(Status).await.unwrap();
+        assert_eq!(cleared_status.baa_signer, None);
+
+        let patch: IMessageConfigPatch = figment::Figment::new()
+            .merge(figment::providers::Yaml::file(&config_path))
+            .extract_inner(CHANNEL_NAME)
+            .unwrap();
+        let reloaded =
+            state::IMessageState::load_with_patch(&dir.path().join(CHANNEL_NAME), &patch);
+        assert_eq!(reloaded.config.baa_signer_cmd, None);
+        assert_eq!(reloaded.config.baa_signer_url, None);
 
         actor
             .ask(RemoveAllowed("+15551234567".into()))

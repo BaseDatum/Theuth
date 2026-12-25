@@ -22,8 +22,8 @@ use crate::IMessageEvent;
 use crate::auth::AuthFlow;
 use crate::contract::{
     CHANNEL_NAME, ChannelDeliverParams, ChannelDeliverResult, ChannelState, HostBridge,
-    IMessageConfig, IMessageStatus, IMessageTransport, InboundMsg, MAX_CHUNK_CHARS,
-    SECRET_APPLE_ID, strings,
+    IMessageConfig, IMessageConfigPatch, IMessageStatus, IMessageTransport, InboundMsg,
+    MAX_CHUNK_CHARS, SECRET_APPLE_ID, strings,
 };
 use crate::state::{IMessageState, mask_apple_id, normalize_handle};
 
@@ -39,9 +39,71 @@ fn now_ms() -> u64 {
 }
 
 /// Detect Apple activation block codes (`6005` or `6009`) where retries must halt.
+///
+/// Matches only our explicit [`strings::APPLE_BLOCKED_HINT`] or an anchored status/code
+/// field (`status=6005`, `status 6009`, `status=Some(6005)`, `code 6009`, `error_code: 6005`,
+/// etc.) so incidental digits in byte counts, ports, or GUIDs never halt reconnects.
 #[must_use]
 pub fn is_apple_blocked(msg: &str) -> bool {
-    msg.contains("6005") || msg.contains("6009")
+    if msg.contains(strings::APPLE_BLOCKED_HINT) {
+        return true;
+    }
+    const LABELS: &[&[u8]] = &[
+        b"status_code",
+        b"statuscode",
+        b"error_code",
+        b"errorcode",
+        b"mm_status",
+        b"status",
+        b"code",
+    ];
+    let lower = msg.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let at_word_start =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if at_word_start {
+            for &label in LABELS {
+                if bytes[i..].starts_with(label) {
+                    let mut p = i + label.len();
+                    // Require at least one separator (`=`, `:`, or whitespace) after the label.
+                    let mut saw_sep = false;
+                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                        saw_sep = true;
+                        p += 1;
+                    }
+                    if p < bytes.len() && matches!(bytes[p], b'=' | b':') {
+                        saw_sep = true;
+                        p += 1;
+                        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                            p += 1;
+                        }
+                    }
+                    if !saw_sep {
+                        continue;
+                    }
+                    if bytes[p..].starts_with(b"some(") {
+                        p += 5;
+                        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                            p += 1;
+                        }
+                    }
+                    if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+                        p += 1;
+                    }
+                    let rest = &bytes[p..];
+                    if (rest.starts_with(b"6005") || rest.starts_with(b"6009"))
+                        && !rest.get(4).is_some_and(u8::is_ascii_digit)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Short snake_case phase label for [`ChannelState`].
@@ -551,9 +613,13 @@ impl ChannelRouter {
                     return Ok(());
                 }
                 "/status" => {
-                    let status = self.status_snapshot();
-                    let line = format_status_line(&status);
-                    self.send_text_recorded(reply_target, &line)?;
+                    if lock(&self.state).is_owner(&sender) {
+                        let status = self.status_snapshot();
+                        let line = format_status_line(&status);
+                        self.send_text_recorded(reply_target, &line)?;
+                    } else {
+                        self.send_text_recorded(reply_target, strings::CMD_STATUS_OWNER_ONLY)?;
+                    }
                     return Ok(());
                 }
                 "/help" => {
@@ -619,7 +685,12 @@ impl ChannelRouter {
             returned_session,
         );
 
-        let _ = self.transport.send_typing(&sender, true);
+        let typing_target = if msg.is_group {
+            chat_id.as_str()
+        } else {
+            sender.as_str()
+        };
+        let _ = self.transport.send_typing(typing_target, true);
         Ok(())
     }
 
@@ -770,14 +841,27 @@ impl ChannelRouter {
             (owner, format!("{}\n{}", params.origin, params.text))
         };
 
-        for chunk in markdown_to_plain_chunks(&body, MAX_CHUNK_CHARS) {
+        let chunks = markdown_to_plain_chunks(&body, MAX_CHUNK_CHARS);
+        let total_parts = chunks.len() + params.files.len();
+        let mut delivered_parts = 0usize;
+
+        for chunk in chunks {
             if let Err(e) = self.send_text_recorded(&target, &chunk) {
+                if delivered_parts > 0 {
+                    let msg = format!("delivered {delivered_parts} of {total_parts} parts: {e}");
+                    return ChannelDeliverResult {
+                        delivered: true,
+                        destination: Some(format!("{CHANNEL_NAME}: {target} (partial: {msg})")),
+                        error: Some(format!("imessage: {msg}")),
+                    };
+                }
                 return ChannelDeliverResult {
                     delivered: false,
                     destination: None,
                     error: Some(format!("imessage: {e}")),
                 };
             }
+            delivered_parts += 1;
         }
 
         for f in &params.files {
@@ -789,8 +873,20 @@ impl ChannelRouter {
                     let mut st = lock(&self.state);
                     st.sent_ids.insert(receipt.guid);
                     st.sent_count += 1;
+                    delivered_parts += 1;
                 }
                 Err(e) => {
+                    if delivered_parts > 0 {
+                        let msg = format!(
+                            "delivered {delivered_parts} of {total_parts} parts; attachment {} failed: {e}",
+                            f.name
+                        );
+                        return ChannelDeliverResult {
+                            delivered: true,
+                            destination: Some(format!("{CHANNEL_NAME}: {target} (partial: {msg})")),
+                            error: Some(format!("imessage: {msg}")),
+                        };
+                    }
                     return ChannelDeliverResult {
                         delivered: false,
                         destination: None,
@@ -1098,10 +1194,11 @@ impl HostBridge for RuntimeHostBridge {
     }
 
     fn emit(&self, event: &str, data: Value, session: Option<&str>) {
-        tracing::info!(
+        let redacted = redact_event_data(&data);
+        tracing::debug!(
             event = event,
             session = session.unwrap_or(""),
-            data = %data,
+            data = %redacted,
             "imessage channel event"
         );
     }
@@ -1326,12 +1423,53 @@ impl Handle {
     }
 }
 
+/// Redact an identifier (handle or message GUID) to at most its last 4 characters.
+fn redact_tail(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 4 {
+        "***".to_owned()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("***{tail}")
+    }
+}
+
+/// Redact handle and GUID fields in emitted channel telemetry payloads before logging.
+fn redact_event_data(data: &Value) -> Value {
+    const SENSITIVE_KEYS: &[&str] = &["from", "chat_id", "guid", "handle", "owner"];
+    match data {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if SENSITIVE_KEYS.contains(&k.as_str())
+                    && let Some(s) = v.as_str()
+                {
+                    out.insert(k.clone(), Value::String(redact_tail(s)));
+                } else {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 /// Spawn the built-in iMessage channel supervisor (bus subscriber + courier poll thread).
 pub fn spawn(transport: Arc<dyn IMessageTransport>, cfg: IMessageConfig, rt: Runtime) -> Handle {
+    spawn_with_patch(transport, IMessageConfigPatch::from_config(&cfg), rt)
+}
+
+/// Spawn the built-in iMessage channel supervisor with an authoritative `config.yaml` patch.
+pub fn spawn_with_patch(
+    transport: Arc<dyn IMessageTransport>,
+    patch: IMessageConfigPatch,
+    rt: Runtime,
+) -> Handle {
     let imessage_dir = rt.data_dir.join(CHANNEL_NAME);
-    let state = Arc::new(Mutex::new(IMessageState::load_with_config(
+    let state = Arc::new(Mutex::new(IMessageState::load_with_patch(
         &imessage_dir,
-        &cfg,
+        &patch,
     )));
     let channel_state = Arc::new(Mutex::new(ChannelState::Unconfigured));
     let tokio_handle = tokio::runtime::Handle::current();
@@ -1428,6 +1566,17 @@ fn dispatch_bus_event(router: &ChannelRouter, ev: BusEvent) {
 }
 
 fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handle) {
+    courier_loop_with_timing(handle, rt, tokio_handle, 500, Duration::from_millis(500), 2);
+}
+
+fn courier_loop_with_timing(
+    handle: Handle,
+    rt: Runtime,
+    tokio_handle: tokio::runtime::Handle,
+    poll_timeout_ms: u64,
+    sleep_step: Duration,
+    steps_per_backoff_sec: u64,
+) {
     let publish_sync = |next: ChannelState| {
         let ev = IMessageEvent::from_state(&next);
         *lock(&handle.inner.router.channel_state) = next;
@@ -1465,14 +1614,23 @@ fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handl
                 });
             }
             Err(e) if is_apple_blocked(&e) => {
+                tracing::debug!(error = %e, "imessage: initial connect blocked by Apple (raw error)");
+                tracing::error!("imessage: Apple activation block detected; halting retries");
                 publish_sync(ChannelState::Blocked {
                     reason: strings::APPLE_BLOCKED_HINT.into(),
                 });
             }
             Err(e) => {
+                let category = crate::classify_error_reason(&e);
+                tracing::debug!(error = %e, category, "imessage: initial connect failed (raw error)");
+                tracing::warn!(
+                    category,
+                    retry_in_secs = 5,
+                    "imessage: initial connect failed"
+                );
                 publish_sync(ChannelState::Disconnected {
                     retry_in_secs: 5,
-                    reason: e,
+                    reason: category.to_owned(),
                 });
             }
         }
@@ -1497,7 +1655,12 @@ fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handl
         let current = lock(&handle.inner.router.channel_state).clone();
         match current {
             ChannelState::Connected { .. } => {
-                match handle.inner.router.transport.poll(500, &inbox_dir) {
+                match handle
+                    .inner
+                    .router
+                    .transport
+                    .poll(poll_timeout_ms, &inbox_dir)
+                {
                     Ok(msgs) => {
                         backoff_secs = 2;
                         for msg in msgs {
@@ -1507,23 +1670,33 @@ fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handl
                         }
                     }
                     Err(e) if is_apple_blocked(&e) => {
-                        tracing::error!(error = %e, "imessage: Apple activation block detected; halting retries");
+                        tracing::debug!(error = %e, "imessage: Apple activation block detail");
+                        tracing::error!(
+                            "imessage: Apple activation block detected; halting retries"
+                        );
                         publish_sync(ChannelState::Blocked {
                             reason: strings::APPLE_BLOCKED_HINT.into(),
                         });
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, retry_in_secs = backoff_secs, "imessage: courier disconnected");
+                        let category = crate::classify_error_reason(&e);
+                        tracing::debug!(error = %e, category, retry_in_secs = backoff_secs, "imessage: courier disconnected (raw error)");
+                        tracing::warn!(
+                            category,
+                            retry_in_secs = backoff_secs,
+                            "imessage: courier disconnected"
+                        );
                         publish_sync(ChannelState::Disconnected {
                             retry_in_secs: backoff_secs,
-                            reason: e,
+                            reason: category.to_owned(),
                         });
                     }
                 }
             }
             ChannelState::Disconnected { retry_in_secs, .. } => {
                 let wait = retry_in_secs.clamp(1, 300);
-                for _ in 0..(wait * 2) {
+                let total_steps = wait.saturating_mul(steps_per_backoff_sec).max(1);
+                for _ in 0..total_steps {
                     if rt.shutdown.is_cancelled() {
                         return;
                     }
@@ -1533,7 +1706,7 @@ fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handl
                     ) {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(500));
+                    thread::sleep(sleep_step);
                 }
                 if !matches!(
                     *lock(&handle.inner.router.channel_state),
@@ -1554,21 +1727,32 @@ fn courier_loop(handle: Handle, rt: Runtime, tokio_handle: tokio::runtime::Handl
                         });
                     }
                     Err(e) if is_apple_blocked(&e) => {
+                        tracing::debug!(error = %e, "imessage: reconnect blocked by Apple (raw error)");
+                        tracing::error!(
+                            "imessage: Apple activation block detected; halting retries"
+                        );
                         publish_sync(ChannelState::Blocked {
                             reason: strings::APPLE_BLOCKED_HINT.into(),
                         });
                     }
                     Err(e) => {
+                        let category = crate::classify_error_reason(&e);
                         backoff_secs = (backoff_secs.saturating_mul(2)).min(300);
+                        tracing::debug!(error = %e, category, retry_in_secs = backoff_secs, "imessage: courier reconnect failed (raw error)");
+                        tracing::warn!(
+                            category,
+                            retry_in_secs = backoff_secs,
+                            "imessage: courier reconnect failed"
+                        );
                         publish_sync(ChannelState::Disconnected {
                             retry_in_secs: backoff_secs,
-                            reason: e,
+                            reason: category.to_owned(),
                         });
                     }
                 }
             }
             _ => {
-                thread::sleep(Duration::from_millis(500));
+                thread::sleep(sleep_step);
             }
         }
     }
@@ -1587,13 +1771,24 @@ pub(crate) fn unstarted(
         &imessage_dir,
         &cfg,
     )));
-    let channel_state = Arc::new(Mutex::new(initial_state));
     let tokio_handle = tokio::runtime::Handle::current();
     let host: Arc<dyn HostBridge> = Arc::new(RuntimeHostBridge::new(
         rt.clone(),
         tokio_handle,
         Arc::clone(&state),
     ));
+    unstarted_with_host(transport, state, host, rt, initial_state)
+}
+
+#[cfg(test)]
+fn unstarted_with_host(
+    transport: Arc<dyn IMessageTransport>,
+    state: Arc<Mutex<IMessageState>>,
+    host: Arc<dyn HostBridge>,
+    rt: Runtime,
+    initial_state: ChannelState,
+) -> Handle {
+    let channel_state = Arc::new(Mutex::new(initial_state));
     let router = Arc::new(ChannelRouter::new(state, channel_state, transport, host));
     Handle {
         inner: Arc::new(Inner { router, rt }),
@@ -1722,10 +1917,142 @@ mod tests {
 
     #[test]
     fn apple_blocked_detects_6005_and_6009() {
+        // Real structured status/code errors match.
         assert!(is_apple_blocked("Apple IDS status=6005 account blocked"));
         assert!(is_apple_blocked("registration failed (code 6009)"));
+        assert!(is_apple_blocked("id-register top status 6005"));
+        assert!(is_apple_blocked("IDS response status=Some(6009)"));
+        assert!(is_apple_blocked("error_code: 6005"));
+        assert!(is_apple_blocked(strings::APPLE_BLOCKED_HINT));
+
+        // Incidental digits in byte counts, ports, GUIDs, or longer codes must NOT match.
         assert!(!is_apple_blocked("status=5032 transient retry"));
         assert!(!is_apple_blocked("courier EOF"));
+        assert!(!is_apple_blocked("timeout after reading 6005 bytes"));
+        assert!(!is_apple_blocked("connect failed 127.0.0.1:6009"));
+        assert!(!is_apple_blocked("guid=AB6005CD-1234-6009-FFFF"));
+        assert!(!is_apple_blocked("status=60051 unexpected"));
+        assert!(!is_apple_blocked("status=60090 unexpected"));
+    }
+
+    #[tokio::test]
+    async fn courier_loop_halts_on_real_6005_and_retries_on_incidental_digits() {
+        use std::sync::atomic::Ordering;
+
+        // Case 1: Real `status=6005` halts reconnect permanently.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let transport = Arc::new(MockTransport::ready("mailto:bot@example.com", None));
+            transport
+                .poll_errors
+                .lock()
+                .unwrap()
+                .push_back("Apple IDS status=6005 account blocked".into());
+            let state = Arc::new(Mutex::new(IMessageState::load_with_config(
+                &dir.path().join(CHANNEL_NAME),
+                &IMessageConfig {
+                    mock: true,
+                    ..IMessageConfig::default()
+                },
+            )));
+            let handle = unstarted_with_host(
+                transport.clone(),
+                state,
+                Arc::new(FakeHost::new()),
+                rt.clone(),
+                ChannelState::Unconfigured,
+            );
+
+            let h = handle.clone();
+            let rt_loop = rt.clone();
+            let tokio_h = tokio::runtime::Handle::current();
+            let jh = thread::spawn(move || {
+                courier_loop_with_timing(h, rt_loop, tokio_h, 1, Duration::from_millis(5), 1);
+            });
+
+            // Wait until the loop observes the 6005 poll error and enters Blocked.
+            for _ in 0..100 {
+                if matches!(
+                    *lock(&handle.router().channel_state),
+                    ChannelState::Blocked { .. }
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Give a few more loop iterations to prove it stays Blocked and never reconnects.
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let state_snapshot = lock(&handle.router().channel_state).clone();
+            let attempts = transport.connect_attempts.load(Ordering::SeqCst);
+            rt.shutdown.cancel();
+            jh.join().unwrap();
+
+            assert!(
+                matches!(state_snapshot, ChannelState::Blocked { .. }),
+                "expected Blocked, got {state_snapshot:?}"
+            );
+            assert_eq!(attempts, 1, "must not retry connect after real 6005 block");
+        }
+
+        // Case 2: Error that merely contains 6005/6009 as byte count/port keeps retrying and recovers.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let transport = Arc::new(MockTransport::ready("mailto:bot@example.com", None));
+            transport
+                .poll_errors
+                .lock()
+                .unwrap()
+                .push_back("read timeout after 6005 bytes from 127.0.0.1:6009 (guid-6005)".into());
+            let state = Arc::new(Mutex::new(IMessageState::load_with_config(
+                &dir.path().join(CHANNEL_NAME),
+                &IMessageConfig {
+                    mock: true,
+                    ..IMessageConfig::default()
+                },
+            )));
+            let handle = unstarted_with_host(
+                transport.clone(),
+                state,
+                Arc::new(FakeHost::new()),
+                rt.clone(),
+                ChannelState::Unconfigured,
+            );
+
+            let h = handle.clone();
+            let rt_loop = rt.clone();
+            let tokio_h = tokio::runtime::Handle::current();
+            let jh = thread::spawn(move || {
+                courier_loop_with_timing(h, rt_loop, tokio_h, 1, Duration::from_millis(5), 1);
+            });
+
+            // Wait until the loop reconnects (connect_attempts >= 2) and is Connected again.
+            for _ in 0..150 {
+                if transport.connect_attempts.load(Ordering::SeqCst) >= 2
+                    && matches!(
+                        *lock(&handle.router().channel_state),
+                        ChannelState::Connected { .. }
+                    )
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let state_snapshot = lock(&handle.router().channel_state).clone();
+            let attempts = transport.connect_attempts.load(Ordering::SeqCst);
+            rt.shutdown.cancel();
+            jh.join().unwrap();
+
+            assert!(
+                matches!(state_snapshot, ChannelState::Connected { .. }),
+                "expected loop to reconnect, got {state_snapshot:?}"
+            );
+            assert!(
+                attempts >= 2,
+                "expected reconnect attempt after incidental digits error, got {attempts}"
+            );
+        }
     }
 
     #[test]
@@ -2282,5 +2609,134 @@ mod tests {
             "Removed iMessage handle tel:+15551234567"
         );
         assert!(fx.router.status_snapshot().allowed.is_empty());
+    }
+
+    #[test]
+    fn slash_status_is_owner_only_and_hides_details_from_other_peers() {
+        let fx = TestFixture::new(ChannelState::Connected {
+            handle: "mailto:bot@example.com".into(),
+        });
+        {
+            let mut st = lock(&fx.router.state);
+            st.set_owner("mailto:owner@example.com").unwrap();
+            st.allow("mailto:friend@example.com").unwrap();
+            st.bind_thread("mailto:owner@example.com", "sess-1", "dm", None, 1_000)
+                .unwrap();
+        }
+
+        let peer_cmd = make_inbound("guid-peer-status", "mailto:friend@example.com", "/status");
+        fx.router.handle_inbound(peer_cmd, 2_000).unwrap();
+
+        let owner_cmd = make_inbound("guid-owner-status", "mailto:owner@example.com", "/status");
+        fx.router.handle_inbound(owner_cmd, 2_100).unwrap();
+
+        let ops = fx.transport.recorded_ops();
+        assert_eq!(
+            ops[0],
+            MockOp::SendText {
+                recipient: "mailto:friend@example.com".into(),
+                text: strings::CMD_STATUS_OWNER_ONLY.into(),
+            }
+        );
+        if let MockOp::SendText { text, .. } = &ops[0] {
+            assert!(!text.contains("owner@example.com"));
+            assert!(!text.contains("threads="));
+        }
+        assert_eq!(
+            ops[1],
+            MockOp::SendText {
+                recipient: "mailto:owner@example.com".into(),
+                text: "iMessage: connected · handle=mailto:bot@example.com · owner=mailto:owner@example.com · threads=1".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn group_inbound_sends_typing_indicator_to_chat_id_not_sender() {
+        let fx = TestFixture::new(ChannelState::Connected {
+            handle: "mailto:bot@example.com".into(),
+        });
+        lock(&fx.router.state)
+            .set_owner("mailto:owner@example.com")
+            .unwrap();
+        fx.host.set_input_session("sess-group-1");
+
+        let msg = InboundMsg {
+            guid: "guid-grp-1".into(),
+            sender: "mailto:owner@example.com".into(),
+            chat_id: "chat-group-uuid-99".into(),
+            is_group: true,
+            group_title: Some("Design Team".into()),
+            text: "hello team".into(),
+            attachments: Vec::new(),
+            from_self: false,
+        };
+        fx.router.handle_inbound(msg, 5_000).unwrap();
+
+        let ops = fx.transport.recorded_ops();
+        assert!(ops.contains(&MockOp::SendTyping {
+            recipient: "chat-group-uuid-99".into(),
+            typing: true,
+        }));
+        assert!(!ops.contains(&MockOp::SendTyping {
+            recipient: "mailto:owner@example.com".into(),
+            typing: true,
+        }));
+    }
+
+    #[test]
+    fn channel_deliver_reports_partial_delivery_when_later_chunk_fails() {
+        let fx = TestFixture::new(ChannelState::Connected {
+            handle: "mailto:bot@example.com".into(),
+        });
+        lock(&fx.router.state)
+            .set_owner("mailto:owner@example.com")
+            .unwrap();
+
+        // Build a 3-chunk message (> 2 * MAX_CHUNK_CHARS) and fail on chunk #2.
+        let part = "a".repeat(MAX_CHUNK_CHARS - 10);
+        let body = format!("{part}\n\n{part}\n\n{part}");
+        assert_eq!(markdown_to_plain_chunks(&body, MAX_CHUNK_CHARS).len(), 3);
+
+        *lock(&fx.transport.fail_send_after) = Some((1, "apns stream reset".into()));
+        let res = fx.router.handle_channel_deliver(ChannelDeliverParams {
+            channel: CHANNEL_NAME.into(),
+            fallback: true,
+            sessions: Vec::new(),
+            origin: "Agent".into(),
+            text: body,
+            files: Vec::new(),
+        });
+
+        assert!(
+            res.delivered,
+            "partial delivery should not trigger fallback resend"
+        );
+        let dest = res.destination.expect("partial destination");
+        assert!(
+            dest.contains("delivered 1 of 3 parts"),
+            "unexpected destination: {dest}"
+        );
+        let err = res.error.expect("partial error note");
+        assert!(
+            err.contains("delivered 1 of 3 parts"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn redact_event_data_masks_handles_and_guids_to_last_four() {
+        let raw = json!({
+            "from": "tel:+15551234567",
+            "chat_id": "mailto:alice@example.com",
+            "guid": "ABCDEF-9876",
+            "count": 3
+        });
+        let redacted = redact_event_data(&raw);
+        assert_eq!(redacted["from"], "***4567");
+        assert_eq!(redacted["chat_id"], "***.com");
+        assert_eq!(redacted["guid"], "***9876");
+        assert_eq!(redacted["count"], 3);
+        assert_eq!(redact_tail("ab"), "***");
     }
 }

@@ -50,6 +50,8 @@ pub mod strings {
     /// Reply sent to `/help`.
     pub const CMD_HELP_REPLY: &str =
         "Commands: /new (fresh session), /status (channel status), /help (this list)";
+    /// Neutral reply sent when a non-owner sends `/status`.
+    pub const CMD_STATUS_OWNER_ONLY: &str = "Status is only available to the owner.";
     /// Prefix for secret request notices forwarded to bound chats.
     pub const SECRET_NOTICE_PREFIX: &str = "theuth asks for secret";
     /// Suffix reminding the user never to enter secrets in chat.
@@ -113,6 +115,64 @@ impl Default for IMessageConfig {
             baa_signer_cmd: None,
             baa_signer_url: None,
             mock: false,
+        }
+    }
+}
+
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// Partial overlay deserialized from the `[imessage]` section of `config.yaml`.
+///
+/// Uses presence-aware fields (`Option<Option<T>>`) so an omitted key preserves the
+/// persisted `config.json` value, whereas a key that is present in `config.yaml` —
+/// even when empty (`owner: ""`, `allowed: []`) or null (`baa_signer_cmd: ~`) —
+/// authoritatively overwrites or clears the persisted value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct IMessageConfigPatch {
+    /// Explicit `enabled` flag when present in `config.yaml`.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Explicit `owner` value (`Some(None)` / `Some(Some(""))` clears owner).
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub owner: Option<Option<String>>,
+    /// Explicit `allowed` list (`Some(None)` / `Some(Some([]))` clears allowlist).
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub allowed: Option<Option<Vec<String>>>,
+    /// Explicit `self_handle` (`Some(None)` / `Some(Some(""))` clears self handle).
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub self_handle: Option<Option<String>>,
+    /// Explicit `baa_signer_cmd` (`Some(None)` / `Some(Some(""))` clears signer cmd).
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub baa_signer_cmd: Option<Option<String>>,
+    /// Explicit `baa_signer_url` (`Some(None)` / `Some(Some(""))` clears signer URL).
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub baa_signer_url: Option<Option<String>>,
+    /// Explicit `mock` flag when present in `config.yaml`.
+    #[serde(default)]
+    pub mock: Option<bool>,
+}
+
+impl IMessageConfigPatch {
+    /// Convert a materialized [`IMessageConfig`] into an authoritative overlay patch.
+    ///
+    /// Treats `owner`, `allowed`, `baa_signer_cmd`, `baa_signer_url`, `enabled`, and `mock`
+    /// as authoritative (including empty/`None`), while only overriding `self_handle` when set.
+    #[must_use]
+    pub fn from_config(cfg: &IMessageConfig) -> Self {
+        Self {
+            enabled: Some(cfg.enabled),
+            owner: Some(Some(cfg.owner.clone())),
+            allowed: Some(Some(cfg.allowed.clone())),
+            self_handle: cfg.self_handle.clone().map(Some),
+            baa_signer_cmd: Some(cfg.baa_signer_cmd.clone()),
+            baa_signer_url: Some(cfg.baa_signer_url.clone()),
+            mock: Some(cfg.mock),
         }
     }
 }

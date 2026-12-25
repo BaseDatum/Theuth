@@ -1,8 +1,10 @@
 //! Deterministic [`IMessageTransport`] mock for offline tests and isolated live demos.
 
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -75,6 +77,14 @@ pub struct MockTransport {
     pub doctor_report: Mutex<DoctorReport>,
     /// Optional forced error for `send_text` / `send_file`.
     pub fail_send: Mutex<Option<String>>,
+    /// Optional countdown `(remaining_successes, error)` to fail a later send (partial delivery tests).
+    pub fail_send_after: Mutex<Option<(usize, String)>>,
+    /// Scripted errors popped by [`Self::connect`] before succeeding.
+    pub connect_errors: Mutex<VecDeque<String>>,
+    /// Scripted errors popped by [`Self::poll`] before draining `inbound`.
+    pub poll_errors: Mutex<VecDeque<String>>,
+    /// Total number of [`Self::connect`] calls observed.
+    pub connect_attempts: AtomicUsize,
     /// Optional JSONL audit file where demo runs record every outbound op.
     ops_log: Mutex<Option<PathBuf>>,
 }
@@ -117,6 +127,20 @@ impl MockTransport {
     #[must_use]
     pub fn recorded_ops(&self) -> Vec<MockOp> {
         lock(&self.ops).clone()
+    }
+
+    fn next_send_error(&self) -> Option<String> {
+        if let Some(err) = lock(&self.fail_send).clone() {
+            return Some(err);
+        }
+        let mut after = lock(&self.fail_send_after);
+        if let Some((ref mut remaining, ref err)) = *after {
+            if *remaining == 0 {
+                return Some(err.clone());
+            }
+            *remaining -= 1;
+        }
+        None
     }
 
     fn record_op(&self, op: MockOp) -> usize {
@@ -197,7 +221,11 @@ impl IMessageTransport for MockTransport {
     }
 
     fn connect(&self) -> Result<String, String> {
+        self.connect_attempts.fetch_add(1, Ordering::SeqCst);
         self.record_op(MockOp::Connect);
+        if let Some(err) = lock(&self.connect_errors).pop_front() {
+            return Err(err);
+        }
         Ok(lock(&self.doctor_report)
             .default_handle
             .clone()
@@ -205,6 +233,9 @@ impl IMessageTransport for MockTransport {
     }
 
     fn poll(&self, _timeout_ms: u64, _inbox_dir: &Path) -> Result<Vec<InboundMsg>, String> {
+        if let Some(err) = lock(&self.poll_errors).pop_front() {
+            return Err(err);
+        }
         let mut q = lock(&self.inbound);
         Ok(std::mem::take(&mut *q))
     }
@@ -214,7 +245,7 @@ impl IMessageTransport for MockTransport {
             recipient: recipient.to_owned(),
             text: text.to_owned(),
         });
-        if let Some(err) = lock(&self.fail_send).clone() {
+        if let Some(err) = self.next_send_error() {
             return Err(err);
         }
         Ok(SendReceipt {
@@ -235,7 +266,7 @@ impl IMessageTransport for MockTransport {
             filename: filename.to_owned(),
             mime: mime.to_owned(),
         });
-        if let Some(err) = lock(&self.fail_send).clone() {
+        if let Some(err) = self.next_send_error() {
             return Err(err);
         }
         Ok(SendReceipt {

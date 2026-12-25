@@ -186,6 +186,13 @@ impl AuthFlow {
                 return Err("Apple ID was not stored in vault".into());
             }
         };
+        // Persist Apple ID as a non-expiring vault entry so the 5-minute card TTL
+        // applies only to the ephemeral password and 2FA code, and restarts can still
+        // recover the Apple ID for NeedsRegistration fallback.
+        if let Err(e) = host.secret_set(SECRET_APPLE_ID, &apple_id, Some("Apple ID email")) {
+            let _ = host.secret_delete(SECRET_PASSWORD);
+            return Err(e);
+        }
         let password = match host.secret_get(SECRET_PASSWORD)? {
             Some((val, _)) if !val.is_empty() => Zeroizing::new(val),
             _ => {
@@ -335,6 +342,7 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         secrets: Mutex<HashMap<String, (String, u32)>>,
+        expiring: Mutex<HashMap<String, bool>>,
         card_responses: Mutex<VecDeque<(String, HashMap<String, String>)>>,
         deleted: Mutex<Vec<String>>,
     }
@@ -354,6 +362,15 @@ mod tests {
         fn has_secret(&self, key: &str) -> bool {
             self.secrets.lock().unwrap().contains_key(key)
         }
+
+        fn is_expiring(&self, key: &str) -> bool {
+            self.expiring
+                .lock()
+                .unwrap()
+                .get(key)
+                .copied()
+                .unwrap_or(false)
+        }
     }
 
     impl HostBridge for FakeHost {
@@ -365,7 +382,7 @@ mod tests {
             &self,
             _title: &str,
             _fields: Value,
-            _expires: Option<&str>,
+            expires: Option<&str>,
         ) -> Result<Value, String> {
             let (status, values) = self
                 .card_responses
@@ -375,9 +392,11 @@ mod tests {
                 .unwrap_or_else(|| ("declined".into(), HashMap::new()));
             if status == "stored" {
                 let mut secrets = self.secrets.lock().unwrap();
+                let mut expiring = self.expiring.lock().unwrap();
                 for (k, v) in values {
                     let ver = secrets.get(&k).map(|(_, ver)| ver + 1).unwrap_or(1);
-                    secrets.insert(k, (v, ver));
+                    secrets.insert(k.clone(), (v, ver));
+                    expiring.insert(k, expires.is_some());
                 }
             }
             Ok(json!({ "status": status }))
@@ -391,11 +410,13 @@ mod tests {
             let mut secrets = self.secrets.lock().unwrap();
             let ver = secrets.get(name).map(|(_, v)| v + 1).unwrap_or(1);
             secrets.insert(name.to_owned(), (value.to_owned(), ver));
+            self.expiring.lock().unwrap().insert(name.to_owned(), false);
             Ok(ver)
         }
 
         fn secret_delete(&self, name: &str) -> Result<bool, String> {
             self.deleted.lock().unwrap().push(name.to_owned());
+            self.expiring.lock().unwrap().remove(name);
             Ok(self.secrets.lock().unwrap().remove(name).is_some())
         }
 
@@ -434,6 +455,10 @@ mod tests {
         );
         assert!(!host.has_secret(SECRET_PASSWORD));
         assert!(host.has_secret(SECRET_APPLE_ID));
+        assert!(
+            !host.is_expiring(SECRET_APPLE_ID),
+            "Apple ID must be re-stored without expiry so restarts do not lose it"
+        );
         assert!(host.has_secret(SECRET_STATE_BUNDLE));
 
         // Hydrating into a fresh directory restores client.json.
@@ -475,8 +500,12 @@ mod tests {
                 apple_id: "alice@example.com".into(),
             }
         );
-        // Password retained only while awaiting 2FA completion.
+        // Password retained only while awaiting 2FA completion, and still expiring.
         assert!(host.has_secret(SECRET_PASSWORD));
+        assert!(host.is_expiring(SECRET_PASSWORD));
+        // Apple ID was immediately promoted to a non-expiring entry.
+        assert!(host.has_secret(SECRET_APPLE_ID));
+        assert!(!host.is_expiring(SECRET_APPLE_ID));
 
         let st2 = AuthFlow::submit_twofa(&host, &transport, &runtime_dir).unwrap();
         assert_eq!(

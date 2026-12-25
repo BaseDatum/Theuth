@@ -1285,7 +1285,7 @@ fn guess_uti_and_mime<'a>(
 }
 
 pub(crate) fn is_apple_blocked(msg: &str) -> bool {
-    msg.contains("6005") || msg.contains("6009")
+    crate::channel::is_apple_blocked(msg)
 }
 
 fn format_register_status_err(level: &str, status: i64) -> String {

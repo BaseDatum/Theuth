@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::contract::{IMessageConfig, ThreadBinding, strings};
+use crate::contract::{IMessageConfig, IMessageConfigPatch, ThreadBinding, strings};
 
 const DEFAULT_SENT_IDS_CAP: usize = 512;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -192,45 +192,92 @@ impl IMessageState {
         }
     }
 
-    /// Load state from `data_dir` and overlay non-empty settings from `cfg` (`config.yaml`).
+    /// Load state from `data_dir` and authoritatively overlay every key present in `patch`
+    /// (deserialized from `config.yaml`), including present-but-empty or null values.
     #[must_use]
-    pub fn load_with_config(data_dir: &Path, cfg: &IMessageConfig) -> Self {
+    pub fn load_with_patch(data_dir: &Path, patch: &IMessageConfigPatch) -> Self {
         let mut st = Self::load(data_dir);
-        st.config.enabled = cfg.enabled;
-        st.config.mock = cfg.mock;
-        if !cfg.owner.trim().is_empty()
-            && let Ok(norm) = normalize_handle(&cfg.owner)
-        {
-            st.config.owner = norm;
+        let before = st.config.clone();
+
+        if let Some(enabled) = patch.enabled {
+            st.config.enabled = enabled;
         }
-        if !cfg.allowed.is_empty() {
-            let mut merged = Vec::new();
-            for raw in &cfg.allowed {
-                if let Ok(norm) = normalize_handle(raw)
-                    && norm != st.config.owner
-                    && !merged.contains(&norm)
-                {
-                    merged.push(norm);
+        if let Some(mock) = patch.mock {
+            st.config.mock = mock;
+        }
+        if let Some(ref owner_opt) = patch.owner {
+            match owner_opt.as_deref().map(str::trim) {
+                None | Some("") => {
+                    st.config.owner.clear();
+                }
+                Some(raw) => {
+                    if let Ok(norm) = normalize_handle(raw) {
+                        st.config.owner = norm.clone();
+                        st.config.allowed.retain(|h| h != &norm);
+                    }
                 }
             }
-            st.config.allowed = merged;
         }
-        if let Some(ref h) = cfg.self_handle
-            && !h.trim().is_empty()
-        {
-            st.config.self_handle = Some(normalize_handle(h).unwrap_or_else(|_| h.trim().into()));
+        if let Some(ref allowed_opt) = patch.allowed {
+            match allowed_opt {
+                None => st.config.allowed.clear(),
+                Some(list) => {
+                    let mut merged = Vec::new();
+                    for raw in list {
+                        if let Ok(norm) = normalize_handle(raw)
+                            && norm != st.config.owner
+                            && !merged.contains(&norm)
+                        {
+                            merged.push(norm);
+                        }
+                    }
+                    st.config.allowed = merged;
+                }
+            }
         }
-        if let Some(ref cmd) = cfg.baa_signer_cmd
-            && !cmd.trim().is_empty()
-        {
-            st.config.baa_signer_cmd = Some(cmd.trim().into());
+        if let Some(ref handle_opt) = patch.self_handle {
+            st.config.self_handle = match handle_opt.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(h) => Some(normalize_handle(h).unwrap_or_else(|_| h.to_owned())),
+            };
         }
-        if let Some(ref url) = cfg.baa_signer_url
-            && !url.trim().is_empty()
-        {
-            st.config.baa_signer_url = Some(url.trim().into());
+        if let Some(ref cmd_opt) = patch.baa_signer_cmd {
+            match cmd_opt.as_deref().map(str::trim) {
+                None | Some("") => {
+                    st.config.baa_signer_cmd = None;
+                }
+                Some(cmd) => {
+                    st.config.baa_signer_cmd = Some(cmd.to_owned());
+                    if patch.baa_signer_url.is_none() {
+                        st.config.baa_signer_url = None;
+                    }
+                }
+            }
+        }
+        if let Some(ref url_opt) = patch.baa_signer_url {
+            match url_opt.as_deref().map(str::trim) {
+                None | Some("") => {
+                    st.config.baa_signer_url = None;
+                }
+                Some(url) => {
+                    st.config.baa_signer_url = Some(url.to_owned());
+                    if patch.baa_signer_cmd.is_none() {
+                        st.config.baa_signer_cmd = None;
+                    }
+                }
+            }
+        }
+
+        if st.config != before && data_dir.join("config.json").is_file() {
+            let _ = st.save_config();
         }
         st
+    }
+
+    /// Load state from `data_dir` and overlay settings from `cfg` authoritatively.
+    #[must_use]
+    pub fn load_with_config(data_dir: &Path, cfg: &IMessageConfig) -> Self {
+        Self::load_with_patch(data_dir, &IMessageConfigPatch::from_config(cfg))
     }
 
     /// Persist `config.json` atomically at mode `0600`.
@@ -420,6 +467,7 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use figment::providers::Format as _;
     use tempfile::tempdir;
 
     #[test]
@@ -622,5 +670,88 @@ mod tests {
         st.set_baa_signer("   ").unwrap();
         assert_eq!(st.config.baa_signer_cmd, None);
         assert_eq!(st.config.baa_signer_url, None);
+    }
+
+    #[test]
+    fn config_yaml_present_empty_owner_and_allowed_revoke_access() {
+        let dir = tempdir().unwrap();
+        let mut st = IMessageState::load(dir.path());
+        st.set_owner("owner@example.com").unwrap();
+        st.allow("+15551234567").unwrap();
+        st.config.self_handle = Some("mailto:bot@example.com".into());
+        st.save_config().unwrap();
+
+        // Omitting keys preserves persisted config.json values.
+        let omitted_patch: IMessageConfigPatch = figment::Figment::new()
+            .merge(figment::providers::Yaml::string(
+                "imessage:\n  enabled: true\n",
+            ))
+            .extract_inner("imessage")
+            .unwrap();
+        let kept = IMessageState::load_with_patch(dir.path(), &omitted_patch);
+        assert_eq!(kept.config.owner, "mailto:owner@example.com");
+        assert_eq!(kept.config.allowed, vec!["tel:+15551234567"]);
+        assert_eq!(
+            kept.config.self_handle.as_deref(),
+            Some("mailto:bot@example.com")
+        );
+
+        // Present-but-empty owner and allowed in config.yaml authoritatively revoke access.
+        let cleared_patch: IMessageConfigPatch = figment::Figment::new()
+            .merge(figment::providers::Yaml::string(
+                "imessage:\n  owner: \"\"\n  allowed: []\n",
+            ))
+            .extract_inner("imessage")
+            .unwrap();
+        let cleared = IMessageState::load_with_patch(dir.path(), &cleared_patch);
+        assert!(cleared.config.owner.is_empty());
+        assert!(cleared.config.allowed.is_empty());
+        assert!(!cleared.is_authorized("mailto:owner@example.com"));
+        assert!(!cleared.is_authorized("tel:+15551234567"));
+        // Unrelated omitted key (self_handle) is preserved.
+        assert_eq!(
+            cleared.config.self_handle.as_deref(),
+            Some("mailto:bot@example.com")
+        );
+
+        // Reloading config.json without overlay confirms revocation persisted to disk.
+        let reloaded = IMessageState::load(dir.path());
+        assert!(reloaded.config.owner.is_empty());
+        assert!(reloaded.config.allowed.is_empty());
+    }
+
+    #[test]
+    fn config_yaml_clearing_baa_signer_with_null_or_empty_persists() {
+        let dir = tempdir().unwrap();
+        let mut st = IMessageState::load(dir.path());
+        st.set_baa_signer("https://baa.internal/sign").unwrap();
+
+        // Explicit YAML null (`~`) clears baa_signer_url and persists to config.json.
+        let null_patch: IMessageConfigPatch = figment::Figment::new()
+            .merge(figment::providers::Yaml::string(
+                "imessage:\n  baa_signer_cmd: ~\n  baa_signer_url: ~\n",
+            ))
+            .extract_inner("imessage")
+            .unwrap();
+        let cleared = IMessageState::load_with_patch(dir.path(), &null_patch);
+        assert_eq!(cleared.config.baa_signer_cmd, None);
+        assert_eq!(cleared.config.baa_signer_url, None);
+
+        let reloaded = IMessageState::load(dir.path());
+        assert_eq!(reloaded.config.baa_signer_cmd, None);
+        assert_eq!(reloaded.config.baa_signer_url, None);
+
+        // Setting a command and later clearing via empty string also persists.
+        let mut st2 = IMessageState::load(dir.path());
+        st2.set_baa_signer("/usr/local/bin/baa-signer").unwrap();
+        let empty_patch: IMessageConfigPatch = figment::Figment::new()
+            .merge(figment::providers::Yaml::string(
+                "imessage:\n  baa_signer_cmd: \"\"\n",
+            ))
+            .extract_inner("imessage")
+            .unwrap();
+        let cleared2 = IMessageState::load_with_patch(dir.path(), &empty_patch);
+        assert_eq!(cleared2.config.baa_signer_cmd, None);
+        assert_eq!(IMessageState::load(dir.path()).config.baa_signer_cmd, None);
     }
 }
