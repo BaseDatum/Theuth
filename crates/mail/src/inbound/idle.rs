@@ -3,7 +3,6 @@
 //! ([`crate::MailBackend::changes`]); this connection only says "look now". A server without
 //! `IDLE` answers [`MailError::Unsupported`] and the watcher polls.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -15,7 +14,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{MailError, MailResult};
-use crate::config::{AccountConfig, AuthKind, TlsMode, is_loopback};
+use crate::config::{AccountConfig, AuthKind, TlsMode};
+use crate::tls::{self, PinSha256};
 
 /// RFC 2177: re-issue IDLE before the server's 30-minute inactivity logout.
 const REIDLE: Duration = Duration::from_secs(25 * 60);
@@ -152,86 +152,14 @@ fn is_exists(line: &str) -> bool {
         && w.next().is_some_and(|k| k.eq_ignore_ascii_case("EXISTS"))
 }
 
-mod tls {
-    use std::sync::Arc;
-
-    use rustls::DigitallySignedStruct;
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-
-    /// Loopback-only (`accept_invalid_certs`, validated by config): Proton Bridge's self-signed cert.
-    #[derive(Debug)]
-    pub(super) struct AnyCert(pub(super) Arc<rustls::crypto::CryptoProvider>);
-
-    impl ServerCertVerifier for AnyCert {
-        fn verify_server_cert(
-            &self,
-            _: &CertificateDer<'_>,
-            _: &[CertificateDer<'_>],
-            _: &ServerName<'_>,
-            _: &[u8],
-            _: UnixTime,
-        ) -> Result<ServerCertVerified, rustls::Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-        fn verify_tls12_signature(
-            &self,
-            m: &[u8],
-            c: &CertificateDer<'_>,
-            d: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls12_signature(
-                m,
-                c,
-                d,
-                &self.0.signature_verification_algorithms,
-            )
-        }
-        fn verify_tls13_signature(
-            &self,
-            m: &[u8],
-            c: &CertificateDer<'_>,
-            d: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls13_signature(
-                m,
-                c,
-                d,
-                &self.0.signature_verification_algorithms,
-            )
-        }
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            self.0.signature_verification_algorithms.supported_schemes()
-        }
-    }
-}
-
-async fn wrap_tls(tcp: Box<dyn Io>, host: &str, accept_invalid: bool) -> MailResult<Box<dyn Io>> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| net("TLS", e))?;
-    let config = if accept_invalid && is_loopback(host) {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(tls::AnyCert(provider)))
-            .with_no_client_auth()
-    } else {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        builder.with_root_certificates(roots).with_no_client_auth()
-    };
-    let name = rustls::pki_types::ServerName::try_from(
-        host.trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_owned(),
-    )
-    .map_err(|e| net("TLS name", e))?;
-    let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
-        .connect(name, tcp)
-        .await
-        .map_err(|e| net("TLS", e))?;
+async fn wrap_tls(
+    tcp: Box<dyn Io>,
+    host: &str,
+    port: u16,
+    accept_invalid: bool,
+    pin: Option<PinSha256>,
+) -> MailResult<Box<dyn Io>> {
+    let stream = tls::wrap_tls(tcp, host, port, accept_invalid, pin, "IMAP").await?;
     Ok(Box::new(stream))
 }
 
@@ -241,14 +169,22 @@ async fn open(account: &AccountConfig, password: &str) -> MailResult<Conn> {
         .imap
         .as_ref()
         .ok_or_else(|| MailError::Config("kind imap needs an `imap:` block".into()))?;
+    let pin = account.tls_pin()?;
     let tcp = tokio::time::timeout(STEP, TcpStream::connect((imap.host.as_str(), imap.port)))
         .await
         .map_err(|_| net("connect", "timed out"))?
-        .map_err(|e| net("connect", e))?;
+        .map_err(|e| tls::connect_err("IMAP", &imap.host, imap.port, &e))?;
     let _ = tcp.set_nodelay(true);
     let mut stream: Box<dyn Io> = Box::new(tcp);
     if imap.tls == TlsMode::Tls {
-        stream = wrap_tls(stream, &imap.host, imap.accept_invalid_certs).await?;
+        stream = wrap_tls(
+            stream,
+            &imap.host,
+            imap.port,
+            imap.accept_invalid_certs,
+            pin,
+        )
+        .await?;
     }
     let mut c = Conn {
         io: BufReader::new(stream),
@@ -265,7 +201,9 @@ async fn open(account: &AccountConfig, password: &str) -> MailResult<Conn> {
     if imap.tls == TlsMode::Starttls {
         c.command("STARTTLS").await?;
         let plain = c.io.into_inner();
-        c.io = BufReader::new(wrap_tls(plain, &imap.host, imap.accept_invalid_certs).await?);
+        c.io = BufReader::new(
+            wrap_tls(plain, &imap.host, imap.port, imap.accept_invalid_certs, pin).await?,
+        );
     }
     if !greeting.starts_with("* PREAUTH") {
         match account.auth {

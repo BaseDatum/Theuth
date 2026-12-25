@@ -8,7 +8,8 @@ use jsonrpsee::proc_macros::rpc;
 use rpc_core::{Server, failed, owner};
 
 use crate::backend::AccountHealth;
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, TlsMode};
+use crate::tls::{CertFingerprint, ProbeProtocol};
 
 fn registry() -> RpcResult<std::sync::Arc<crate::MailRegistry>> {
     crate::registry_handle()
@@ -37,6 +38,17 @@ pub trait MailApi {
     /// Connect to a configured account's server, sign in and count its mailboxes.
     #[method(name = "mail_account_test", with_extensions)]
     async fn mail_account_test(&self, name: String) -> RpcResult<AccountHealth>;
+
+    /// Connect to an IMAP or SMTP server (implicit TLS or STARTTLS) without sending credentials
+    /// and return its leaf certificate's DER SHA-256 fingerprint for the user to confirm and pin.
+    #[method(name = "mail_cert_fingerprint", with_extensions)]
+    async fn mail_cert_fingerprint(
+        &self,
+        host: String,
+        port: u16,
+        tls: TlsMode,
+        protocol: Option<ProbeProtocol>,
+    ) -> RpcResult<CertFingerprint>;
 }
 
 #[async_trait]
@@ -70,6 +82,20 @@ impl MailApiServer for Server {
     async fn mail_account_test(&self, ext: &Extensions, name: String) -> RpcResult<AccountHealth> {
         owner(ext)?;
         Ok(registry()?.test(&name).await)
+    }
+
+    async fn mail_cert_fingerprint(
+        &self,
+        ext: &Extensions,
+        host: String,
+        port: u16,
+        tls: TlsMode,
+        protocol: Option<ProbeProtocol>,
+    ) -> RpcResult<CertFingerprint> {
+        owner(ext)?;
+        crate::tls::probe_cert_fingerprint(&host, port, tls, protocol.unwrap_or_default())
+            .await
+            .map_err(|e| failed(e.user_message()))
     }
 }
 

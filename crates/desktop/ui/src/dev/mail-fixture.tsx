@@ -53,6 +53,10 @@ const answers: Record<string, (...args: never[]) => Promise<unknown>> = {
       ? { ok: false, kind: 'imap', server: '127.0.0.1:1143', mailboxes: 0, error: 'sign-in failed (AUTHENTICATIONFAILED): use the password Proton Mail Bridge shows, not your Proton password' }
       : { ok: true, kind: 'imap', server: '127.0.0.1:1143', mailboxes: 14 }
   },
+  mail_cert_fingerprint: async () => ({
+    server: '127.0.0.1:1143',
+    sha256: 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+  }),
   set_secret: async (name: string) => ({ name, current: 1 }),
 }
 const api = new Proxy({} as Api, {

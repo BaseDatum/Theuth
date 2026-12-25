@@ -14,6 +14,7 @@ pub mod inbound;
 pub mod jmap;
 pub mod registry;
 pub mod rpc;
+pub mod tls;
 pub mod tools;
 pub mod wire;
 
@@ -25,9 +26,10 @@ pub use backend::{
     AccountHealth, Address, AttachmentMeta, Changes, Draft, Filter, Listing, MailBackend,
     MailError, MailResult, MailboxInfo, Message, Page, Summary,
 };
-pub use config::{AccountConfig, AccountKind, AuthKind, MailConfig, TlsMode};
+pub use config::{AccountConfig, AccountKind, AuthKind, MailConfig, TlsConfig, TlsMode};
 pub use registry::{MailRegistry, SecretSource, StaticSecrets, VaultSecrets};
 pub use rpc::rpc_module;
+pub use tls::{CertFingerprint, PinSha256, ProbeProtocol};
 
 static REGISTRY: OnceLock<Arc<MailRegistry>> = OnceLock::new();
 

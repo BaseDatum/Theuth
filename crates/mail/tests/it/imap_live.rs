@@ -50,6 +50,7 @@ fn account(name: &str, address: String, login: Option<String>) -> AccountConfig 
             tls,
             accept_invalid_certs: tls != TlsMode::None,
         }),
+        tls: None,
         username: login,
         password: format!("{{{{secret:live_{name}}}}}"),
         auth: AuthKind::Basic,

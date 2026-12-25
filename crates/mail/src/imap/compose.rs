@@ -1,22 +1,28 @@
 //! Outgoing mail: RFC 5322 bytes with mail-builder, submission over SMTP with lettre.
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use lettre::AsyncTransport as _;
-use lettre::transport::smtp::AsyncSmtpTransport;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{CertificateStore, Tls, TlsParameters};
+use lettre::Address as LettreAddress;
+use lettre::transport::smtp::authentication::{Credentials, Mechanism};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, AsyncTokioStream};
 use lettre::transport::smtp::extension::ClientId;
-use lettre::{Address as LettreAddress, Tokio1Executor};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BAddress;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 
 use crate::backend::{Address, Draft, MailError, MailResult};
-use crate::config::{SmtpConfig, TlsMode, is_loopback};
+use crate::config::{SmtpConfig, TlsMode};
+use crate::tls::{self, PinSha256};
 
 /// Largest total attachment size accepted (most providers stop at 25 MB).
 const MAX_ATTACHMENTS: u64 = 25 * 1024 * 1024;
+/// Bound on one SMTP check or submission.
+const SMTP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One composed message, in the two forms it travels in.
 pub(crate) struct Composed {
@@ -143,56 +149,181 @@ fn smtp_err(server: &str, e: lettre::transport::smtp::Error) -> MailError {
     }
 }
 
+/// Wraps a `tokio_rustls` stream so `lettre::AsyncSmtpConnection::connect_with_transport` can
+/// drive SMTP over our custom rustls `ServerCertVerifier` (certificate pinning and loopback rules).
+///
+/// For `STARTTLS`, `prefix` yields a synthetic `220 starttls\r\n` once to satisfy
+/// `connect_with_transport`'s initial greeting read, after which `lettre` immediately sends the
+/// post-STARTTLS `EHLO` on the encrypted channel.
+#[derive(Debug)]
+struct TlsTokioStream {
+    prefix: &'static [u8],
+    pos: usize,
+    inner: tokio_rustls::client::TlsStream<TcpStream>,
+}
+
+impl TlsTokioStream {
+    fn implicit(inner: tokio_rustls::client::TlsStream<TcpStream>) -> Self {
+        Self {
+            prefix: b"",
+            pos: 0,
+            inner,
+        }
+    }
+
+    fn after_starttls(inner: tokio_rustls::client::TlsStream<TcpStream>) -> Self {
+        Self {
+            prefix: b"220 starttls\r\n",
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl AsyncRead for TlsTokioStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.pos < this.prefix.len() {
+            let rem = &this.prefix[this.pos..];
+            let n = rem.len().min(buf.remaining());
+            buf.put_slice(&rem[..n]);
+            this.pos += n;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for TlsTokioStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+impl AsyncTokioStream for TlsTokioStream {
+    fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.get_ref().0.peer_addr()
+    }
+}
+
 /// An SMTP submission client for one account.
 #[derive(Clone)]
 pub(crate) struct Smtp {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    host: String,
+    port: u16,
+    tls: TlsMode,
+    accept_invalid_certs: bool,
+    pin: Option<PinSha256>,
+    credentials: Credentials,
     server: String,
 }
 
 impl Smtp {
-    pub fn new(cfg: &SmtpConfig, login: &str, password: &str) -> MailResult<Self> {
-        let server = format!("{}:{}", cfg.host, cfg.port);
-        let tls = match cfg.tls {
-            TlsMode::None => Tls::None,
-            mode => {
-                // Loopback only (Proton Bridge): its self-signed cert may name `localhost` or
-                // nothing useful, so skip the name check along with the chain check, as IMAP does.
-                let insecure = cfg.accept_invalid_certs && is_loopback(&cfg.host);
-                let params = TlsParameters::builder(cfg.host.clone())
-                    .certificate_store(CertificateStore::WebpkiRoots)
-                    .dangerous_accept_invalid_certs(insecure)
-                    .dangerous_accept_invalid_hostnames(insecure)
-                    .build_rustls()
-                    .map_err(|e| MailError::Config(format!("SMTP TLS for {server}: {e}")))?;
-                if mode == TlsMode::Tls {
-                    Tls::Wrapper(params)
-                } else {
-                    Tls::Required(params)
-                }
-            }
-        };
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.clone())
-            .port(cfg.port)
-            .tls(tls)
-            // `EHLO [127.0.0.1]` like Thunderbird: the machine's host name stays private.
-            .hello_name(ClientId::Ipv4(Ipv4Addr::LOCALHOST))
-            .credentials(Credentials::new(login.to_owned(), password.to_owned()))
-            .timeout(Some(Duration::from_secs(60)))
-            .build();
-        Ok(Self { transport, server })
+    pub fn new(
+        cfg: &SmtpConfig,
+        pin: Option<PinSha256>,
+        login: &str,
+        password: &str,
+    ) -> MailResult<Self> {
+        let host = cfg.host.trim().to_owned();
+        let server = format!("{host}:{}", cfg.port);
+        if cfg.tls != TlsMode::None {
+            // Validate the TLS server name eagerly, matching the previous builder error shape.
+            tls::server_name(&host, "SMTP")?;
+        }
+        Ok(Self {
+            host,
+            port: cfg.port,
+            tls: cfg.tls,
+            accept_invalid_certs: cfg.accept_invalid_certs,
+            pin,
+            credentials: Credentials::new(login.to_owned(), password.to_owned()),
+            server,
+        })
     }
 
-    /// Connect, sign in, `QUIT`.
+    async fn connect(&self) -> MailResult<AsyncSmtpConnection> {
+        let tcp = TcpStream::connect((self.host.as_str(), self.port))
+            .await
+            .map_err(|e| tls::connect_err("SMTP", &self.host, self.port, &e))?;
+        let _ = tcp.set_nodelay(true);
+        // `EHLO [127.0.0.1]` like Thunderbird: the machine's host name stays private.
+        let hello = ClientId::Ipv4(Ipv4Addr::LOCALHOST);
+        let stream: Box<dyn AsyncTokioStream> = match self.tls {
+            TlsMode::None => Box::new(tcp),
+            TlsMode::Tls => {
+                let tls_stream = tls::wrap_tls(
+                    tcp,
+                    &self.host,
+                    self.port,
+                    self.accept_invalid_certs,
+                    self.pin,
+                    "SMTP",
+                )
+                .await?;
+                Box::new(TlsTokioStream::implicit(tls_stream))
+            }
+            TlsMode::Starttls => {
+                let tcp = tls::smtp_starttls_preamble(tcp, &self.host, self.port).await?;
+                let tls_stream = tls::wrap_tls(
+                    tcp,
+                    &self.host,
+                    self.port,
+                    self.accept_invalid_certs,
+                    self.pin,
+                    "SMTP",
+                )
+                .await?;
+                Box::new(TlsTokioStream::after_starttls(tls_stream))
+            }
+        };
+        let mut conn = AsyncSmtpConnection::connect_with_transport(stream, &hello)
+            .await
+            .map_err(|e| smtp_err(&self.server, e))?;
+        conn.auth(&[Mechanism::Plain, Mechanism::Login], &self.credentials)
+            .await
+            .map_err(|e| smtp_err(&self.server, e))?;
+        Ok(conn)
+    }
+
+    /// Connect, sign in, `NOOP`, `QUIT`.
     pub async fn check(&self) -> MailResult<()> {
-        match self.transport.test_connection().await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(MailError::Network(format!(
-                "SMTP {}: no answer",
-                self.server
-            ))),
-            Err(e) => Err(smtp_err(&self.server, e)),
-        }
+        let fut = async {
+            let mut conn = self.connect().await?;
+            let ok = conn.test_connected().await;
+            let _ = conn.quit().await;
+            if ok {
+                Ok(())
+            } else {
+                Err(MailError::Network(format!(
+                    "SMTP {}: no answer",
+                    self.server
+                )))
+            }
+        };
+        tokio::time::timeout(SMTP_TIMEOUT, fut).await.map_err(|_| {
+            MailError::Network(format!(
+                "SMTP {} timed out after {}s",
+                self.server,
+                SMTP_TIMEOUT.as_secs()
+            ))
+        })?
     }
 
     /// Submit `wire` from `from` to every recipient of `draft`.
@@ -211,11 +342,25 @@ impl Smtp {
         }
         let envelope = lettre::address::Envelope::new(Some(parse(from)?), to)
             .map_err(|e| MailError::Config(e.to_string()))?;
-        self.transport
-            .send_raw(&envelope, wire)
-            .await
-            .map(|_| ())
-            .map_err(|e| smtp_err(&self.server, e))
+        let fut = async {
+            let mut conn = self.connect().await?;
+            let res = conn
+                .send(&envelope, wire)
+                .await
+                .map(|_| ())
+                .map_err(|e| smtp_err(&self.server, e));
+            if res.is_ok() {
+                let _ = conn.quit().await;
+            }
+            res
+        };
+        tokio::time::timeout(SMTP_TIMEOUT, fut).await.map_err(|_| {
+            MailError::Network(format!(
+                "SMTP {} timed out after {}s",
+                self.server,
+                SMTP_TIMEOUT.as_secs()
+            ))
+        })?
     }
 }
 

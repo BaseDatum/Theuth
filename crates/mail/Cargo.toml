@@ -45,9 +45,12 @@ kameo = { workspace = true }
 platform = { workspace = true }
 tokio-util = { workspace = true }
 base64 = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+rcgen = { workspace = true }
 reqwest = { workspace = true }
 serde_yaml = { workspace = true }
 tempfile = "3"

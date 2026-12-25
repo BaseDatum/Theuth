@@ -24,20 +24,27 @@ mail:
     - name: proton
       address: me@proton.me
       kind: imap
-      imap: { host: 127.0.0.1, port: 1143, tls: starttls, accept_invalid_certs: true }
-      smtp: { host: 127.0.0.1, port: 1025, tls: starttls, accept_invalid_certs: true }
+      imap: { host: 127.0.0.1, port: 1143, tls: starttls }
+      smtp: { host: 127.0.0.1, port: 1025, tls: starttls }
+      tls:
+        pin_sha256: "AA:BB:..."   # optional; SHA-256 of leaf cert DER (hex or base64)
       password: "{{secret:proton_bridge}}"
 ```
 
 Types: `MailConfig { enabled: Option<bool>, accounts: Vec<AccountConfig> }`,
 `AccountConfig { name, address, display_name?, kind: AccountKind, jmap?: JmapConfig,
-imap?: ImapConfig, smtp?: SmtpConfig, username?, password, auth: AuthKind }`,
-`ImapConfig/SmtpConfig { host, port, tls: TlsMode (tls|starttls|none), accept_invalid_certs }`.
+imap?: ImapConfig, smtp?: SmtpConfig, tls?: TlsConfig, username?, password, auth: AuthKind }`,
+`ImapConfig/SmtpConfig { host, port, tls: TlsMode (tls|starttls|none), accept_invalid_certs }`,
+`TlsConfig { pin_sha256?: String }`.
 
 `AccountConfig::validate()` (no network): name shape, address shape, `password` is exactly
 `{{secret:NAME}}`, `kind: imap` has both `imap` and `smtp`, `tls: none` and
 `accept_invalid_certs: true` only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`), JMAP
-URLs https (http only on loopback). Helpers: `login()`, `secret_name()`, `domain()`,
+URLs https (http only on loopback), `tls.pin_sha256` (IMAP/SMTP only) parses as a 32-byte
+SHA-256 of the leaf server certificate's DER bytes (hex with optional `:`, `-`, or spaces, or
+base64, with optional `sha256:` / `sha256/` prefix). With `tls.pin_sha256` set, IMAP, SMTP, and
+IMAP IDLE accept that exact certificate (self-signed allowed) on any host and refuse every other
+certificate. Helpers: `login()`, `secret_name()`, `domain()`, `tls_pin()`,
 `jmap_session_base()`, `to_rpc()` / `from_rpc()` (§5), `config::is_loopback(host)`.
 
 Live changes: the `mail_account_put/delete` RPCs update the in-memory registry at once and
@@ -172,6 +179,7 @@ block `mail::PROMPT`; tool category `mail` (prefix `mail_`, group default `comms
 | `mail_account_put` | `account: AccountConfig` (password = secret NAME the UI already stored) | `null`; error text = `MailError::user_message` |
 | `mail_account_delete` | `name` | `bool` (vault secret left alone) |
 | `mail_account_test` | `name` | `AccountHealth { ok, kind, server, mailboxes, error? }` |
+| `mail_cert_fingerprint` | `host, port, tls, protocol?` (`imap` \| `smtp`) | `CertFingerprint { server, sha256 }` (leaf cert DER SHA-256, no credentials sent) |
 
 UI flow: store the password with the secrets RPC under a name (suggested `mail_<account>`),
 `mail_account_put` with that name, then `mail_account_test`. Test only works for a saved account.

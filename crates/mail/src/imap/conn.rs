@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use async_imap::types::Mailbox;
 use async_imap::{Client, Session};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::backend::{MailError, MailResult};
-use crate::config::{TlsMode, is_loopback};
+use crate::config::TlsMode;
+use crate::tls::{self, PinSha256};
 
 /// TCP connect + TLS handshake + greeting + LOGIN.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +100,7 @@ pub(crate) struct Endpoint {
     pub port: u16,
     pub tls: TlsMode,
     pub accept_invalid_certs: bool,
+    pub pin: Option<PinSha256>,
     pub login: String,
     pub password: String,
 }
@@ -134,86 +135,16 @@ pub(crate) fn imap_err(e: async_imap::error::Error) -> MailError {
     }
 }
 
-/// rustls client config: webpki roots, or no verification (loopback only, Proton Bridge).
-pub(crate) fn tls_config(host: &str, accept_invalid_certs: bool) -> Arc<rustls::ClientConfig> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default TLS versions");
-    let mut config = if accept_invalid_certs && is_loopback(host) {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
-            .with_no_client_auth()
-    } else {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        builder.with_root_certificates(roots).with_no_client_auth()
-    };
-    config.alpn_protocols.clear();
-    Arc::new(config)
-}
-
-/// Accepts any certificate; only ever built for loopback hosts.
-#[derive(Debug)]
-struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
-
-impl rustls::client::danger::ServerCertVerifier for NoVerify {
-    fn verify_server_cert(
-        &self,
-        _: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
 async fn tls_wrap(ep: &Endpoint, tcp: TcpStream) -> MailResult<Stream> {
-    let name = ServerName::try_from(
-        ep.host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_owned(),
+    let tls = tls::wrap_tls(
+        tcp,
+        &ep.host,
+        ep.port,
+        ep.accept_invalid_certs,
+        ep.pin,
+        "IMAP",
     )
-    .map_err(|e| MailError::Config(format!("imap.host `{}`: {e}", ep.host)))?;
-    let connector = tokio_rustls::TlsConnector::from(tls_config(&ep.host, ep.accept_invalid_certs));
-    let tls = connector
-        .connect(name, tcp)
-        .await
-        .map_err(|e| MailError::Network(format!("TLS with {}: {e}", ep.server())))?;
+    .await?;
     Ok(Stream::Tls(Box::new(tls)))
 }
 
@@ -242,7 +173,7 @@ async fn greeting(client: &mut Client<Stream>) -> MailResult<()> {
 async fn open_inner(ep: &Endpoint) -> MailResult<(ImapSession, Caps)> {
     let tcp = TcpStream::connect((ep.host.as_str(), ep.port))
         .await
-        .map_err(|e| MailError::Network(format!("{}: {e}", ep.server())))?;
+        .map_err(|e| tls::connect_err("IMAP", &ep.host, ep.port, &e))?;
     let _ = tcp.set_nodelay(true);
     let client = match ep.tls {
         TlsMode::Tls => {

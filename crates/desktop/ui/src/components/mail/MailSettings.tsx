@@ -21,7 +21,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { notify as toast } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
-import type { AccountHealth } from '@/rpc/bindings/method.mail.output'
+import type { AccountHealth, CertFingerprint } from '@/rpc/bindings/method.mail.output'
 import {
   type FormErrors,
   type MailAccount,
@@ -361,6 +361,7 @@ export function MailAccountEditor({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [test, setTest] = useState<TestState>({ state: 'idle' })
+  const [probe, setProbe] = useState<{ state: 'idle' } | { state: 'loading' } | { state: 'ok'; cert: CertFingerprint } | { state: 'error'; error: string }>({ state: 'idle' })
   const others = useMemo(() => taken.filter((n) => n !== f.original?.name), [taken, f.original])
   const errors = validate(f, others)
   const shown: FormErrors = attempted ? errors : {}
@@ -373,6 +374,19 @@ export function MailAccountEditor({
   const set = (patch: Partial<MailForm>) => setF((cur) => ({ ...cur, ...patch }))
   const setName = (name: string) =>
     setF((cur) => ({ ...cur, name, secretName: cur.original === null && cur.secretName === secretNameFor(cur.name) ? secretNameFor(name) : cur.secretName }))
+
+  async function fetchFingerprint() {
+    const host = f.imap.host.trim()
+    const port = Number(f.imap.port)
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || f.imap.tls === 'none') return
+    setProbe({ state: 'loading' })
+    try {
+      const cert = await api.mail_cert_fingerprint(host, port, f.imap.tls, 'imap')
+      setProbe({ state: 'ok', cert })
+    } catch (e) {
+      setProbe({ state: 'error', error: errorText(e) })
+    }
+  }
 
   async function save() {
     setAttempted(true)
@@ -502,6 +516,75 @@ export function MailAccountEditor({
         <div className="flex min-w-0 flex-col gap-5">
           <ServerFields which="imap" value={f.imap} onChange={(imap) => set({ imap })} errors={shown} />
           <ServerFields which="smtp" value={f.smtp} onChange={(smtp) => set({ smtp })} errors={shown} />
+          {(f.preset === 'proton' || f.preset === 'imap' || f.tlsPinSha256.trim() !== '' || isLoopback(f.imap.host)) && (
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex min-w-0 flex-wrap items-end gap-2">
+                <Field
+                  id={`${id}-tls-pin`}
+                  label="Certificate SHA-256 pin"
+                  error={shown.tlsPinSha256}
+                  hint="Optional. Leaf certificate DER SHA-256 (hex or base64); pins IMAP and SMTP to that exact certificate on any host."
+                  className="min-w-0 flex-1"
+                >
+                  <Input
+                    id={`${id}-tls-pin`}
+                    value={f.tlsPinSha256}
+                    onChange={(e) => set({ tlsPinSha256: e.target.value })}
+                    placeholder="AA:BB:CC:... or sha256/..."
+                    className="font-mono"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-invalid={!!shown.tlsPinSha256 || undefined}
+                  />
+                </Field>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mb-5 shrink-0 pointer-coarse:min-h-11"
+                  disabled={probe.state === 'loading' || !f.imap.host.trim() || f.imap.tls === 'none'}
+                  onClick={() => void fetchFingerprint()}
+                >
+                  {probe.state === 'loading' && <Loader2 className="animate-spin" aria-hidden />}
+                  Fetch fingerprint
+                </Button>
+              </div>
+              {probe.state === 'ok' && (
+                <div data-mail-cert-probe="" className="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-layer-2 px-3 py-2 text-xs">
+                  <p className="text-fg-secondary">
+                    Certificate presented by <span className="font-mono">{probe.cert.server}</span> (confirm before pinning):
+                  </p>
+                  <code className="break-all font-mono text-[11px] text-foreground">{probe.cert.sha256}</code>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        set({
+                          tlsPinSha256: probe.cert.sha256,
+                          imap: { ...f.imap, insecure: false },
+                          smtp: { ...f.smtp, insecure: false },
+                        })
+                        setProbe({ state: 'idle' })
+                      }}
+                    >
+                      Use fingerprint
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setProbe({ state: 'idle' })}>
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {probe.state === 'error' && (
+                <p role="alert" data-mail-cert-error="" className="rounded-md bg-danger/10 px-2.5 py-1.5 text-xs break-words text-danger">
+                  {probe.error}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 

@@ -75,6 +75,7 @@ fn account(url: &str, user: &str) -> AccountConfig {
         }),
         imap: None,
         smtp: None,
+        tls: None,
         username: None,
         password: format!("{{{{secret:{user}_pw}}}}"),
         auth: AuthKind::Basic,

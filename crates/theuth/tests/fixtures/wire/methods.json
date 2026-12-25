@@ -509,6 +509,7 @@
   "mail_account_list",
   "mail_account_put",
   "mail_account_test",
+  "mail_cert_fingerprint",
   "mail_inbound_handoff",
   "mail_inbound_message",
   "mcp_app_call_tool",

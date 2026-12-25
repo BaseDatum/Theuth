@@ -461,6 +461,7 @@ pub fn account(uri: &str) -> AccountConfig {
         }),
         imap: None,
         smtp: None,
+        tls: None,
         username: None,
         password: "{{secret:work_pw}}".into(),
         auth: AuthKind::Basic,

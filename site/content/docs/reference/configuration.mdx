@@ -605,6 +605,21 @@ The full `autoresearch` section, including `defaults.*`, `models.*`,
 | `whatsapp.device_name` / `owner` / `allowed` | `theuth` / `""` / `[]` | linked-device name; owner E.164 (written by `--link-whatsapp`); more numbers |
 | `whatsapp.pictures` | `true` | diagrams go out as PNG attachments drawn by a connected desktop or web client; `false` sends the text fallback |
 
+### mail
+
+Accounts for the `mail_*` tools (JMAP and IMAP/SMTP, including Proton Mail Bridge). Passwords are always vault references (`{{secret:NAME}}`), never literals. Managed live in Settings › Channels › Mail.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mail.enabled` | `true` | `false`: no `mail_*` tools, no inbound watcher, Settings › Mail RPCs answer not running |
+| `mail.accounts[].name` / `address` / `display_name` | required / required / `null` | account handle (`[A-Za-z0-9._-]`, ≤ 64; first is default), `From:` address, optional display name |
+| `mail.accounts[].kind` / `auth` | `jmap` / `basic` | `jmap` or `imap`; `basic` (password / app password) or `bearer` (JMAP API token) |
+| `mail.accounts[].jmap` | `null` | `{ session_url?, accept_invalid_certs: false }`; `http` and `accept_invalid_certs` are loopback-only |
+| `mail.accounts[].imap` / `smtp` | `null` | `{ host, port, tls: "tls" \| "starttls" \| "none", accept_invalid_certs: false }`; `tls: none` and `accept_invalid_certs: true` are loopback-only |
+| `mail.accounts[].tls.pin_sha256` | `null` | IMAP/SMTP certificate pin: SHA-256 digest of the server's leaf certificate in DER form (`openssl x509 -noout -fingerprint -sha256`). Accepts 64 hex chars (plain or colon/hyphen/space-separated) or base64, with optional `sha256:` / `sha256/` prefix. When set, that exact certificate (self-signed allowed) is accepted on any host and any other certificate is refused; without a pin, normal WebPKI verification applies and `accept_invalid_certs` stays loopback-only |
+| `mail.accounts[].username` / `password` | `address` / required | login override; vault secret reference `{{secret:NAME}}` |
+| `mail.accounts[].watch` | `{ enabled: true, mailboxes: [INBOX], interval_secs: 300 }` | inbound watching for `mail.new` events and `on: event` routines |
+
 ## A compact config.yaml
 
 Everything below is optional except `agent.model`. Values shown are the

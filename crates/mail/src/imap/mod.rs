@@ -98,15 +98,17 @@ impl ImapBackend {
                 account.name
             )));
         };
+        let pin = account.tls_pin()?;
         let endpoint = Endpoint {
             host: imap.host.trim().to_owned(),
             port: imap.port,
             tls: imap.tls,
             accept_invalid_certs: imap.accept_invalid_certs,
+            pin,
             login: account.login().to_owned(),
             password: password.to_owned(),
         };
-        let smtp_client = compose::Smtp::new(smtp, account.login(), password)?;
+        let smtp_client = compose::Smtp::new(smtp, pin, account.login(), password)?;
         let (session, caps) = conn::open(&endpoint).await?;
         tracing::debug!(target: "mail", server = %endpoint.server(), ?caps, "IMAP signed in");
         Ok(Self {
@@ -1190,6 +1192,7 @@ mod tests {
                 tls: crate::config::TlsMode::Tls,
                 accept_invalid_certs: false,
             }),
+            tls: None,
             username: None,
             password: "{{secret:g}}".into(),
             auth: AuthKind::Bearer,
@@ -1212,6 +1215,7 @@ mod tests {
             port,
             tls: crate::config::TlsMode::None,
             accept_invalid_certs: false,
+            pin: None,
             login: "u".into(),
             password: "p".into(),
         };

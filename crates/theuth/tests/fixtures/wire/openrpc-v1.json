@@ -146599,6 +146599,17 @@
             ],
             "description": "SMTP settings (`kind: imap`, required for sending)."
           },
+          "tls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.TlsConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Account-wide TLS options (`pin_sha256` for IMAP/SMTP certificate pinning)."
+          },
           "username": {
             "description": "Login name. Default: `address`.",
             "type": [
@@ -146709,6 +146720,21 @@
         },
         "type": "object"
       },
+      "method.mail.input.ProbeProtocol": {
+        "description": "Which protocol to speak before upgrading to TLS when probing a server certificate.",
+        "oneOf": [
+          {
+            "const": "imap",
+            "description": "IMAP (implicit TLS or `STARTTLS`).",
+            "type": "string"
+          },
+          {
+            "const": "smtp",
+            "description": "SMTP (implicit TLS or `STARTTLS`).",
+            "type": "string"
+          }
+        ]
+      },
       "method.mail.input.SmtpConfig": {
         "description": "`smtp:` block of an IMAP account.",
         "properties": {
@@ -146742,6 +146768,19 @@
           "host",
           "port"
         ],
+        "type": "object"
+      },
+      "method.mail.input.TlsConfig": {
+        "description": "`tls:` block of a mail account (certificate pinning).",
+        "properties": {
+          "pin_sha256": {
+            "description": "Pin IMAP and SMTP to the exact server leaf certificate whose DER bytes hash to this\nSHA-256 digest. Accepts 64-character hex (plain or colon/hyphen/space-separated) or\nbase64, with an optional `sha256:` / `sha256/` prefix. With a pin set, that exact\ncertificate (self-signed allowed) is accepted on any host and every other certificate is\nrefused; without a pin, normal WebPKI verification applies and `accept_invalid_certs`\nstays loopback-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.mail.input.TlsMode": {
@@ -146864,6 +146903,17 @@
               }
             ],
             "description": "SMTP settings (`kind: imap`, required for sending)."
+          },
+          "tls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.TlsConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Account-wide TLS options (`pin_sha256` for IMAP/SMTP certificate pinning)."
           },
           "username": {
             "description": "Login name. Default: `address`.",
@@ -147023,6 +147073,24 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.output.CertFingerprint": {
+        "description": "The leaf certificate fingerprint presented by a mail server (`mail_cert_fingerprint` RPC).",
+        "properties": {
+          "server": {
+            "description": "`host:port` that was probed.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "SHA-256 of the leaf certificate DER bytes in colon-separated uppercase hex.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "sha256"
+        ],
+        "type": "object"
       },
       "method.mail.output.ImapConfig": {
         "description": "`imap:` block of an IMAP account.",
@@ -147343,6 +147411,19 @@
         ],
         "type": "object"
       },
+      "method.mail.output.TlsConfig": {
+        "description": "`tls:` block of a mail account (certificate pinning).",
+        "properties": {
+          "pin_sha256": {
+            "description": "Pin IMAP and SMTP to the exact server leaf certificate whose DER bytes hash to this\nSHA-256 digest. Accepts 64-character hex (plain or colon/hyphen/space-separated) or\nbase64, with an optional `sha256:` / `sha256/` prefix. With a pin set, that exact\ncertificate (self-signed allowed) is accepted on any host and every other certificate is\nrefused; without a pin, normal WebPKI verification applies and `accept_invalid_certs`\nstays loopback-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "method.mail.output.TlsMode": {
         "description": "Transport security for IMAP/SMTP.",
         "oneOf": [
@@ -147468,6 +147549,17 @@
               }
             ],
             "description": "SMTP settings (`kind: imap`, required for sending)."
+          },
+          "tls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.TlsConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Account-wide TLS options (`pin_sha256` for IMAP/SMTP certificate pinning)."
           },
           "username": {
             "description": "Login name. Default: `address`.",
@@ -147622,6 +147714,24 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.receiver.CertFingerprint": {
+        "description": "The leaf certificate fingerprint presented by a mail server (`mail_cert_fingerprint` RPC).",
+        "properties": {
+          "server": {
+            "description": "`host:port` that was probed.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "SHA-256 of the leaf certificate DER bytes in colon-separated uppercase hex.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "sha256"
+        ],
+        "type": "object"
       },
       "method.mail.receiver.ImapConfig": {
         "description": "`imap:` block of an IMAP account.",
@@ -147915,6 +148025,19 @@
           "host",
           "port"
         ],
+        "type": "object"
+      },
+      "method.mail.receiver.TlsConfig": {
+        "description": "`tls:` block of a mail account (certificate pinning).",
+        "properties": {
+          "pin_sha256": {
+            "description": "Pin IMAP and SMTP to the exact server leaf certificate whose DER bytes hash to this\nSHA-256 digest. Accepts 64-character hex (plain or colon/hyphen/space-separated) or\nbase64, with an optional `sha256:` / `sha256/` prefix. With a pin set, that exact\ncertificate (self-signed allowed) is accepted on any host and every other certificate is\nrefused; without a pin, normal WebPKI verification applies and `accept_invalid_certs`\nstays loopback-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.mail.receiver.TlsMode": {
@@ -223231,6 +223354,66 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.mail.receiver.AccountHealth"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_cert_fingerprint",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "host",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "port",
+          "required": true,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tls",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.mail.input.TlsMode"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "protocol",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.ProbeProtocol"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mail.output.CertFingerprint"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mail.receiver.CertFingerprint"
         }
       },
       "x-theuth-audience": "owner",

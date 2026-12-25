@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   mail_account_put: vi.fn(),
   mail_account_delete: vi.fn(),
   mail_account_test: vi.fn(),
+  mail_cert_fingerprint: vi.fn(),
   set_secret: vi.fn(),
 }))
 vi.mock('@/lib/notify', () => ({ notify }))
@@ -122,6 +123,26 @@ describe('form model', () => {
     expect(toAccount(formFor(proton()))).toEqual(proton())
     expect(toAccount(formFor(fastmail()))).toEqual(fastmail())
   })
+
+  test('tls.pin_sha256 validates hex and base64 forms and round-trips through formFor/toAccount', () => {
+    const colonHex = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'
+    const base64Pin = 'sha256/47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='
+    const base = { ...newForm('proton', []), address: 'me@proton.me', password: 'bridge-pw' }
+
+    expect(validate({ ...base, tlsPinSha256: colonHex }, [])).toEqual({})
+    expect(validate({ ...base, tlsPinSha256: base64Pin }, [])).toEqual({})
+    expect(validate({ ...base, tlsPinSha256: 'not-a-pin' }, [])).toHaveProperty('tlsPinSha256')
+
+    const pinnedAccount = toAccount({ ...base, tlsPinSha256: `  ${colonHex}  ` })
+    expect(pinnedAccount.tls).toEqual({ pin_sha256: colonHex })
+
+    const unpinnedAccount = toAccount({ ...base, tlsPinSha256: '   ' })
+    expect(unpinnedAccount.tls).toBeUndefined()
+
+    const existingPinned: MailAccount = { ...proton(), tls: { pin_sha256: colonHex } }
+    expect(formFor(existingPinned)).toMatchObject({ tlsPinSha256: colonHex })
+    expect(toAccount(formFor(existingPinned))).toEqual(existingPinned)
+  })
 })
 
 describe('Settings › Mail', () => {
@@ -153,6 +174,10 @@ describe('Settings › Mail', () => {
     })
     api.set_secret.mockResolvedValue({ name: 'mail_proton', current: 1 })
     api.mail_account_test.mockResolvedValue({ ok: true, kind: 'imap', server: '127.0.0.1:1143', mailboxes: 12 })
+    api.mail_cert_fingerprint.mockResolvedValue({
+      server: '127.0.0.1:1143',
+      sha256: 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+    })
   })
   afterEach(async () => {
     await mounted?.unmount()
@@ -296,5 +321,44 @@ describe('Settings › Mail', () => {
     } finally {
       window.matchMedia = matchMedia
     }
+  })
+
+  test('Proton preset shows certificate pin input and fingerprint fetch helper with confirmation', async () => {
+    const fp = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'
+    accounts = [fastmail()]
+    const host = await open()
+    await click(button('Add account', host))
+    await click(host.querySelector('[data-preset="proton"]')!)
+
+    const pinInput = input('Certificate SHA-256 pin')
+    expect(pinInput.value).toBe('')
+
+    // Fetch fingerprint shows the server's presented cert for confirmation without writing yet.
+    await click(button('Fetch fingerprint', host))
+    await flush()
+    expect(api.mail_cert_fingerprint).toHaveBeenCalledWith('127.0.0.1', 1143, 'starttls', 'imap')
+    expect(host.textContent).toContain(fp)
+    expect(pinInput.value).toBe('')
+
+    // Confirming fills the pin input and clears accept_invalid_certs.
+    await click(button('Use fingerprint', host))
+    expect(pinInput.value).toBe(fp)
+
+    await typeInto(input('Email address'), 'me@proton.me')
+    await typeInto(input('Bridge password'), 's3cret-bridge')
+    await click(button('Add & test'))
+    await flush()
+
+    expect(api.mail_account_put).toHaveBeenCalledTimes(1)
+    const sent = api.mail_account_put.mock.calls[0]![0]
+    expect(sent.tls).toEqual({ pin_sha256: fp })
+    expect(sent.imap.accept_invalid_certs).toBe(false)
+    expect(sent.smtp.accept_invalid_certs).toBe(false)
+
+    // Probe errors (e.g. Bridge not running) surface inline.
+    api.mail_cert_fingerprint.mockRejectedValueOnce(new Error('IMAP server at 127.0.0.1:1143 is not reachable'))
+    await click(button('Fetch fingerprint', host))
+    await flush()
+    expect(host.querySelector('[data-mail-cert-error]')?.textContent).toContain('not reachable')
   })
 })

@@ -12,8 +12,9 @@
 //!     - name: proton
 //!       address: me@proton.me
 //!       kind: imap
-//!       imap: { host: 127.0.0.1, port: 1143, tls: starttls, accept_invalid_certs: true }
-//!       smtp: { host: 127.0.0.1, port: 1025, tls: starttls, accept_invalid_certs: true }
+//!       imap: { host: 127.0.0.1, port: 1143, tls: starttls }
+//!       smtp: { host: 127.0.0.1, port: 1025, tls: starttls }
+//!       tls: { pin_sha256: "AA:BB:..." }                  # leaf cert DER SHA-256 (hex or base64)
 //!       username: me@proton.me
 //!       password: "{{secret:proton_bridge}}"
 //! ```
@@ -120,6 +121,20 @@ pub struct SmtpConfig {
     pub accept_invalid_certs: bool,
 }
 
+/// `tls:` block of a mail account (certificate pinning).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct TlsConfig {
+    /// Pin IMAP and SMTP to the exact server leaf certificate whose DER bytes hash to this
+    /// SHA-256 digest. Accepts 64-character hex (plain or colon/hyphen/space-separated) or
+    /// base64, with an optional `sha256:` / `sha256/` prefix. With a pin set, that exact
+    /// certificate (self-signed allowed) is accepted on any host and every other certificate is
+    /// refused; without a pin, normal WebPKI verification applies and `accept_invalid_certs`
+    /// stays loopback-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_sha256: Option<String>,
+}
+
 /// One account in `mail.accounts`.
 ///
 /// In `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the
@@ -145,6 +160,9 @@ pub struct AccountConfig {
     /// SMTP settings (`kind: imap`, required for sending).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smtp: Option<SmtpConfig>,
+    /// Account-wide TLS options (`pin_sha256` for IMAP/SMTP certificate pinning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<TlsConfig>,
     /// Login name. Default: `address`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -241,6 +259,22 @@ impl AccountConfig {
         }
     }
 
+    /// Parsed `tls.pin_sha256`, if configured and non-empty.
+    pub fn tls_pin(&self) -> Result<Option<crate::tls::PinSha256>, MailError> {
+        let Some(raw) = self
+            .tls
+            .as_ref()
+            .and_then(|t| t.pin_sha256.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        crate::tls::PinSha256::parse(raw).map(Some).map_err(|e| {
+            MailError::Config(format!("mail account `{}`: tls.pin_sha256: {e}", self.name))
+        })
+    }
+
     /// Check what can be checked without the network. `password` must be `{{secret:NAME}}`.
     pub fn validate(&self) -> Result<(), MailError> {
         let bad = |m: String| {
@@ -276,8 +310,12 @@ impl AccountConfig {
                     .into(),
             );
         }
+        let pin = self.tls_pin()?;
         match self.kind {
             AccountKind::Jmap => {
+                if pin.is_some() {
+                    return bad("tls.pin_sha256 is only supported for `kind: imap` accounts".into());
+                }
                 if let Some(j) = &self.jmap {
                     if let Some(u) = j.session_url.as_deref().filter(|u| !u.trim().is_empty()) {
                         let Ok(p) = url::Url::parse(u.trim()) else {
@@ -390,6 +428,7 @@ mod tests {
             jmap: None,
             imap: None,
             smtp: None,
+            tls: None,
             username: None,
             password: password.into(),
             auth: AuthKind::Basic,
@@ -470,5 +509,50 @@ accounts:
         assert_eq!(rpc.from_rpc().unwrap().password, "{{secret:fm}}");
         assert!(jmap("has space").from_rpc().is_err());
         assert!(is_loopback("[::1]") && is_loopback("localhost") && !is_loopback("10.0.0.1"));
+    }
+
+    #[test]
+    fn validates_tls_pin_sha256_in_yaml_and_config() {
+        let pin = crate::tls::PinSha256::from_der(b"proton bridge cert");
+        let y = format!(
+            r#"
+accounts:
+  - name: proton
+    address: me@proton.me
+    kind: imap
+    imap: {{ host: 127.0.0.1, port: 1143, tls: starttls }}
+    smtp: {{ host: 127.0.0.1, port: 1025, tls: starttls }}
+    tls:
+      pin_sha256: "{}"
+    password: "{{{{secret:bridge}}}}"
+"#,
+            pin.to_colon_hex()
+        );
+        let c: MailConfig = serde_yaml::from_str(&y).unwrap();
+        c.accounts[0].validate().unwrap();
+        assert_eq!(c.accounts[0].tls_pin().unwrap(), Some(pin));
+
+        // Base64 form works and allows remote host without accept_invalid_certs.
+        let mut remote = c.accounts[0].clone();
+        remote.imap.as_mut().unwrap().host = "mail.example.com".into();
+        remote.smtp.as_mut().unwrap().host = "mail.example.com".into();
+        remote.tls = Some(TlsConfig {
+            pin_sha256: Some(format!("sha256/{}", pin.to_base64())),
+        });
+        remote.validate().unwrap();
+        assert_eq!(remote.tls_pin().unwrap(), Some(pin));
+
+        // Malformed pin fails validation.
+        remote.tls = Some(TlsConfig {
+            pin_sha256: Some("not-a-pin".into()),
+        });
+        assert!(remote.validate().is_err());
+
+        // JMAP accounts do not support tls.pin_sha256.
+        let mut j = jmap("{{secret:fm}}");
+        j.tls = Some(TlsConfig {
+            pin_sha256: Some(pin.to_hex()),
+        });
+        assert!(j.validate().is_err());
     }
 }

@@ -125,6 +125,8 @@ export type MailForm = {
   jmapInsecure: boolean
   imap: ServerForm
   smtp: ServerForm
+  /** Optional `tls.pin_sha256` (leaf cert DER SHA-256, hex or base64) for IMAP/SMTP. */
+  tlsPinSha256: string
   auth: AuthKind
   /** The vault secret the account names. */
   secretName: string
@@ -177,6 +179,7 @@ export function newForm(preset: PresetId, taken: readonly string[]): MailForm {
       jmapInsecure: false,
       imap: server('', 993, 'tls'),
       smtp: server('', 465, 'tls'),
+      tlsPinSha256: '',
       auth: 'basic',
       secretName: secretNameFor(name),
       password: '',
@@ -198,6 +201,7 @@ export function applyPreset(form: MailForm, id: PresetId): MailForm {
     jmapInsecure: false,
     imap: p.imap ? { ...p.imap } : form.imap,
     smtp: p.smtp ? { ...p.smtp } : form.smtp,
+    tlsPinSha256: p.kind === 'imap' ? form.tlsPinSha256 : '',
   }
 }
 
@@ -240,6 +244,7 @@ export function formFor(a: MailAccount): MailForm {
     jmapInsecure: a.jmap?.accept_invalid_certs ?? false,
     imap: toServerForm(a.imap, server('', 993, 'tls')),
     smtp: toServerForm(a.smtp, server('', 465, 'tls')),
+    tlsPinSha256: a.tls?.pin_sha256 ?? '',
     auth: a.auth ?? 'basic',
     secretName: a.password,
     password: '',
@@ -255,7 +260,28 @@ export function isLoopback(host: string): boolean {
   return !!m && m.slice(1).every((o) => Number(o) <= 255)
 }
 
-export type FormErrors = Partial<Record<'name' | 'address' | 'sessionUrl' | 'imapHost' | 'imapPort' | 'imapTls' | 'smtpHost' | 'smtpPort' | 'smtpTls' | 'secretName' | 'password', string>>
+export type FormErrors = Partial<
+  Record<'name' | 'address' | 'sessionUrl' | 'imapHost' | 'imapPort' | 'imapTls' | 'smtpHost' | 'smtpPort' | 'smtpTls' | 'tlsPinSha256' | 'secretName' | 'password', string>
+>
+
+const PIN_PREFIX_RE = /^(?:sha-?256\s+fingerprint=|sha-?256[:/=])\s*/i
+
+/** Mirrors `PinSha256::parse` in `crates/mail/src/tls.rs`: 64 hex chars (optional `:`, `-`, spaces) or 32-byte base64. */
+export function isValidPinSha256(raw: string): boolean {
+  const s = raw.trim().replace(PIN_PREFIX_RE, '').trim()
+  if (!s) return false
+  const hexOnly = s.replace(/[:\-\s]/g, '')
+  if (/^[0-9a-fA-F]{64}$/.test(hexOnly)) return true
+  const compact = s.replace(/\s+/g, '')
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact) || (compact.length !== 43 && compact.length !== 44)) return false
+  try {
+    const std = compact.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = std.length % 4 === 0 ? std : std + '='.repeat(4 - (std.length % 4))
+    return atob(padded).length === 32
+  } catch {
+    return false
+  }
+}
 
 function serverErrors(which: 'imap' | 'smtp', s: ServerForm, e: FormErrors): void {
   const host = s.host.trim()
@@ -297,6 +323,8 @@ export function validate(f: MailForm, taken: readonly string[]): FormErrors {
   } else {
     serverErrors('imap', f.imap, e)
     serverErrors('smtp', f.smtp, e)
+    const pin = f.tlsPinSha256.trim()
+    if (pin && !isValidPinSha256(pin)) e.tlsPinSha256 = 'SHA-256 fingerprint as 64 hex chars (with or without colons) or base64'
   }
   if (!SECRET_RE.test(f.secretName.trim())) e.secretName = 'Letters, digits, _ . / or -'
   // A new account, or one pointed at another secret, needs the value stored now — unless it is the secret it already had.
@@ -329,6 +357,8 @@ export function toAccount(f: MailForm): MailAccountInput {
   } else {
     out.imap = serverOut(f.imap)
     out.smtp = serverOut(f.smtp)
+    const pin = f.tlsPinSha256.trim()
+    if (pin) out.tls = { pin_sha256: pin }
   }
   const watch = withWatch(f.original?.watch, f.watch)
   if (watch) out.watch = watch
