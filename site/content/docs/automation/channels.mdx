@@ -1,9 +1,9 @@
 ---
-title: Channels — Slack, Signal, Telegram and WhatsApp
-description: Talk to theuth from Slack, from your phone over Signal or WhatsApp, or through a Telegram bot — setup, who may talk, how threads, contacts and topics map to sessions, approvals from chat, voice notes, and the limits.
+title: Channels — Slack, Signal, Telegram, WhatsApp and iMessage
+description: Talk to theuth from Slack, from your phone over Signal, WhatsApp or iMessage (macOS), or through a Telegram bot — setup, who may talk, how threads, contacts and topics map to sessions, approvals from chat, voice notes, and the limits.
 ---
 
-Channels let you use theuth from a chat app instead of the desktop app or the terminal. Slack turns the bot's DM (and `@theuth` mentions in channels you list) into sessions whose replies stream into a thread; Signal and WhatsApp pair the daemon as a linked device so texts from your phone become turns in a per-contact session; Telegram drives a bot you create with @BotFather, so the private chat with it (one topic per session when Topics are on) and the groups you list become sessions whose replies stream as a live draft. All four are full frontends — the same tools, the same approval rules — and all four double as the place where tool approvals and `message_user` deliveries reach you when you are away from your desk.
+Channels let you use theuth from a chat app instead of the desktop app or the terminal. Slack turns the bot's DM (and `@theuth` mentions in channels you list) into sessions whose replies stream into a thread; Signal and WhatsApp pair the daemon as a linked device so texts from your phone become turns in a per-contact session; Telegram drives a bot you create with @BotFather, so the private chat with it (one topic per session when Topics are on) and the groups you list become sessions whose replies stream as a live draft; and on macOS, the built-in iMessage channel connects directly over Apple IDS/APNs so messages from allowed handles route into per-chat sessions. All five are full frontends — the same tools, the same approval rules — and all five double as the place where `message_user` deliveries reach you when you are away from your desk.
 
 ## Prerequisites
 
@@ -13,6 +13,7 @@ Channels let you use theuth from a chat app instead of the desktop app or the te
 - **Signal:** a Signal account with a primary phone. The daemon joins as a *linked device*, so the usual setup is a dedicated number on a spare phone that you text from your own account. Group messages are ignored, and "Note to Self" on your own account is not supported, so a second number is in practice required.
 - **Telegram:** a bot from @BotFather (`/newbot`). Its token is saved as the `telegram_bot` secret by `t --telegram-setup` or in **Settings › Channels › Telegram** — never typed into Telegram itself. Turn **Topics** on for the bot (@BotFather → `/mybots` → the bot → *Bot Settings* → *Topics*) if you want one topic per session; without it the private chat holds one session at a time.
 - **WhatsApp:** a WhatsApp account with a primary phone. Like Signal, the daemon joins as a *linked device* (shown in WhatsApp › **Linked devices** as `theuth` by default) and ignores group chats (`@g.us`) in v0. Because WhatsApp has no official personal-assistant API, the daemon speaks the unofficial WhatsApp Web multi-device protocol; using a dedicated secondary number rather than your primary personal or business account is strongly recommended (see [Limits and lifecycle](#limits-and-lifecycle)).
+- **iMessage (macOS only):** a dedicated secondary Apple ID (never your primary personal Apple ID) and a SEP BAA signer for one-time device registration (and ~90-day renewal). Credentials are entered exclusively through native masked **Secret Request** cards in **Settings › Channels › iMessage** — never typed in chat or stored in `config.yaml` — and encrypted protocol state is persisted in the vault as `imessage.state.bundle`. Building from source on macOS requires `protoc` (`brew install protobuf`). Linux, Windows, iOS and `lite` builds compile without iMessage.
 - **Voice notes (optional):** the voice plugin (`voice.enabled`, on by default) and the local speech models under `~/.theuth/models/`. The desktop app downloads them; `t` on its own does not (use `scripts/fetch-models.sh` from the repository on a server).
 
 Approvals, risk levels and the `tools.policy` keys are shared with every other surface; [Tools and permissions](/docs/reference/tools-permissions) has the full story.
@@ -21,16 +22,16 @@ Approvals, risk levels and the `tools.policy` keys are shared with every other s
 
 Each channel is a plugin inside the daemon that maps a conversation to a session:
 
-| | Slack | Signal | Telegram | WhatsApp |
-|---|---|---|---|---|
-| Unit of conversation | one thread (`channel:thread_ts`) | one contact (phone number) | one chat (`<chat>`), or one topic (`<chat>:<topic>`) when the bot has Topics on | one contact (E.164 phone number; LID and phone-number JIDs resolve to the same contact) |
-| New session | a top-level DM message, or an `@theuth` mention in a listed channel | the first message from a contact, or after `/new` | a message in the General area of a topics chat (a topic is created for it), the first message in a chat without topics, or after `/new` | the first message from a contact, or after `/new` |
-| Follow-up | a reply in the thread: steers a running turn, else starts the next one | the next text: steers a running turn, else starts the next one | the next message in the topic or chat: steers a running turn, else starts the next one | the next text: steers a running turn, else starts the next one |
-| Pick up an old session | `/theuth resume <id>` in a new thread | `/resume <id>` | `/resume <id>` (from General it opens a topic named after the session) | `/resume <id>` |
-| Progress | 👀 on your message while working, then ✅ done / 🛑 cancelled / ❌ error | same reactions, plus a typing indicator and read receipts | 👀 on your message while working, then 👌 done / 🤷 cancelled / 😱 error, plus a typing indicator | same reactions as Signal, plus a typing indicator and read receipts |
-| Output | one streamed bubble per turn, task cards per tool call, a quoted reasoning message, a footer with model, tokens and time | plain text in chunks of 2 000 characters | a live draft with a native **Stop** button, persisted as Markdown messages; one collapsible activity card per tool batch; reasoning in an expandable quote; a footer with model, tokens, time and tool count | plain text in chunks of 2 000 characters |
-| Inbound files | `~/.theuth/slack/inbox/` | `~/.theuth/signal/inbox/` | `~/.theuth/telegram/inbox/` | `~/.theuth/whatsapp/inbox/` |
-| Bindings kept in | `~/.theuth/slack/threads.json` | `~/.theuth/signal/threads.json` | `~/.theuth/telegram/threads.json` | `~/.theuth/whatsapp/threads.json` |
+| | Slack | Signal | Telegram | WhatsApp | iMessage (macOS) |
+|---|---|---|---|---|---|
+| Unit of conversation | one thread (`channel:thread_ts`) | one contact (phone number) | one chat (`<chat>`), or one topic (`<chat>:<topic>`) when the bot has Topics on | one contact (E.164 phone number; LID and phone-number JIDs resolve to the same contact) | one peer handle (`mailto:` / `tel:+…`) or group chat |
+| New session | a top-level DM message, or an `@theuth` mention in a listed channel | the first message from a contact, or after `/new` | a message in the General area of a topics chat (a topic is created for it), the first message in a chat without topics, or after `/new` | the first message from a contact, or after `/new` | the first message from a handle, or after `/new` |
+| Follow-up | a reply in the thread: steers a running turn, else starts the next one | the next text: steers a running turn, else starts the next one | the next message in the topic or chat: steers a running turn, else starts the next one | the next text: steers a running turn, else starts the next one | the next message continues the bound session |
+| Pick up an old session | `/theuth resume <id>` in a new thread | `/resume <id>` | `/resume <id>` (from General it opens a topic named after the session) | `/resume <id>` | `/new` starts a fresh session |
+| Progress | 👀 on your message while working, then ✅ done / 🛑 cancelled / ❌ error | same reactions, plus a typing indicator and read receipts | 👀 on your message while working, then 👌 done / 🤷 cancelled / 😱 error, plus a typing indicator | same reactions as Signal, plus a typing indicator and read receipts | typing indicator while working |
+| Output | one streamed bubble per turn, task cards per tool call, a quoted reasoning message, a footer with model, tokens and time | plain text in chunks of 2 000 characters | a live draft with a native **Stop** button, persisted as Markdown messages; one collapsible activity card per tool batch; reasoning in an expandable quote; a footer with model, tokens, time and tool count | plain text in chunks of 2 000 characters | plain text (Markdown stripped) in chunks of 4 000 characters |
+| Inbound files | `~/.theuth/slack/inbox/` | `~/.theuth/signal/inbox/` | `~/.theuth/telegram/inbox/` | `~/.theuth/whatsapp/inbox/` | `~/.theuth/imessage/inbox/` |
+| Bindings kept in | `~/.theuth/slack/threads.json` | `~/.theuth/signal/threads.json` | `~/.theuth/telegram/threads.json` | `~/.theuth/whatsapp/threads.json` | `~/.theuth/imessage/threads.json` |
 
 Sessions started from a channel are ordinary sessions: they appear in the desktop sidebar and `/sessions`, they can be resumed from the terminal with `t --resume <id>`, and they get the same tool set and approval policy as a chat you start on the desktop. Only the *scope* differs: roots opened by the owner are `owner` scope (they can see and message your other sessions when communication is on); roots opened by any other allowed user are `isolated`.
 
@@ -184,6 +185,16 @@ WhatsApp addresses people by either a phone-number JID (`<digits>@s.whatsapp.net
 
 Voice notes, quote-replies, typing indicators, read receipts, and tool approvals (👍 / 👎 reactions or `/approve <code>` / `/deny <code>`) work identically to Signal.
 
+## Walkthrough: set up iMessage (macOS)
+
+1. Open **Settings › Channels › iMessage** while the macOS daemon (`t --headless` or the desktop app) is running.
+2. Click **Sign in with Apple ID**. A native masked **Secret Request** card appears inline on the tab — enter a dedicated secondary Apple ID email and password. The password is kept only in memory for SRP-6a authentication and deleted from the vault immediately afterward.
+3. When Apple prompts for a 6-digit trusted-device code, click **Enter 2FA code** and submit it in the masked card. Both the 2FA code and password are deleted immediately after completion.
+4. Configure a **BAA signer** if needed (a local binary path via `imessage.baa_signer_cmd`, a remote HTTPS signer URL via `imessage.baa_signer_url`, or leave blank to use local macOS SEP) and click **Register device (BAA)**. Registration is needed once initially and roughly every ~90 days when the Madrid IDS certificate nears expiry.
+5. Set your **Owner handle** (your personal iMessage email or E.164 phone number) and any **Allowed handles**. Unknown handles are dropped silently.
+
+Inbound messages support `/new`, `/status`, and `/help`. Approval requests and secret requests for bound iMessage sessions send a plain-text notice pointing you to the desktop app or TUI (secrets are never read from chat). If Apple returns activation block `6005` or `6009`, the channel halts retries immediately and links to `https://apple.co/IMFT-mac` for reinstatement.
+
 ## Pictures, origin chips and the desktop view
 
 - **Diagrams and cards as pictures.** When a reply contains a `json-render`, `mermaid` or `openui` block, Slack, Signal, Telegram and WhatsApp receive it as a PNG image instead of the raw source. The image is drawn by a connected theuth client (the desktop app), so keep one running for pictures; while a streaming draft waits for the image it shows `_drawing…_`. When no client can draw it, the channel gets a plain-text rendering (a boxed table or list where one exists), or a one-line placeholder that names the diagram and tells you to open theuth to see it; the source of the block is never sent as text. On Slack, simple `json-render` cards (tables, bars, metrics, key-value lists, checklists, callouts) become native Block Kit blocks. Reasoning never carries a picture. The transcript stored in theuth is unchanged.
@@ -256,6 +267,16 @@ All four sections live in `~/.theuth/config.yaml`; any key can be overridden wit
 | `owner` | `""` | Your number in E.164 form. Written by `t --link-whatsapp --owner`. |
 | `allowed` | `[]` | Further numbers that may message the bot. Each gets its own isolated session. |
 | `pictures` | `true` | Send diagrams (`json-render`, `mermaid`, `openui`) as PNG attachments drawn by a connected desktop/web client. |
+
+### `imessage:` (macOS only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Connect to Apple APNs once signed in and registered. |
+| `owner` | `""` | Your personal iMessage email or E.164 phone (normalized to `mailto:` / `tel:`). Receives `owner`-scope sessions and `message_user via=imessage` fallback deliveries. |
+| `allowed` | `[]` | Additional email or E.164 handles allowed to message theuth (each gets isolated sessions). |
+| `baa_signer_cmd` | unset | Optional local SEP BAA signer executable path (required once every ~90 days). |
+| `baa_signer_url` | unset | Optional remote SEP BAA signer HTTP(S) URL. |
 
 ### `voice:` keys that matter for channels
 
@@ -361,10 +382,10 @@ There is no `/approve` or `/deny`: approvals are buttons. Unknown commands print
 | Surface | Items |
 |---|---|
 | CLI | `t --slack-setup [--app A…]`, `t --slack-manifest`, `t --link-signal --owner +E164 [--device-name <name>]`, `t --link-whatsapp --owner +E164 [--device-name <name>]`, `t --telegram-setup`, `t --secret-set slack_bot` / `slack_app` / `telegram_bot`, `t --bench-models` |
-| Tools the model can call | `slack_status`, `signal_status`, `telegram_status`, `whatsapp_status` (no args, read-only), `signal_link{owner?}`, `telegram_link{owner?}`, `whatsapp_link{owner?}` (mint a pairing link / QR, or set the owner directly); `message_user{text, files?, via?}` to send you something out of band |
-| Desktop | **Settings › Channels**: *Signal* (Account state, **Link** / **Unlink**, Owner, **Allowed numbers**), *Slack* (Bot state, Owner, **Allowed users**, **Channels**), *Telegram* (Bot state, **Bot token**, Owner with **Pair**, **Allowed users**, **Groups**), and *WhatsApp* (Account state, Device name, **Link** / **Unlink**, Owner, **Allowed numbers**) |
+| Tools the model can call | `slack_status`, `signal_status`, `telegram_status`, `whatsapp_status`, `imessage_status` (no args, read-only), `signal_link{owner?}`, `telegram_link{owner?}`, `whatsapp_link{owner?}`, `imessage_sign_in{owner?}`, `imessage_owner_set{owner}`, `imessage_allow{handle}`, `imessage_remove_allowed{handle}`; `message_user{text, files?, via?}` to send you something out of band |
+| Desktop | **Settings › Channels**: *Signal* (Account state, **Link** / **Unlink**, Owner, **Allowed numbers**), *Slack* (Bot state, Owner, **Allowed users**, **Channels**), *Telegram* (Bot state, **Bot token**, Owner with **Pair**, **Allowed users**, **Groups**), *WhatsApp* (Account state, Device name, **Link** / **Unlink**, Owner, **Allowed numbers**), and *iMessage* (macOS: Account state, inline masked sign-in/2FA cards, BAA signer, **Register** / **Verify** / **Sign out**, Owner handle, **Allowed handles**) |
 
-`message_user` delivers to the session's own thread, contact or topic when it has one (walking up to the parent for subagents); for a session that started elsewhere it goes to every channel's owner. `via: "slack"`, `"signal"`, `"telegram"` or `"whatsapp"` forces one. Files up to 100 MiB each are uploaded alongside the text — useful for a routine that should drop a report into your DM. On Telegram an image up to 10 MB arrives as a photo, an MP3 as a voice bubble, anything else as a document.
+`message_user` delivers to the session's own thread, contact or topic when it has one (walking up to the parent for subagents); for a session that started elsewhere it goes to every channel's owner. `via: "slack"`, `"signal"`, `"telegram"`, `"whatsapp"` or `"imessage"` forces one. Files up to 100 MiB each are uploaded alongside the text — useful for a routine that should drop a report into your DM. On Telegram an image up to 10 MB arrives as a photo, an MP3 as a voice bubble, anything else as a document.
 
 ## Safety and permissions
 

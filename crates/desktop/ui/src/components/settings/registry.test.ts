@@ -178,7 +178,7 @@ test('213: an engine without sharing_list hides Overview and Notes; Contacts lea
 })
 
 test('S4: a category with no shown tab leaves the column, and its tabs land on Appearance', () => {
-  hide('signal', 'slack', 'telegram', 'whatsapp', 'mail')
+  hide('signal', 'slack', 'telegram', 'whatsapp', 'imessage', 'mail')
   expect(shownCategories().map((category) => category.id)).not.toContain('channels')
   expect(shownCategories()).toHaveLength(categories().length - 1)
   expect(shownTab('slack')).toBe('appearance')
@@ -199,7 +199,7 @@ test('the scope of every tab, as the settings recon placed it', () => {
   const by = (scope: string, copyable?: boolean) => tabs.filter((t) => t.scope === scope && (copyable === undefined || t.copyable === copyable)).map((t) => t.id)
   expect(by('device')).toEqual(['appearance', 'shortcuts', 'notifications'])
   expect(by('everywhere')).toEqual(['widgets', 'prompts', 'mesh', 'devices', 'cloud-nodes', 'nodes', 'updates', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
-  expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram', 'whatsapp'])
+  expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram', 'whatsapp', 'imessage'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
   expect(by('machine', false)).toEqual(['app', 'harnesses', 'profiles', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environment-settings', 'mail', 'microsoft-365', 'mcp', 'computer'])
 })

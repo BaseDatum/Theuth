@@ -55,6 +55,20 @@ crate = "mp3lame-sys"
 expression = "LGPL-3.0-only"
 license-files = []
 
+# Design 258 (owner decision 2026-12-24 23:43): `ehmo/imsg` is compiled into theuth on macOS for
+# the built-in iMessage channel. It uses MITNC-1.0 (MIT + No Claude exclusion with Section 2
+# flow-down); the owner accepted that compiling it into theuth puts theuth under Section 2.
+# Accepted strictly for this single crate by name — never add LicenseRef-MITNC-1.0 to the global
+# `allow` list above.
+[[licenses.clarify]]
+crate = "imsg"
+expression = "LicenseRef-MITNC-1.0"
+license-files = []
+
+[[licenses.exceptions]]
+crate = "imsg"
+allow = ["LicenseRef-MITNC-1.0"]
+
 # theuth's own crates: `license.workspace = true` (AGPL-3.0-or-later); checked like any other.
 [licenses.private]
 ignore = false

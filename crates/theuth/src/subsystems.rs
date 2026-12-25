@@ -92,6 +92,10 @@ pub const RULES: &[Rule] = &[
         needs: &[Need::Hub],
     },
     Rule {
+        name: "imessage",
+        needs: &[Need::Hub],
+    },
+    Rule {
         name: "meeting",
         needs: &[Need::User, Need::Display],
     },
@@ -111,7 +115,7 @@ pub const RULES: &[Rule] = &[
 
 /// The channel plugins: off the hub they still start, control-only (`channel: false`: the
 /// actor and tools, no listener), so status/linking RPCs answer.
-pub const CHANNELS: [&str; 4] = ["signal", "slack", "telegram", "whatsapp"];
+pub const CHANNELS: [&str; 5] = ["signal", "slack", "telegram", "whatsapp", "imessage"];
 
 /// What the host offers, probed once at start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

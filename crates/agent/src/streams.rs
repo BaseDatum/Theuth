@@ -588,8 +588,8 @@ pub fn classify_note_clause(name: &str, args: &serde_json::Value) -> Option<Note
                 cap_chars(target, 80)
             )))
         }
-        "slack_send" | "signal_send" | "telegram_send" | "whatsapp_send" | "email_send"
-        | "message_user" => {
+        "slack_send" | "signal_send" | "telegram_send" | "whatsapp_send" | "imessage_send"
+        | "email_send" | "message_user" => {
             let target = str_arg(&["to", "channel", "recipient"]).unwrap_or(name);
             Some(NoteClause::Broadcast(format!(
                 "sent to {}",

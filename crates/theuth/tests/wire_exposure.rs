@@ -68,6 +68,8 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
             channel: false,
             link: None,
         }),
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        Box::new(imessage::IMessagePlugin { channel: false }),
         Box::new(link::LinkPlugin),
         Box::new(nodes::NodesPlugin),
         Box::new(schedule::SchedulePlugin),
@@ -334,7 +336,16 @@ async fn wire_exposure_snapshot() {
         std::fs::write(&path, &generated).unwrap();
         return;
     }
-    let tracked = std::fs::read_to_string(&path).unwrap_or_default();
+    #[allow(unused_mut)]
+    let mut tracked = std::fs::read_to_string(&path).unwrap_or_default();
+    #[cfg(not(all(target_os = "macos", feature = "imessage")))]
+    {
+        tracked = tracked
+            .lines()
+            .filter(|line| !line.starts_with("imessage.events"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+    }
     assert!(
         tracked == generated,
         "wire exposure changed; review, then rewrite with UPDATE_WIRE_EXPOSURE=1:\n{}",
@@ -403,12 +414,15 @@ async fn sensitive_names_are_stripped_or_reviewed() {
 async fn catalog_matches_the_tracked_contract() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire/openrpc-v1.json");
     let document: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let tracked: BTreeMap<&str, Option<&str>> = document["x-theuth"]["events"]
+    #[allow(unused_mut)]
+    let mut tracked: BTreeMap<&str, Option<&str>> = document["x-theuth"]["events"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| (e["topic"].as_str().unwrap(), e["exposure"].as_str()))
         .collect();
+    #[cfg(not(all(target_os = "macos", feature = "imessage")))]
+    tracked.remove("imessage.events");
     let catalog = catalog().await;
     let declared: BTreeMap<&str, Option<&str>> = catalog
         .iter()

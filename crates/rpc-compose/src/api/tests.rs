@@ -46,6 +46,8 @@ pub(crate) fn test_rpc_module(server: Server) -> jsonrpsee::RpcModule<Server> {
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
         whatsapp::rpc_module(server.clone()),
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        imessage::rpc_module(server.clone()),
         tools::rpc_module(server.clone()),
         update::rpc_module(server.clone()),
         web::rpc_module(server.clone()),

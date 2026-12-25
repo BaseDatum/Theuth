@@ -67,10 +67,20 @@ export const WhatsAppIcon = (props: Props) => (
   </svg>
 )
 
+/** Simple original blue speech-bubble glyph for built-in iMessage (macOS). */
+export const IMessageIcon = (props: Props) => (
+  <svg {...svg(props)}>
+    <path
+      fill="#007AFF"
+      d="M12 2.5C6.48 2.5 2 6.45 2 11.33c0 2.75 1.43 5.21 3.68 6.83-.19 1.28-.85 2.52-1.84 3.34 1.88-.08 3.67-.7 5.08-1.69.98.24 2.02.36 3.08.36 5.52 0 10-3.95 10-8.84S17.52 2.5 12 2.5Z"
+    />
+  </svg>
+)
+
 /** 216 §10.3: a plugin's `input` request carries `via: plugin`; no brand mark, the generic plugin glyph. */
 export const PluginChannelIcon = (props: Props) => <Puzzle aria-hidden focusable={false} {...props} />
 
-const ICONS = { slack: SlackIcon, signal: SignalIcon, telegram: TelegramIcon, whatsapp: WhatsAppIcon, plugin: PluginChannelIcon } satisfies Record<ChannelVia, unknown>
+const ICONS = { slack: SlackIcon, signal: SignalIcon, telegram: TelegramIcon, whatsapp: WhatsAppIcon, imessage: IMessageIcon, plugin: PluginChannelIcon } satisfies Record<ChannelVia, unknown>
 
 export const ChannelIcon = ({ via, ...props }: Props & { via: ChannelVia }) => {
   const Icon = ICONS[via]

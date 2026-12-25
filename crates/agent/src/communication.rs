@@ -910,7 +910,7 @@ pub use tools::approval::ChatGuest;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ChannelOrigin {
-    /// slack | signal | telegram | whatsapp | plugin
+    /// slack | signal | telegram | whatsapp | imessage | plugin
     pub via: ChannelVia,
     /// dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today.
     pub chat: ChannelChat,
@@ -937,6 +937,8 @@ pub enum ChannelVia {
     Telegram,
     /// WhatsApp (DM or group).
     WhatsApp,
+    /// Built-in iMessage (macOS, DM or group, design 258).
+    IMessage,
     /// 216 §10.3: a plugin's `input` request; `ChannelOrigin.from` is the plugin name, `chat` is `dm`.
     Plugin,
 }

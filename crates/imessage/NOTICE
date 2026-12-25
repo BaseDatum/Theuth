@@ -1,0 +1,11 @@
+crates/imessage — Built-in iMessage Channel Notice
+
+On macOS (`target_os = "macos"` with default feature `backend-imsg`), this crate links
+`ehmo/imsg` (https://github.com/ehmo/imsg, pinned at commit
+2c7ceb08d1b92a948482287bc84cfdd64715e891), Copyright (c) 2026 Rasty Turek, licensed
+under the MIT + NO CLAUDE License (MITNC-1.0, SPDX-License-Identifier: LicenseRef-MITNC-1.0).
+
+See the workspace `NOTICE` and `THIRD-PARTY-NOTICES` files for the full MITNC-1.0
+license text, Section 1 (Notice and Flow-Down), Section 2 (No Claude Exclusion and
+Reservation of Rights) verbatim, and `imsg`'s third-party attributions (`open-madrid`
+under Apache-2.0, Apple public root certificates).

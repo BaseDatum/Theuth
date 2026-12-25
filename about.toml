@@ -44,3 +44,14 @@ license = "LGPL-3.0-only"
 [[mp3lame-sys.clarify.files]]
 path = "LICENSE"
 checksum = "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+
+# Design 258 (owner decision 2026-12-24 23:43): accept MITNC-1.0 explicitly for `ehmo/imsg` only
+# (never in the global `accepted` list above). Full license text and Section 2 flow-down are kept
+# verbatim in NOTICE and THIRD-PARTY-NOTICES.
+[imsg]
+accepted = ["LicenseRef-MITNC-1.0"]
+[imsg.clarify]
+license = "LicenseRef-MITNC-1.0"
+[[imsg.clarify.files]]
+path = "LICENSE"
+checksum = "4c82958976f59e4b51c4e12666ae7eff5dde0fc49a91382c66a9b9711a2a353a"

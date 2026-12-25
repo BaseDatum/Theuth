@@ -104,8 +104,8 @@ dependencies = [
  "pbjson",
  "pbjson-build",
  "pbjson-types",
- "prost",
- "prost-types",
+ "prost 0.14.4",
+ "prost-types 0.14.4",
  "protoc-bin-vendored",
  "serde",
  "serde_json",
@@ -382,6 +382,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69fa2b352dcefb5f7f3a5fb840e02665d311d878955380515e4fd50095dd3d8c"
 dependencies = [
  "aes 0.8.4",
+]
+
+[[package]]
+name = "aes-siv"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f60ec3717e40f849d065676ef76a0fbd76ed6c300b18cc70a9a3bde80d7c8e8"
+dependencies = [
+ "aead 0.6.1",
+ "aes 0.9.4",
+ "cipher 0.5.2",
+ "cmac",
+ "ctr 0.10.1",
+ "dbl",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -1934,8 +1949,8 @@ dependencies = [
  "libcrux-ml-kem",
  "libsignal-core",
  "log",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "rand_core 0.9.5",
  "serde",
  "serde_json",
@@ -3300,7 +3315,7 @@ dependencies = [
  "ciborium",
  "coset",
  "hex",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "num-bigint 0.4.8",
  "num-traits",
  "rand 0.10.5",
@@ -3335,7 +3350,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "ml-dsa",
- "ml-kem",
+ "ml-kem 0.3.8",
  "p256",
  "p384",
  "p521",
@@ -3345,7 +3360,7 @@ dependencies = [
  "sec1",
  "sha1 0.11.0",
  "sha2 0.11.3",
- "sha3",
+ "sha3 0.12.0",
  "subtle",
  "thiserror 2.0.21",
  "xaes-256-gcm",
@@ -3730,7 +3745,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "zeroize",
 ]
 
@@ -3749,7 +3764,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
 dependencies = [
- "hybrid-array",
+ "hybrid-array 0.4.16",
 ]
 
 [[package]]
@@ -5314,6 +5329,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmac"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac78aa94ce13e432b332a4d1bf2eff167d3a2520188ee05b337180a42fd2e62e"
+dependencies = [
+ "cipher 0.5.2",
+ "dbl",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6146,7 +6172,7 @@ dependencies = [
  "cpubits",
  "ctutils",
  "getrandom 0.4.4",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "num-traits",
  "rand_core 0.10.1",
  "serdect",
@@ -6172,7 +6198,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "getrandom 0.4.4",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "rand_core 0.10.1",
 ]
 
@@ -6365,9 +6391,9 @@ dependencies = [
  "genai",
  "h2",
  "http",
- "prost",
- "prost-build",
- "prost-types",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
+ "prost-types 0.14.4",
  "protox",
  "reqwest 0.13.5",
  "serde_json",
@@ -6994,6 +7020,15 @@ dependencies = [
  "codepage",
  "encoding_rs",
  "time",
+]
+
+[[package]]
+name = "dbl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
+dependencies = [
+ "hybrid-array 0.4.16",
 ]
 
 [[package]]
@@ -8403,7 +8438,7 @@ dependencies = [
  "ff",
  "group",
  "hkdf 0.13.0",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "pem-rfc7468 1.0.0",
  "pkcs8",
  "rand_core 0.10.1",
@@ -9222,6 +9257,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
+ "libz-sys",
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
@@ -13444,6 +13480,15 @@ dependencies = [
 
 [[package]]
 name = "hybrid-array"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2d35805454dc9f8662a98d6d61886ffe26bd465f5960e0e55345c70d5c0d2a9"
+dependencies = [
+ "typenum",
+]
+
+[[package]]
+name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
@@ -14228,10 +14273,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "imessage"
+version = "2.49.2"
+dependencies = [
+ "agent",
+ "anyhow",
+ "async-trait",
+ "chat-common",
+ "chrono",
+ "figment",
+ "imsg",
+ "jsonrpsee",
+ "kameo",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "secrets",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "uuid",
+ "wire",
+ "zeroize",
+]
+
+[[package]]
 name = "imgref"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
+
+[[package]]
+name = "imsg"
+version = "0.1.0"
+source = "git+https://github.com/ehmo/imsg?rev=2c7ceb08d1b92a948482287bc84cfdd64715e891#2c7ceb08d1b92a948482287bc84cfdd64715e891"
+dependencies = [
+ "aes 0.8.4",
+ "aes 0.9.4",
+ "aes-gcm 0.10.3",
+ "aes-siv",
+ "base64 0.22.1",
+ "cbc 0.1.2",
+ "flate2",
+ "getrandom 0.2.17",
+ "getrandom 0.4.4",
+ "hex",
+ "hmac 0.12.1",
+ "log",
+ "ml-kem 0.2.1",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "pbkdf2 0.12.2",
+ "plist",
+ "prost 0.13.5",
+ "prost-build 0.13.5",
+ "rand 0.8.8",
+ "ring",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "ureq 2.12.1",
+ "webpki-roots 0.26.11",
+ "zeroize",
+]
 
 [[package]]
 name = "include_dir"
@@ -14380,7 +14494,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "block-padding 0.4.2",
- "hybrid-array",
+ "hybrid-array 0.4.16",
 ]
 
 [[package]]
@@ -15926,13 +16040,22 @@ checksum = "fb9652713a34bd7a2f539adcab233163943bed9c685970db62eb3cb264d625a1"
 
 [[package]]
 name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "keccak"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
- "hybrid-array",
+ "hybrid-array 0.4.16",
 ]
 
 [[package]]
@@ -16707,8 +16830,8 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "itertools 0.15.0",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "sha2 0.11.3",
  "zerocopy 0.8.66",
 ]
@@ -16748,8 +16871,8 @@ dependencies = [
  "log",
  "nonzero_ext",
  "pin-project",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "protobuf",
  "rand 0.9.5",
  "rand_core 0.9.5",
@@ -16783,8 +16906,8 @@ dependencies = [
  "const-str",
  "derive-where",
  "libsignal-core",
- "prost",
- "prost-types",
+ "prost 0.14.4",
+ "prost-types 0.14.4",
  "strum 0.28.0",
  "tonic",
  "tonic-prost",
@@ -16820,7 +16943,7 @@ dependencies = [
  "log",
  "nonzero_ext",
  "pin-project",
- "prost",
+ "prost 0.14.4",
  "rand 0.9.5",
  "rand_core 0.9.5",
  "rangemap",
@@ -16866,8 +16989,8 @@ dependencies = [
  "libsignal-core",
  "libsignal-debug",
  "log",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "rand 0.9.5",
  "rayon",
  "serde",
@@ -16906,8 +17029,8 @@ dependencies = [
  "libsignal-net-infra",
  "libsignal-protocol",
  "phonenumber",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "rand 0.9.5",
  "reqwest 0.13.5",
  "reqwest-websocket",
@@ -17062,7 +17185,7 @@ dependencies = [
  "jsonrpsee",
  "kameo",
  "mesh",
- "ml-kem",
+ "ml-kem 0.3.8",
  "platform",
  "pqsig",
  "qrcode",
@@ -17647,7 +17770,7 @@ dependencies = [
  "memchr 2.8.4",
  "mimalloc",
  "nalgebra",
- "petgraph",
+ "petgraph 0.8.3",
  "quick-xml 0.42.0",
  "rayon",
  "regex",
@@ -19254,7 +19377,7 @@ dependencies = [
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "module-lattice",
  "pkcs8",
  "shake",
@@ -19264,18 +19387,27 @@ dependencies = [
 
 [[package]]
 name = "ml-kem"
+version = "0.2.1"
+dependencies = [
+ "hybrid-array 0.2.3",
+ "rand_core 0.6.4",
+ "sha3 0.10.9",
+]
+
+[[package]]
+name = "ml-kem"
 version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9925a4d0a6f32ee14147ecbc92a268e7caf4d763225c7c71241d2bae0ac61d4c"
 dependencies = [
  "cpufeatures 0.3.2",
- "hybrid-array",
- "keccak",
+ "hybrid-array 0.4.16",
+ "keccak 0.2.4",
  "kem",
  "module-lattice",
  "pkcs8",
  "rand_core 0.10.1",
- "sha3",
+ "sha3 0.12.0",
  "shake",
  "zeroize",
 ]
@@ -19387,7 +19519,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c396ab437b035a3a853cb605424c527a62400ce0388cdd6391c2167b3e1e54b4"
 dependencies = [
  "ctutils",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "num-traits",
  "zeroize",
 ]
@@ -19582,7 +19714,7 @@ dependencies = [
  "monty-type-checking",
  "monty-types",
  "num-bigint 0.4.8",
- "prost",
+ "prost 0.14.4",
  "strum 0.28.0",
  "tonic",
 ]
@@ -20802,6 +20934,7 @@ checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
  "num-integer",
  "num-traits",
+ "rand 0.8.8",
  "serde",
 ]
 
@@ -22454,8 +22587,8 @@ checksum = "2ed4d5c6ae95e08ac768883c8401cf0e8deb4e6e1d6a4e1fd3d2ec4f0ec63200"
 dependencies = [
  "heck 0.5.0",
  "itertools 0.14.0",
- "prost",
- "prost-types",
+ "prost 0.14.4",
+ "prost-types 0.14.4",
 ]
 
 [[package]]
@@ -22466,8 +22599,8 @@ dependencies = [
  "chrono",
  "pbjson",
  "pbjson-build",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "serde",
 ]
 
@@ -22729,6 +22862,16 @@ checksum = "9ac6154fd4418b8f0b82532c59c26f303f9ca59a64c883e8ce3971fd82733439"
 dependencies = [
  "psm",
  "stacker",
+]
+
+[[package]]
+name = "petgraph"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3672b37090dbd86368a4145bc067582552b29c27377cad4e0a306c97f9bd7772"
+dependencies = [
+ "fixedbitset",
+ "indexmap 2.15.0",
 ]
 
 [[package]]
@@ -23690,7 +23833,7 @@ dependencies = [
  "chrono",
  "libsqlite3-sys",
  "presage",
- "prost",
+ "prost 0.14.4",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
@@ -23951,12 +24094,42 @@ dependencies = [
 
 [[package]]
 name = "prost"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2796faa41db3ec313a31f7624d9286acf277b52de526150b7e69f3debf891ee5"
+dependencies = [
+ "bytes",
+ "prost-derive 0.13.5",
+]
+
+[[package]]
+name = "prost"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "528ac67416ff8646872a3c02cad9cc4ee5dc9f9540c9b10771855c95cb2e5ae1"
 dependencies = [
  "bytes",
- "prost-derive",
+ "prost-derive 0.14.6",
+]
+
+[[package]]
+name = "prost-build"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
+dependencies = [
+ "heck 0.4.1",
+ "itertools 0.10.5",
+ "log",
+ "multimap",
+ "once_cell",
+ "petgraph 0.7.1",
+ "prettyplease 0.2.37",
+ "prost 0.13.5",
+ "prost-types 0.13.5",
+ "regex",
+ "syn 2.0.119",
+ "tempfile",
 ]
 
 [[package]]
@@ -23969,15 +24142,28 @@ dependencies = [
  "itertools 0.14.0",
  "log",
  "multimap",
- "petgraph",
+ "petgraph 0.8.3",
  "prettyplease 0.2.37",
- "prost",
- "prost-types",
+ "prost 0.14.4",
+ "prost-types 0.14.4",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "regex",
  "syn 2.0.119",
  "tempfile",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
+dependencies = [
+ "anyhow",
+ "itertools 0.10.5",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -24001,8 +24187,17 @@ checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
 dependencies = [
  "logos",
  "miette",
- "prost",
- "prost-types",
+ "prost 0.14.4",
+ "prost-types 0.14.4",
+]
+
+[[package]]
+name = "prost-types"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52c2c1bf36ddb1a1c396b3601a3cec27c2462e45f07c386894ec3ccf5332bd16"
+dependencies = [
+ "prost 0.13.5",
 ]
 
 [[package]]
@@ -24011,7 +24206,7 @@ version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f94967dc7688f3054c7fac87473ffae4cc4c3904800e2d9f5b857246d8963b0a"
 dependencies = [
- "prost",
+ "prost 0.14.4",
 ]
 
 [[package]]
@@ -24137,9 +24332,9 @@ checksum = "f43240d7f22cf77d1625885e547acf874dd63cd2790f29f4a38e86256f41996f"
 dependencies = [
  "bytes",
  "miette",
- "prost",
+ "prost 0.14.4",
  "prost-reflect",
- "prost-types",
+ "prost-types 0.14.4",
  "protox-parse",
  "thiserror 2.0.21",
 ]
@@ -24152,7 +24347,7 @@ checksum = "34efee6fad0cf6d71642d20a66bfe0c281919c9577e7c66d20360dfcb7549272"
 dependencies = [
  "logos",
  "miette",
- "prost-types",
+ "prost-types 0.14.4",
  "thiserror 2.0.21",
 ]
 
@@ -25183,7 +25378,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.13.0",
- "ml-kem",
+ "ml-kem 0.3.8",
  "platform",
  "pqsig",
  "rand 0.10.5",
@@ -25734,6 +25929,7 @@ dependencies = [
  "environments",
  "figment",
  "futures",
+ "imessage",
  "jsonrpsee",
  "kameo",
  "knowledge",
@@ -26402,10 +26598,10 @@ dependencies = [
  "hex-literal",
  "hmac 0.13.0",
  "inout 0.2.6",
- "keccak",
+ "keccak 0.2.4",
  "log",
  "md5",
- "ml-kem",
+ "ml-kem 0.3.8",
  "module-lattice",
  "num-bigint 0.5.1",
  "p256",
@@ -26427,7 +26623,7 @@ dependencies = [
  "sec1",
  "sha1 0.11.0",
  "sha2 0.11.3",
- "sha3",
+ "sha3 0.12.0",
  "signature",
  "spki 0.8.1",
  "ssh-encoding",
@@ -26647,6 +26843,15 @@ dependencies = [
  "rustls-pki-types",
  "schannel",
  "security-framework",
+]
+
+[[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
@@ -27471,7 +27676,7 @@ dependencies = [
  "base16ct",
  "ctutils",
  "der 0.8.3",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "subtle",
  "zeroize",
 ]
@@ -27496,7 +27701,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hkdf 0.13.0",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "num",
  "once_cell",
  "serde",
@@ -28260,12 +28465,22 @@ dependencies = [
 
 [[package]]
 name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak 0.1.6",
+]
+
+[[package]]
+name = "sha3"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
 dependencies = [
  "digest 0.11.3",
- "keccak",
+ "keccak 0.2.4",
  "sponge-cursor",
 ]
 
@@ -28276,7 +28491,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
 dependencies = [
  "digest 0.11.3",
- "keccak",
+ "keccak 0.2.4",
  "sponge-cursor",
 ]
 
@@ -29272,8 +29487,8 @@ dependencies = [
  "libcrux-ml-kem",
  "log",
  "num_enum",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "rand 0.9.5",
  "rand_core 0.9.5",
  "sha2 0.11.3",
@@ -31382,6 +31597,7 @@ dependencies = [
  "figment",
  "formats-tools",
  "guard",
+ "imessage",
  "js-runtime",
  "jsonrpsee",
  "knowledge",
@@ -32186,7 +32402,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b9b1c05c69c6c411668895468406dc13fe15785ca349e50d3817ccc24b21dbc"
 dependencies = [
  "bytes",
- "prost",
+ "prost 0.14.4",
  "tonic",
 ]
 
@@ -32198,8 +32414,8 @@ checksum = "2ce20d800dbf14ee4f5df0483bc9021f538a38381bb4a19f64601f5bb2201fde"
 dependencies = [
  "prettyplease 0.2.37",
  "proc-macro2",
- "prost-build",
- "prost-types",
+ "prost-build 0.14.4",
+ "prost-types 0.14.4",
  "quote",
  "syn 2.0.119",
  "tempfile",
@@ -33930,6 +34146,8 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "url",
  "webpki-roots 0.26.11",
 ]
@@ -34007,8 +34225,8 @@ dependencies = [
  "hmac 0.13.0",
  "log",
  "poksho",
- "prost",
- "prost-build",
+ "prost 0.14.4",
+ "prost-build 0.14.4",
  "rand 0.9.5",
  "sha2 0.11.3",
  "signal-crypto",
@@ -36836,7 +37054,7 @@ checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
 dependencies = [
  "ff",
  "group",
- "hybrid-array",
+ "hybrid-array 0.4.16",
  "primefield",
 ]
 

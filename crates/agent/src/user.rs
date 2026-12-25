@@ -24,14 +24,13 @@ pub const USER_ACTOR: &str = "user";
 /// Largest file the tool forwards: Signal's ceiling, one cap for both (24 §3).
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 
-/// Tool error when no sink is registered (24 §2, 257 §3.1).
-const NO_CHANNEL: &str =
-    "no user channel: slack, signal, telegram, whatsapp and channel plugins are not running";
+/// Tool error when no sink is registered (24 §2, 257 §3.1, 258).
+const NO_CHANNEL: &str = "no user channel: slack, signal, telegram, whatsapp, imessage and channel plugins are not running";
 
-/// What one frontend can deliver; registered by built-in channels and channel plugins at start (24 §3, 257 §3.1).
+/// What one frontend can deliver; registered by built-in channels and channel plugins at start (24 §3, 257 §3.1, 258).
 #[async_trait::async_trait]
 pub trait UserSink: Send + Sync {
-    /// `"slack"` / `"signal"` / `"telegram"` / `"whatsapp"` or a channel plugin's name:
+    /// `"slack"` / `"signal"` / `"telegram"` / `"whatsapp"` / `"imessage"` or a channel plugin's name:
     /// the `via` value and the word in the tool result.
     fn name(&self) -> &str;
     /// Deliver `m` to the first session of `m.sessions` this sink renders
@@ -168,12 +167,12 @@ pub struct MessageUserArgs {
     /// Absolute paths of files to attach. Images preview inline on both channels.
     #[serde(default)]
     pub files: Vec<PathBuf>,
-    /// Restrict to one channel (`slack`, `signal`, `telegram`, `whatsapp`, or an installed channel
+    /// Restrict to one channel (`slack`, `signal`, `telegram`, `whatsapp`, `imessage`, or an installed channel
     /// plugin name). Default: the channel this session is bound to, else every channel's owner.
     pub via: Option<String>,
 }
 
-/// Out-of-band message to the user on Slack, Signal, Telegram, WhatsApp, or an installed channel plugin (24 §3, 257).
+/// Out-of-band message to the user on Slack, Signal, Telegram, WhatsApp, iMessage, or an installed channel plugin (24 §3, 257, 258).
 pub struct MessageUserTool;
 
 #[async_trait::async_trait]

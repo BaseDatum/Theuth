@@ -28,7 +28,7 @@ export function Licences() {
   }
   return (
     <>
-      <Row label="Licences" description="theuth is free software under AGPL-3.0-or-later; this app links Bitwarden's SDK under its GPL-3.0 option.">
+      <Row label="Licences" description="theuth is free software under AGPL-3.0-or-later; this app links Bitwarden's SDK under its GPL-3.0 option and (on macOS) ehmo/imsg under MITNC-1.0.">
         {FILES.map(([name, label]) => (
           <Button key={name} variant="outline" size="sm" onClick={() => show(name)}>
             {label}

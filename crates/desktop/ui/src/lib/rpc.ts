@@ -188,6 +188,7 @@ export const queryKeys = {
   slackManifest: ['slack-manifest'] as const,
   telegram: ['telegram'] as const,
   whatsapp: ['whatsapp'] as const,
+  imessage: ['imessage'] as const,
   computer: ['computer'] as const,
   /** `web_profile_sites()` (209 §6): Settings › Browser; refreshed on `WebProfileChanged`. */
   webProfileSites: ['web-profile-sites'] as const,

@@ -10,7 +10,7 @@
 
 <p>
   A single-process, local-first Rust AI harness that orchestrates models, external coding agents, tools, and machines over a typed internal bus and an encrypted peer-to-peer mesh.<br>
-  Drive it from your terminal, native desktop, iOS, and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, WhatsApp, or Telegram — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
+  Drive it from your terminal, native desktop, iOS, and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, WhatsApp, Telegram, or iMessage (macOS) — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
 </p>
 
 <p>
@@ -111,6 +111,7 @@ Every client attaches to the same engine over typed JSON-RPC, keeping sessions, 
 | **Signal** | `t --link-signal` | Linked-device bridge for private chats, approvals, voice notes, and file delivery |
 | **Telegram** | `t --telegram-setup` | Long-polling bot with deep-link pairing, command menus, and threaded approvals |
 | **WhatsApp** | `t --link-whatsapp` | Linked-device bridge, paired by QR like Signal |
+| **iMessage** *(macOS)* | **Settings › Channels › iMessage** | Built-in pure-Rust iMessage channel (`ehmo/imsg`) with vault-backed Apple ID sign-in, 2FA, BAA registration, and `message_user via=imessage` |
 
 ---
 
@@ -166,7 +167,7 @@ flowchart TB
 | **Browser, Web & Scraping (7)** | `browser`, `web`, `webprofile`, `routes`, `scrape`, `firecrawl-native`, `search-providers` |
 | **Secrets, Environments & Security (7)** | `secrets`, `secrets-aws`, `secrets-bitwarden`, `aws-profiles`, `environments`, `access-rules`, `guard` |
 | **Mesh, Sandboxes, Relay, Cloud & Sharing (12)** | `mesh`, `nodes`, `replica`, `sessionsync`, `sandbox`, `cloudnodes`, `link`, `relay`, `a2a`, `share`, `share-edge`, `share-proto` |
-| **Clients, Channels & MCP (12)** | `tui`, `desktop`, `winstream`, `tauri-plugin-ink`, `tauri-plugin-push`, `mcp-server`, `slack`, `signal`, `telegram`, `whatsapp`, `webhooks`, `chat-common` |
+| **Clients, Channels & MCP (13)** | `tui`, `desktop`, `winstream`, `tauri-plugin-ink`, `tauri-plugin-push`, `mcp-server`, `slack`, `signal`, `telegram`, `whatsapp`, `imessage`, `webhooks`, `chat-common` |
 
 Deep dives: [`docs/design/00-architecture.md`](docs/design/00-architecture.md) · [`docs/plugins.md`](docs/plugins.md) · [`sdk/README.md`](sdk/README.md)
 
@@ -178,6 +179,7 @@ Deep dives: [`docs/design/00-architecture.md`](docs/design/00-architecture.md) �
 
 - **Rust** stable toolchain ([`rust-toolchain.toml`](rust-toolchain.toml), Edition 2024) and [`just`](https://github.com/casey/just)
 - **Native build tools** for the embedded browser's BoringSSL: `cmake`, `clang` / `libclang`, `llvm-objcopy`, `llvm-nm` (`brew install cmake llvm` on macOS; `apt install cmake clang libclang-dev` on Debian/Ubuntu)
+- **Protobuf compiler** on macOS for the built-in iMessage channel (`ehmo/imsg`): `protoc` (`brew install protobuf`)
 - **Network** on the first build to fetch the prebuilt V8 archive (or set `RUSTY_V8_ARCHIVE` to build offline)
 - **`sccache`** 0.21+ (optional; `brew install sccache` or `cargo install sccache --locked`): `just` recipes then share compiled crates across every checkout and worktree ([docs/build-cache.md](docs/build-cache.md))
 - **`bun`** (`brew install oven-sh/bun/bun`) — required only for the desktop UI and rebuilding committed JS bundles (`just apps-bundle`, `just documents-bundle`); installed `t` binaries need neither Node nor Bun at runtime
@@ -275,4 +277,5 @@ Full guides and reference documentation live at [**theuth.io/docs**](https://the
 
 - **Source code:** Licensed under the GNU Affero General Public License, version 3 or later (**`AGPL-3.0-or-later`**) — see [`LICENSE`](LICENSE).
 - **Distributed binaries & Bitwarden SDK:** Released binaries enable the default `bitwarden` Cargo feature, linking [`bitwarden/sdk-internal`](https://github.com/bitwarden/sdk-internal) under its **`GPL-3.0`** option only, and are distributed as a whole under **`AGPL-3.0`** (with the Bitwarden parts remaining under **`GPL-3.0`**) — see [`NOTICE`](NOTICE). Building from source with `--no-default-features` omits the Bitwarden SDK.
+- **macOS iMessage channel (`ehmo/imsg`, MITNC-1.0):** macOS builds enable the default `imessage` Cargo feature, linking [`ehmo/imsg`](https://github.com/ehmo/imsg) (pinned at `2c7ceb08d1b92a948482287bc84cfdd64715e891`) under the **MIT + NO CLAUDE License (`MITNC-1.0`)**, including Section 2 (No Claude Exclusion) flow-down — see [`NOTICE`](NOTICE) and [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES). Non-macOS builds and `--no-default-features` omit `ehmo/imsg`.
 - **Third-party notices:** Complete dependency licenses are listed in [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES).

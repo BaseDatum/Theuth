@@ -75,6 +75,9 @@ base64 = { workspace = true }
 parking_lot = { workspace = true }
 chrono = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+imessage = { workspace = true, optional = true }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
@@ -85,11 +88,12 @@ agent = { workspace = true, features = ["test-support"] }
 # Desktop-only subsystems; the lite `t` builds without them (`theuth` `lite`). Each also turns on
 # its side of the crates this one shares with them (`double`, `mcp-server`, `plugins`).
 [features]
-default = ["browser", "computer", "meeting", "talk"]
+default = ["browser", "computer", "meeting", "talk", "imessage"]
 browser = ["dep:browser"]
 computer = ["browser", "dep:computer"]
 meeting = ["talk", "dep:meeting", "double/meeting", "mcp-server/meeting", "plugins/meeting"]
 talk = ["dep:talk", "double/talk"]
+imessage = ["dep:imessage"]
 
 [lints]
 workspace = true

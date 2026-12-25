@@ -64,7 +64,7 @@ export function stripSnippet<R extends { start: number; end: number }>(text: str
   }
 }
 
-/** The chip label (172 D4): `Slack · #general`, `Signal`, `WhatsApp`, `Telegram · DM · from ops`. */
+/** The chip label (172 D4): `Slack · #general`, `Signal`, `WhatsApp`, `iMessage`, `Telegram · DM · from ops`. */
 export function originLabel(o: ChannelOrigin): string {
   const where =
     o.via === 'slack'
@@ -75,7 +75,11 @@ export function originLabel(o: ChannelOrigin): string {
           ? o.chat === 'group'
             ? `WhatsApp · ${o.title || 'group'}`
             : 'WhatsApp'
-          : `Telegram · ${o.chat === 'dm' ? 'DM' : o.title || 'group'}`
+          : o.via === 'imessage'
+            ? o.chat === 'group'
+              ? `iMessage · ${o.title || 'group'}`
+              : 'iMessage'
+            : `Telegram · ${o.chat === 'dm' ? 'DM' : o.title || 'group'}`
   return o.from ? `${where} · from ${o.from}` : where
 }
 

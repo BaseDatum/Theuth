@@ -1,6 +1,7 @@
 // 215 §Checklist: the getting-started items and when each one is done, derived from live engine state the sidebar card
 // already reads. Pure, so the rules are tested without a DOM.
 
+import type { IMessageStatus } from '@/rpc/bindings/method.imessage.output'
 import type { DeviceInfo } from '@/rpc/bindings/method.nodes.output'
 import type { SignalStatus } from '@/rpc/bindings/method.signal.output'
 import type { SlackStatus } from '@/rpc/bindings/method.slack.output'
@@ -32,6 +33,7 @@ export type ChecklistInputs = {
   telegram?: TelegramStatus | null
   signal?: SignalStatus | null
   whatsapp?: WhatsAppStatus | null
+  imessage?: IMessageStatus | null
 }
 
 /** A paired phone or browser: a live (non-revoked) device that is not another theuth node. */
@@ -42,6 +44,7 @@ export const telegramConnected = (s: TelegramStatus | null | undefined): boolean
   s?.state?.type === 'Connected' || s?.state?.type === 'Identity' || s?.state?.type === 'StreamFallback' || s?.state?.type === 'Paired'
 export const signalConnected = (s: SignalStatus | null | undefined): boolean => !!s?.registered || s?.state?.type === 'Connected' || s?.state?.type === 'Linked'
 export const whatsappConnected = (s: WhatsAppStatus | null | undefined): boolean => !!s?.registered || s?.state?.type === 'Connected' || s?.state?.type === 'Linked'
+export const imessageConnected = (s: IMessageStatus | null | undefined): boolean => s?.state?.phase === 'connected'
 
 export function checklistDone(x: ChecklistInputs): Record<ChecklistId, boolean> {
   return {
@@ -51,7 +54,7 @@ export function checklistDone(x: ChecklistInputs): Record<ChecklistId, boolean> 
     costs: !!x.visited.costs,
     library: !!x.visited.library,
     phone: phoneLinked(x.devices),
-    channel: slackConnected(x.slack) || telegramConnected(x.telegram) || signalConnected(x.signal) || whatsappConnected(x.whatsapp),
+    channel: slackConnected(x.slack) || telegramConnected(x.telegram) || signalConnected(x.signal) || whatsappConnected(x.whatsapp) || imessageConnected(x.imessage),
   }
 }
 

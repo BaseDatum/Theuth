@@ -39,6 +39,7 @@ const MOVED_SOURCES: &[&str] = &[
     "document/src/rpc_support.rs",
     "dreaming/src/rpc.rs",
     "dreaming/src/rpc_api.rs",
+    "imessage/src/rpc_messaging.rs",
     "knowledge/src/rpc_concepts.rs",
     "knowledge/src/rpc_support.rs",
     "link/src/rpc_hub.rs",

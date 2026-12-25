@@ -31,6 +31,8 @@ pub use document::rpc_documents::DocumentDocumentsApiClient;
 pub use document::rpc_notebooks::DocumentNotebooksApiClient;
 pub use document::rpc_whiteboards::DocumentWhiteboardsApiClient;
 pub use dreaming::DreamsApiClient;
+#[cfg(all(target_os = "macos", feature = "imessage"))]
+pub use imessage::rpc_messaging::IMessageMessagingApiClient;
 pub use knowledge::rpc_concepts::KnowledgeConceptsApiClient;
 pub use link::rpc_hub::LinkHubApiClient;
 pub use mcp_server::rpc::McpApiClient;

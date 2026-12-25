@@ -139,6 +139,7 @@ environments.changed#EnvironmentsChanged public
 environments.changed#LoginState public
 environments.changed#SessionEnvironmentsChanged public
 graphs.changed#GraphChanged public
+imessage.events#IMessageStateChanged public strip=handle
 items.changed#ItemChanged public
 knowledge.changed#KnowledgeChanged public
 link.events#DevicePaired public

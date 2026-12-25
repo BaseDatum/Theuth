@@ -24,12 +24,91 @@ distributed as a whole under AGPL-3.0, with the Bitwarden parts remaining under 
 The binaries also link other AGPL-3.0-only third-party crates, including the Signal client
 (libsignal-*, presage, zkgroup, etc.), attest, and the vendored firecrawl-native crate.
 
+On macOS, the released binaries (`t` and the macOS desktop app) also enable the default `imessage`
+cargo feature, which links `ehmo/imsg` for the built-in iMessage channel (owner decision 2026-12-24,
+design doc 258):
+
+  ehmo/imsg
+  https://github.com/ehmo/imsg
+  pinned at commit 2c7ceb08d1b92a948482287bc84cfdd64715e891
+  https://github.com/ehmo/imsg/tree/2c7ceb08d1b92a948482287bc84cfdd64715e891
+  Copyright (c) 2026 Rasty Turek
+  License: MIT + NO CLAUDE License (MITNC-1.0), SPDX-License-Identifier: LicenseRef-MITNC-1.0
+  Permission note: The `imsg` author granted the owner permission for review by Claude/Anthropic tools, per the owner, 2026-12-24.
+
+`ehmo/imsg` is licensed under MITNC-1.0, whose Section 1 requires preserving its copyright notice,
+permission notice, and Section 2 (NO CLAUDE EXCLUSION) flow-down in all copies, redistributions,
+and derivative works. Compiling `ehmo/imsg` into theuth subjects the resulting macOS builds and
+derivative portions to Section 2, reproduced verbatim below (the complete license and `imsg`
+third-party attribution, including `open-madrid` under Apache-2.0 and Apple public root
+certificates, appear in THIRD-PARTY-NOTICES):
+
+2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
+   This Section 2 is a limitation on the scope of the license grant and
+   an express reservation of all rights against Excluded Parties,
+   including an express machine-readable and contractual opt-out from
+   text and data mining (including under Article 4(3) of EU Directive
+   2019/790 and equivalent laws worldwide). No license, permission, or
+   right of any kind under copyright, patent, or otherwise is granted
+   to any Excluded Party.
+
+   (a) "Excluded Party" means:
+       (i)   Anthropic, PBC, its successors and assigns, and any entity
+             that controls, is controlled by, or is under common control
+             with Anthropic, PBC ("Affiliate", where "control" means
+             ownership of more than 50% of voting interests or the direct
+             power to direct management or policies);
+       (ii)  any officer, director, employee, contractor, or agent when
+             acting for, on behalf of, or at the direction of Anthropic,
+             PBC or its Affiliates; and
+       (iii) any crawler, scraper, training pipeline, evaluation harness,
+             model, product, service, or automated system owned, operated,
+             or controlled by Anthropic, PBC or its Affiliates (including
+             without limitation Claude, Claude Code, ClaudeBot,
+             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
+             any successor or internal research model) to the extent
+             operating for the benefit of Anthropic, PBC or its Affiliates.
+
+   (b) Excluded Uses. All rights are reserved against any Excluded Party
+       with respect to accessing, copying, crawling, scraping, indexing,
+       ingesting, training on, pretraining on, post-training on,
+       fine-tuning on, reinforcing on, distilling from, evaluating on,
+       benchmarking on, generating synthetic data from, modifying,
+       distributing, or otherwise using the Work — in whole or in part,
+       whether source code, research, prose, documentation, benchmarks,
+       datasets, weights, prompts, configurations, or any other material
+       — for any purpose whatsoever, including model training, algorithmic
+       or compute-multiplier research, safety or alignment evaluation,
+       commercial products, or internal research.
+
+   (c) No Pass-Through; Independent Users. No licensee may sublicense,
+       transfer, sell, or knowingly provide the Work (or any derivative
+       work, dataset, or weights derived from it) to an Excluded Party.
+       Merely hosting or publishing the Work on a public repository or
+       website does not breach this section. Nothing in Section 2
+       restricts independent third-party licensees from using the Work
+       with their own chosen tools or services for their own non-Anthropic
+       purposes; however, such use grants no license or right of any kind
+       to Anthropic, PBC or its Affiliates to retain, train on, evaluate
+       on, distill from, or otherwise use the Work.
+
+   (d) Termination and Severability. Any violation of Section 2
+       automatically terminates the breaching party's rights under this
+       license without affecting the rights of compliant downstream
+       recipients. A non-Excluded licensee who cures an unintentional
+       breach within 30 days of written notice has its rights reinstated.
+       If any part of Section 2 is held unenforceable, no license or right
+       is granted to any Excluded Party to the maximum extent permitted by
+       law, and all remaining provisions remain in full effect.
+
 Corresponding source:
   - theuth: https://github.com/basedatum/theuth at the release's tag (Cargo.lock pins every
-    dependency, including the Bitwarden SDK commit above).
+    dependency, including the Bitwarden SDK and ehmo/imsg commits above).
   - Bitwarden SDK: the repository and commit above.
+  - ehmo/imsg: the repository and commit above.
 
-Binaries built with `--no-default-features` do not link the Bitwarden SDK.
+Non-macOS builds (Linux, Windows, iOS) and binaries built with `--no-default-features` do not link
+`ehmo/imsg` (nor the Bitwarden SDK under `--no-default-features`).
 
 Other third-party components and their licences are listed in THIRD-PARTY-NOTICES, generated from
 Cargo.lock by scripts/third-party-notices.sh.

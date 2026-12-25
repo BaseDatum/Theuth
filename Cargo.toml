@@ -36,6 +36,9 @@ signal = { path = "crates/signal" }
 slack = { path = "crates/slack" }
 telegram = { path = "crates/telegram" }
 whatsapp = { path = "crates/whatsapp" }
+# 258: Built-in iMessage channel (macOS-only; compiles ehmo/imsg under MITNC-1.0 per owner decision 2026-12-24).
+imessage = { path = "crates/imessage" }
+imsg = { git = "https://github.com/ehmo/imsg", rev = "2c7ceb08d1b92a948482287bc84cfdd64715e891" }
 chat-common = { path = "crates/chat-common", default-features = false }  # helpers shared by the signal/slack/telegram adapters
 acp = { path = "crates/acp" }
 web = { path = "crates/web" }
@@ -684,6 +687,13 @@ btls-sys = { git = "https://github.com/skymoore/btls", branch = "main" }
 # `vendor/pbjson-types` = crates.io 0.9.0 (influxdata/pbjson 48ee598) + that one-line
 # serializer change in `src/timestamp.rs` (50 §3.4). Drop when a pbjson-types release
 # Z-normalizes and a2a-pb picks it up.
+# ml-kem 0.2.1 (under ehmo/imsg, design 258): upstream 0.2.1 depended on `kem = "0.3.0-pre.0"`, which
+# fails to compile against `kem 0.3.0` selected by `crates/link`'s `ml-kem 0.3.8` (and 0.2.3's `=0.3.0-pre.0`
+# conflicts with `kem 0.3.0` in Cargo). `vendor/ml-kem` = crates.io 0.2.1 (Apache-2.0 OR MIT) with the two
+# 5-line `Encapsulate`/`Decapsulate` traits inlined into `src/kem.rs` and `kem` dropped; Cargo only applies
+# this patch to `ml-kem 0.2.x`, leaving `crates/link`'s `ml-kem 0.3.8` untouched. Drop once ehmo/imsg moves to
+# `ml-kem 0.3`.
+ml-kem = { path = "vendor/ml-kem" }
 pbjson-types = { path = "vendor/pbjson-types" }
 # a2a-client-lf (the A2A SDK client): its shared SSE parser appended every body chunk to an
 # unbounded reassembly buffer before looking for an event terminator, so a peer that never

@@ -1336,6 +1336,7 @@ agent:
 #   slack: auto
 #   telegram: auto
 #   whatsapp: auto
+#   imessage: auto           # macOS only (built-in iMessage channel, design doc 258)
 
 # mesh:                      # engines form a leaderless mesh over iroh; hub duties are a lease won by stability (design doc 67 §4). `t mesh status|pair|add|remove|hub`
 #   relay: https://iroh.relay.theuth.io   # iroh relay when hole punching fails; self-host: your `iroh-relay` URL; `none` → bind locally, never dial a relay
@@ -1665,6 +1666,13 @@ rpc:
 #   device_name: theuth     # shown in the phone's Linked devices list
 #   owner: \"+15551234567\"   # set by --link-whatsapp / whatsapp_link; owner-only commands
 #   allowed: []             # more E.164s; each gets its own thread
+
+# imessage:                 # Built-in iMessage frontend (macOS only); runs in `t --headless`. Sign in via Settings > Channels > iMessage.
+#   enabled: true           # daemon starts the channel when signed in and registered
+#   owner: \"\"               # owner email or E.164 phone; owner-only commands and fallback delivery
+#   allowed: []             # additional allowed email or E.164 handles
+#   baa_signer_cmd: ~       # optional local SEP BAA signer binary (required once every ~90 days)
+#   baa_signer_url: ~       # optional remote SEP BAA signer HTTP(S) URL
 ";
 
 const DEFAULT_AGENTS: &str =
@@ -2490,6 +2498,8 @@ async fn run() -> anyhow::Result<()> {
                 channel: false,
                 link: None,
             }),
+            #[cfg(all(target_os = "macos", feature = "imessage"))]
+            Box::new(imessage::IMessagePlugin { channel: false }),
             Box::new(rpc_compose::AcpPlugin {
                 remote: None,
                 module: rpc_module,
@@ -2648,6 +2658,8 @@ fn rpc_composition(
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
         whatsapp::rpc_module(server.clone()),
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        imessage::rpc_module(server.clone()),
         tools::rpc_module(server.clone()),
         update::rpc_module(server.clone()),
         web::rpc_module(server.clone()),
@@ -2889,6 +2901,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
             channel: headless,
             link: None,
         }),
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        Box::new(imessage::IMessagePlugin { channel: headless }),
         Box::new(link::LinkPlugin),
         Box::new(nodes::NodesPlugin),
         Box::new(schedule::SchedulePlugin),
@@ -3089,6 +3103,12 @@ fn hub_subsystem(name: &'static str, daemon: bool) -> Option<subsystems::HubSubs
             Some(Box::new(whatsapp::WhatsAppPlugin {
                 channel: daemon && hub,
                 link: None,
+            }) as Box<dyn Plugin>)
+        }),
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        "imessage" => Box::new(move |hub| {
+            Some(Box::new(imessage::IMessagePlugin {
+                channel: daemon && hub,
             }) as Box<dyn Plugin>)
         }),
         other => {

@@ -171,6 +171,8 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         signal::SignalEvent,
         slack::SlackEvent,
         whatsapp::WhatsAppEvent,
+        #[cfg(all(target_os = "macos", feature = "imessage"))]
+        imessage::IMessageEvent,
         knowledge::KnowledgeChanged,
         document::DocumentChanged,
         #[cfg(feature = "browser")]

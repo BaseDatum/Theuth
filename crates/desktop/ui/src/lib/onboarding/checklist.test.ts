@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import type { IMessageStatus } from '@/rpc/bindings/method.imessage.output'
 import type { SignalStatus } from '@/rpc/bindings/method.signal.output'
 import type { SlackStatus } from '@/rpc/bindings/method.slack.output'
 import type { TelegramStatus } from '@/rpc/bindings/method.telegram.output'
@@ -10,6 +11,7 @@ const slack = (type: string | null) => ({ state: type ? { type } : null }) as un
 const telegram = (type: string | null) => ({ state: type ? { type } : null }) as unknown as TelegramStatus
 const signal = (registered: boolean, type: string | null = null) => ({ registered, state: type ? { type } : null }) as unknown as SignalStatus
 const whatsapp = (registered: boolean, type: string | null = null) => ({ registered, state: type ? { type } : null }) as unknown as WhatsAppStatus
+const imessage = (phase: string) => ({ state: { phase } }) as unknown as IMessageStatus
 
 test('the contract ids, in order, channel optional', () => {
   expect(CHECKLIST_ITEMS.map((i) => i.id)).toEqual(['model', 'chat', 'inbox', 'costs', 'library', 'phone', 'channel'])
@@ -43,7 +45,9 @@ test('channel: connected or registered on any of the four', () => {
   expect(ch({ whatsapp: whatsapp(true) })).toBe(true)
   expect(ch({ whatsapp: whatsapp(false, 'Linked') })).toBe(true)
   expect(ch({ whatsapp: whatsapp(false, 'Connected') })).toBe(true)
-  expect(ch({ slack: null, telegram: null, signal: null, whatsapp: null })).toBe(false)
+  expect(ch({ imessage: imessage('connected') })).toBe(true)
+  expect(ch({ imessage: imessage('unconfigured') })).toBe(false)
+  expect(ch({ slack: null, telegram: null, signal: null, whatsapp: null, imessage: null })).toBe(false)
 })
 
 test('view: unavailable items drop out of the count; complete only when every shown item is done', () => {

@@ -3568,7 +3568,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.output.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | whatsapp | plugin"
+            "description": "slack | signal | telegram | whatsapp | imessage | plugin"
           }
         },
         "required": [
@@ -3598,6 +3598,11 @@
           {
             "const": "whatsapp",
             "description": "WhatsApp (DM or group).",
+            "type": "string"
+          },
+          {
+            "const": "imessage",
+            "description": "Built-in iMessage (macOS, DM or group, design 258).",
             "type": "string"
           },
           {
@@ -7452,7 +7457,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.receiver.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | whatsapp | plugin"
+            "description": "slack | signal | telegram | whatsapp | imessage | plugin"
           }
         },
         "required": [
@@ -7482,6 +7487,11 @@
           {
             "const": "whatsapp",
             "description": "WhatsApp (DM or group).",
+            "type": "string"
+          },
+          {
+            "const": "imessage",
+            "description": "Built-in iMessage (macOS, DM or group, design 258).",
             "type": "string"
           },
           {
@@ -28898,6 +28908,98 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.imessage_2eevents.output.IMessageEvent": {
+        "description": "Bus event: iMessage authentication / APNs courier state change.\n\nUses a globally unique tag (`IMessageStateChanged`) so `rpc_compose::client_mirror`\nnever collides with `SignalEvent` or `WhatsAppEvent`.",
+        "oneOf": [
+          {
+            "description": "Lifecycle state changed (e.g. `unconfigured` → `awaiting_two_factor` → `connected`).",
+            "properties": {
+              "handle": {
+                "description": "Active handle when connected (stripped on public wire).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "description": "Lifecycle phase (`unconfigured`, `awaiting_two_factor`, `needs_registration`,\n`connecting`, `connected`, `disconnected`, `blocked`, `error`, `daemon_only`).",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Human-readable status or disconnect/block reason, if any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "retry_in_secs": {
+                "description": "Reconnect backoff in seconds when disconnected.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "IMessageStateChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "phase"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.imessage_2eevents.receiver.IMessageEvent": {
+        "description": "Bus event: iMessage authentication / APNs courier state change.\n\nUses a globally unique tag (`IMessageStateChanged`) so `rpc_compose::client_mirror`\nnever collides with `SignalEvent` or `WhatsAppEvent`.",
+        "oneOf": [
+          {
+            "description": "Lifecycle state changed (e.g. `unconfigured` → `awaiting_two_factor` → `connected`).",
+            "properties": {
+              "handle": {
+                "description": "Active handle when connected (stripped on public wire).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "description": "Lifecycle phase (`unconfigured`, `awaiting_two_factor`, `needs_registration`,\n`connecting`, `connected`, `disconnected`, `blocked`, `error`, `daemon_only`).",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Human-readable status or disconnect/block reason, if any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "retry_in_secs": {
+                "description": "Reconnect backoff in seconds when disconnected.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "IMessageStateChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "phase"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "event.items_2echanged.output.ItemChangeKind": {
         "description": "What an [`ItemChanged`] reports.",
@@ -60692,7 +60794,7 @@
                 "$ref": "#/components/schemas/method.agent.output.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | whatsapp | plugin"
+            "description": "slack | signal | telegram | whatsapp | imessage | plugin"
           }
         },
         "required": [
@@ -60722,6 +60824,11 @@
           {
             "const": "whatsapp",
             "description": "WhatsApp (DM or group).",
+            "type": "string"
+          },
+          {
+            "const": "imessage",
+            "description": "Built-in iMessage (macOS, DM or group, design 258).",
             "type": "string"
           },
           {
@@ -76223,7 +76330,7 @@
                 "$ref": "#/components/schemas/method.agent.receiver.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | whatsapp | plugin"
+            "description": "slack | signal | telegram | whatsapp | imessage | plugin"
           }
         },
         "required": [
@@ -76253,6 +76360,11 @@
           {
             "const": "whatsapp",
             "description": "WhatsApp (DM or group).",
+            "type": "string"
+          },
+          {
+            "const": "imessage",
+            "description": "Built-in iMessage (macOS, DM or group, design 258).",
             "type": "string"
           },
           {
@@ -143666,6 +143778,734 @@
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
         "type": "string"
+      },
+      "method.imessage.output.ChannelState": {
+        "description": "High-level authentication & connection lifecycle phase.",
+        "oneOf": [
+          {
+            "description": "No Apple ID credentials or state bundle stored yet.",
+            "properties": {
+              "phase": {
+                "const": "unconfigured",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "SRP-6a login started and Apple requested a 6-digit trusted-device 2FA code.",
+            "properties": {
+              "apple_id": {
+                "description": "Apple ID awaiting 2FA verification.",
+                "type": "string"
+              },
+              "phase": {
+                "const": "awaiting_two_factor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "apple_id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Signed in (GrandSlam + MME + IDS auth cert valid), waiting for one-time SEP BAA `id-register`.",
+            "properties": {
+              "apple_id": {
+                "description": "Signed-in Apple ID.",
+                "type": "string"
+              },
+              "handles": {
+                "description": "Candidate handles returned by Apple IDS.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "const": "needs_registration",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "apple_id",
+              "handles"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Connecting to APNs courier.",
+            "properties": {
+              "phase": {
+                "const": "connecting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Connected to APNs packed courier and ready to send/receive.",
+            "properties": {
+              "handle": {
+                "description": "Active registered handle (`mailto:...` or `tel:+...`).",
+                "type": "string"
+              },
+              "phase": {
+                "const": "connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "handle"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Transient courier disconnect; reconnecting with backoff.",
+            "properties": {
+              "phase": {
+                "const": "disconnected",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Human-readable disconnect reason.",
+                "type": "string"
+              },
+              "retry_in_secs": {
+                "description": "Seconds until the next reconnect attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "phase",
+              "retry_in_secs",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Apple returned activation block (`6005`/`6009`); retries halted.",
+            "properties": {
+              "phase": {
+                "const": "blocked",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Block reason / reinstatement hint.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fatal error requiring user action.",
+            "properties": {
+              "message": {
+                "description": "Error detail.",
+                "type": "string"
+              },
+              "phase": {
+                "const": "error",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "phase": {
+                "const": "daemon_only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.imessage.output.DoctorReport": {
+        "description": "Health report returned by [`IMessageTransport::doctor`].",
+        "properties": {
+          "adi_provisioned": {
+            "description": "Whether ClearADI device provisioning state exists.",
+            "type": "boolean"
+          },
+          "default_handle": {
+            "description": "Active default handle known to the transport.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ids_auth_cert_days": {
+            "description": "Days remaining on the IDS auth certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "madrid_cert_days": {
+            "description": "Days remaining on the Madrid IDS registration certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "`true` when all local certificates, keys, and default handle are present and valid.",
+            "type": "boolean"
+          },
+          "push_cert_days": {
+            "description": "Days remaining on the APNs push certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signed_in": {
+            "description": "Whether a completed GrandSlam login session exists.",
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "Concise health summary.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "adi_provisioned",
+          "signed_in",
+          "ids_auth_cert_days",
+          "push_cert_days",
+          "madrid_cert_days",
+          "default_handle",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.imessage.output.IMessageOwner": {
+        "description": "Wire response for `imessage_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalized owner handle (`mailto:...` or `tel:+...`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
+      },
+      "method.imessage.output.IMessageStatus": {
+        "description": "Snapshot returned by `imessage_status` and rendered in Settings › Channels › iMessage.",
+        "properties": {
+          "allowed": {
+            "description": "Allowed sender handles.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "apple_id_masked": {
+            "description": "Masked Apple ID (e.g. `\"a***@example.com\"`), never a password.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baa_signer": {
+            "description": "Configured BAA signer command or URL (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doctor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.imessage.output.DoctorReport"
+              }
+            ],
+            "description": "Latest doctor check summary."
+          },
+          "owner": {
+            "description": "Owner handle (`mailto:...` or `tel:+...`), if configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_count": {
+            "description": "Inbound messages routed since startup.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "self_handle": {
+            "description": "Active registered iMessage handle (`mailto:...` or `tel:+...`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sent_count": {
+            "description": "Outbound messages sent since startup.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.imessage.output.ChannelState"
+              }
+            ],
+            "description": "Current lifecycle state."
+          },
+          "threads": {
+            "description": "Active thread bindings.",
+            "items": {
+              "$ref": "#/components/schemas/method.imessage.output.ThreadBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "apple_id_masked",
+          "self_handle",
+          "owner",
+          "allowed",
+          "threads",
+          "doctor",
+          "baa_signer",
+          "sent_count",
+          "received_count"
+        ],
+        "type": "object"
+      },
+      "method.imessage.output.ThreadBinding": {
+        "description": "Persisted thread binding in `<data_dir>/imessage/threads.json`.",
+        "properties": {
+          "chat_id": {
+            "description": "Normalized peer handle (`mailto:...` / `tel:+...`) or group chat id.",
+            "type": "string"
+          },
+          "chat_kind": {
+            "description": "`\"dm\"` or `\"group\"`.",
+            "type": "string"
+          },
+          "session": {
+            "description": "Bound theuth session UUID string.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional group title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_ms": {
+            "description": "Last activity timestamp (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chat_id",
+          "session",
+          "chat_kind",
+          "updated_ms"
+        ],
+        "type": "object"
+      },
+      "method.imessage.receiver.ChannelState": {
+        "description": "High-level authentication & connection lifecycle phase.",
+        "oneOf": [
+          {
+            "description": "No Apple ID credentials or state bundle stored yet.",
+            "properties": {
+              "phase": {
+                "const": "unconfigured",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "SRP-6a login started and Apple requested a 6-digit trusted-device 2FA code.",
+            "properties": {
+              "apple_id": {
+                "description": "Apple ID awaiting 2FA verification.",
+                "type": "string"
+              },
+              "phase": {
+                "const": "awaiting_two_factor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "apple_id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Signed in (GrandSlam + MME + IDS auth cert valid), waiting for one-time SEP BAA `id-register`.",
+            "properties": {
+              "apple_id": {
+                "description": "Signed-in Apple ID.",
+                "type": "string"
+              },
+              "handles": {
+                "description": "Candidate handles returned by Apple IDS.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "phase": {
+                "const": "needs_registration",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "apple_id",
+              "handles"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Connecting to APNs courier.",
+            "properties": {
+              "phase": {
+                "const": "connecting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Connected to APNs packed courier and ready to send/receive.",
+            "properties": {
+              "handle": {
+                "description": "Active registered handle (`mailto:...` or `tel:+...`).",
+                "type": "string"
+              },
+              "phase": {
+                "const": "connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "handle"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Transient courier disconnect; reconnecting with backoff.",
+            "properties": {
+              "phase": {
+                "const": "disconnected",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Human-readable disconnect reason.",
+                "type": "string"
+              },
+              "retry_in_secs": {
+                "description": "Seconds until the next reconnect attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "phase",
+              "retry_in_secs",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Apple returned activation block (`6005`/`6009`); retries halted.",
+            "properties": {
+              "phase": {
+                "const": "blocked",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Block reason / reinstatement hint.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fatal error requiring user action.",
+            "properties": {
+              "message": {
+                "description": "Error detail.",
+                "type": "string"
+              },
+              "phase": {
+                "const": "error",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "phase": {
+                "const": "daemon_only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.imessage.receiver.DoctorReport": {
+        "description": "Health report returned by [`IMessageTransport::doctor`].",
+        "properties": {
+          "adi_provisioned": {
+            "description": "Whether ClearADI device provisioning state exists.",
+            "type": "boolean"
+          },
+          "default_handle": {
+            "description": "Active default handle known to the transport.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ids_auth_cert_days": {
+            "description": "Days remaining on the IDS auth certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "madrid_cert_days": {
+            "description": "Days remaining on the Madrid IDS registration certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "`true` when all local certificates, keys, and default handle are present and valid.",
+            "type": "boolean"
+          },
+          "push_cert_days": {
+            "description": "Days remaining on the APNs push certificate, if present.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signed_in": {
+            "description": "Whether a completed GrandSlam login session exists.",
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "Concise health summary.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "adi_provisioned",
+          "signed_in",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.imessage.receiver.IMessageOwner": {
+        "description": "Wire response for `imessage_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalized owner handle (`mailto:...` or `tel:+...`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
+      },
+      "method.imessage.receiver.IMessageStatus": {
+        "description": "Snapshot returned by `imessage_status` and rendered in Settings › Channels › iMessage.",
+        "properties": {
+          "allowed": {
+            "description": "Allowed sender handles.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "apple_id_masked": {
+            "description": "Masked Apple ID (e.g. `\"a***@example.com\"`), never a password.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baa_signer": {
+            "description": "Configured BAA signer command or URL (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doctor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.imessage.receiver.DoctorReport"
+              }
+            ],
+            "description": "Latest doctor check summary."
+          },
+          "owner": {
+            "description": "Owner handle (`mailto:...` or `tel:+...`), if configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_count": {
+            "description": "Inbound messages routed since startup.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "self_handle": {
+            "description": "Active registered iMessage handle (`mailto:...` or `tel:+...`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sent_count": {
+            "description": "Outbound messages sent since startup.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.imessage.receiver.ChannelState"
+              }
+            ],
+            "description": "Current lifecycle state."
+          },
+          "threads": {
+            "description": "Active thread bindings.",
+            "items": {
+              "$ref": "#/components/schemas/method.imessage.receiver.ThreadBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "allowed",
+          "threads",
+          "doctor",
+          "sent_count",
+          "received_count"
+        ],
+        "type": "object"
+      },
+      "method.imessage.receiver.ThreadBinding": {
+        "description": "Persisted thread binding in `<data_dir>/imessage/threads.json`.",
+        "properties": {
+          "chat_id": {
+            "description": "Normalized peer handle (`mailto:...` / `tel:+...`) or group chat id.",
+            "type": "string"
+          },
+          "chat_kind": {
+            "description": "`\"dm\"` or `\"group\"`.",
+            "type": "string"
+          },
+          "session": {
+            "description": "Bound theuth session UUID string.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional group title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_ms": {
+            "description": "Last activity timestamp (Unix ms).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chat_id",
+          "session",
+          "chat_kind",
+          "updated_ms"
+        ],
+        "type": "object"
       },
       "method.knowledge.input.Put": {
         "description": "What a writer supplies to `put` (10 §2.3). `timestamp` and `source` are\nset by the harness.",
@@ -219227,6 +220067,224 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "imessage_allow",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_baa_signer_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "signer",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_owner_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.imessage.output.IMessageOwner"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.imessage.receiver.IMessageOwner"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_register",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "handle",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_remove_allowed",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_sign_in",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_sign_out",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.imessage.output.IMessageStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.imessage.receiver.IMessageStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_submit_twofa",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
+      "name": "imessage_verify",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "imessage"
+    },
+    {
       "name": "import_external_secret",
       "paramStructure": "by-position",
       "params": [
@@ -242761,6 +243819,17 @@
       {
         "exposure": "public",
         "receiverSchema": {
+          "$ref": "#/components/schemas/event.imessage_2eevents.receiver.IMessageEvent"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.imessage_2eevents.output.IMessageEvent"
+        },
+        "topic": "imessage.events",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
           "$ref": "#/components/schemas/event.items_2echanged.receiver.ItemChanged"
         },
         "schema": {
@@ -243343,6 +244412,7 @@
       "external-backends",
       "formats",
       "guard",
+      "imessage",
       "knowledge",
       "link",
       "m365",
