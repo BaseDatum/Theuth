@@ -245,7 +245,7 @@ impl Installer for CliBinaryInstaller {
             .exe
             .parent()
             .context("current_exe has no parent directory")?;
-        if !crate::writable(dir) {
+        if !platform::files::writable(dir) {
             return Ok(Outcome::Available {
                 version,
                 path: ctx.exe.clone(),
@@ -591,6 +591,30 @@ pub fn installer_for_kind(kind: InstallKind) -> Arc<dyn Installer> {
     }
 }
 
+/// Delay before starting drain/handoff after `update_apply` schedules a restart.
+///
+/// `UpdateSettingsApiServer::update_apply` is a `jsonrpsee` handler returning
+/// `RpcResult<UpdateApplyResult>`, so neither `apply_now` nor `SystemRestarter`
+/// owns the transport write half or a post-write flush hook: the JSON-RPC
+/// response is serialized and written by the caller transport after the handler
+/// returns:
+/// - Local WebSocket (`crates/rpc/src/lib.rs`): `jsonrpsee` writes the ~100 B
+///   frame to loopback TCP and drains in-flight calls on `rt.shutdown`.
+/// - Mesh-forwarded `theuth/rpc/1` (`crates/agent/src/rpc_forward.rs::answer`):
+///   immediately calls `write_all` + `flush` on the QUIC stream (and `serve`
+///   only cancels `accept()`, not in-flight `answer` tasks).
+/// - Paired-device Noise Link (`crates/link/src/conn.rs::dispatch`): enqueues
+///   the raw response onto the connection writer channel.
+///
+/// 150 ms gives those in-process writes ample time to reach the OS/QUIC send
+/// buffer before `drain_and_exit` (which also runs `drain_engine`, cancels
+/// `rt.shutdown`, and sleeps another 100 ms before `exit(75)`) or
+/// `trigger_desktop_host_install` (which initiates Tauri's orderly quit). If a
+/// high-RTT WAN caller still drops before receiving the ack, `Stage::Restarting`
+/// is already queued to the relay reporter and the UI update window treats a
+/// socket drop under `update_apply` as an accepted restart rather than an error.
+const POST_ACK_FLUSH_DELAY: Duration = Duration::from_millis(150);
+
 /// Production detached restarter.
 ///
 /// Spawns an independent Tokio task (never tied to the caller's RPC future) so
@@ -601,8 +625,7 @@ pub struct SystemRestarter;
 impl Restarter for SystemRestarter {
     fn schedule_restart(&self, plan: RestartPlan) {
         tokio::spawn(async move {
-            // Allow the JSON-RPC response to flush on the wire before draining or handing off.
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(POST_ACK_FLUSH_DELAY).await;
             if plan.kind == InstallKind::MacosApp {
                 match trigger_desktop_host_install(&plan.rt.data_dir).await {
                     Ok(()) => {

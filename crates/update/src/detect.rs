@@ -120,7 +120,7 @@ impl InstallProbe for SystemInstallProbe {
     }
 
     fn dir_writable(&self, dir: &Path) -> bool {
-        crate::writable(dir)
+        platform::files::writable(dir)
     }
 
     fn service_managed(&self) -> bool {

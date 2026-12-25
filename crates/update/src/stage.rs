@@ -588,27 +588,31 @@ fn spawn_worker(
                 error: item.error,
                 at_ms: now_unix_ms(),
             };
-            let reader_list = readers.readers().await;
-            let (stage_id, body) = sign_stage_post(&inner.sk, seq, rec, reader_list);
+            let stage = item.stage;
+            let post_fut = async {
+                let reader_list = readers.readers().await;
+                let (stage_id, body) = sign_stage_post(&inner.sk, seq, rec, reader_list);
+                sink.post_stage(&stage_id, body).await
+            };
 
-            match tokio::time::timeout(inner.timeout, sink.post_stage(&stage_id, body)).await {
+            match tokio::time::timeout(inner.timeout, post_fut).await {
                 Ok(Ok(())) => {
                     tracing::debug!(
-                        stage = item.stage.as_str(),
+                        stage = stage.as_str(),
                         seq,
                         "stage reporter: posted to relay"
                     );
                 }
                 Ok(Err(e)) => {
                     tracing::debug!(
-                        stage = item.stage.as_str(),
+                        stage = stage.as_str(),
                         seq,
                         "stage reporter: relay post failed: {e:#}"
                     );
                 }
                 Err(_) => {
                     tracing::debug!(
-                        stage = item.stage.as_str(),
+                        stage = stage.as_str(),
                         seq,
                         "stage reporter: relay post timed out"
                     );

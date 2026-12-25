@@ -1,4 +1,5 @@
 use crate as update;
+use agent::rpc_machines::owner_app;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
@@ -53,7 +54,10 @@ impl UpdateSettingsApiServer for Server {
     }
 
     async fn update_apply(&self, ext: &Extensions) -> RpcResult<update::UpdateApplyResult> {
-        owner(ext)?;
+        // Refuse local internal MCP/ACP agents while still admitting direct
+        // owner apps and mesh-forwarded owner calls (`RpcPeer::internal()` +
+        // `Forwarded`, which `engine_call` already gated with `owner_app(ext, false)`).
+        owner_app(ext, true)?;
         update::apply_now(&update_actor()?).await.map_err(failed)
     }
 

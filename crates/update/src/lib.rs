@@ -1169,7 +1169,7 @@ async fn apply_candidate(
 
     // Step 4: can we replace it?
     let dir = exe.parent().context("current_exe has no parent")?;
-    if !writable(dir) {
+    if !platform::files::writable(dir) {
         tracing::info!(
             "update: {version} is available but {} is not writable; `sudo t --update` installs it",
             exe.display()
@@ -1532,14 +1532,6 @@ async fn brew_upgrade(version: &str) -> anyhow::Result<()> {
         );
     }
     Ok(())
-}
-
-/// Step 4 probe: can this user create a file in `dir`?
-fn writable(dir: &Path) -> bool {
-    let probe = dir.join(".theuth-update-probe");
-    let ok = std::fs::write(&probe, b"").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    ok
 }
 
 enum DownloadError {

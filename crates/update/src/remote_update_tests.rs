@@ -3,6 +3,7 @@
 //! unreachable peer status handling, and STAGE CONTRACT v2 relay reporting.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonrpsee::Extensions;
 use jsonrpsee::types::{Response, ResponsePayload};
 use replica::{PeerId, Transport};
-use rpc_core::{Audience, GUEST_METHODS, RpcPeer, Server, UNAUTHORIZED};
+use rpc_core::{Audience, GUEST_METHODS, NOT_RUNNING, RpcPeer, Server, UNAUTHORIZED};
 use runtime::Runtime;
 use semver::Version;
 use serde_json::Value;
@@ -20,14 +21,15 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 use crate::detect::{
-    InstallKind, MockInstallProbe, detect_install_kind, evaluate_updateability, platform_key_for,
+    InstallKind, InstallProbe, MockInstallProbe, SystemInstallProbe, detect_install_kind,
+    evaluate_updateability, platform_key_for,
 };
 use crate::installer::{CliBinaryInstaller, FakeInstaller, FakeRestarter};
 use crate::node_status::{NodeUpdateState, NodeUpdateStatus, local_status, query_peer_status_via};
 use crate::stage::{
-    Stage, StagePostBody, StageReporter, StageSink, StaticReaderSource, canonical_json,
-    collect_readers, install_stage_reporter, relay_http_base, report_lifecycle, sign_stage_post,
-    stage_id_for_pubkey, verify_stage_post,
+    ReaderSource, Stage, StagePostBody, StageReporter, StageSink, StaticReaderSource,
+    canonical_json, collect_readers, install_stage_reporter, relay_http_base, report_lifecycle,
+    sign_stage_post, stage_id_for_pubkey, verify_stage_post,
 };
 use crate::{
     Status, UpdateActor, UpdateActorOptions, UpdateApplyResult, UpdateApplyStatus, UpdateConfig,
@@ -1692,4 +1694,263 @@ async fn macos_app_remote_update_up_to_date_does_not_call_install() {
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(*calls.lock().unwrap(), vec!["check"]);
     srv.abort();
+}
+
+// Item 1: a hanging first `post_stage` times out inside `spawn_worker`, allowing
+// a later coalesced `Stage::Ready` post to land with a strictly higher seq.
+#[tokio::test]
+async fn stage_reporter_hanging_first_post_times_out_and_coalesced_ready_lands() {
+    struct HangFirstThenRecord {
+        calls: AtomicUsize,
+        first_entered: Arc<tokio::sync::Notify>,
+        first_seq: Arc<Mutex<Option<u64>>>,
+        delivered: Arc<Mutex<Vec<(String, StagePostBody)>>>,
+        ready_landed: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl StageSink for HangFirstThenRecord {
+        async fn post_stage(&self, stage_id: &str, body: StagePostBody) -> anyhow::Result<()> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                *self.first_seq.lock().unwrap() = Some(body.seq);
+                self.first_entered.notify_one();
+                std::future::pending::<()>().await;
+                unreachable!();
+            }
+            let is_ready = body.rec.stage == Stage::Ready;
+            self.delivered
+                .lock()
+                .unwrap()
+                .push((stage_id.to_owned(), body));
+            if is_ready {
+                self.ready_landed.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    let first_entered = Arc::new(tokio::sync::Notify::new());
+    let first_seq = Arc::new(Mutex::new(None));
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let ready_landed = Arc::new(tokio::sync::Notify::new());
+
+    let sk = pqsig::SigningKey::from_seed(&[0x71u8; pqsig::SEED_LEN]);
+    let reporter = StageReporter::with_sink(
+        sk,
+        Arc::new(HangFirstThenRecord {
+            calls: AtomicUsize::new(0),
+            first_entered: Arc::clone(&first_entered),
+            first_seq: Arc::clone(&first_seq),
+            delivered: Arc::clone(&delivered),
+            ready_landed: Arc::clone(&ready_landed),
+        }),
+        Arc::new(StaticReaderSource(vec!["reader-a".into()])),
+        None,
+        Duration::from_millis(80),
+    );
+
+    reporter.report(Stage::Starting, "2.1.0", Some("2.2.0".into()), None);
+    tokio::time::timeout(Duration::from_secs(1), first_entered.notified())
+        .await
+        .expect("worker must enter first post_stage");
+
+    // Coalesce multiple updates while the first post is hanging; newest (`Ready`) wins.
+    reporter.report(Stage::Downloading, "2.1.0", Some("2.2.0".into()), None);
+    reporter.report(Stage::Installing, "2.1.0", Some("2.2.0".into()), None);
+    reporter.report(Stage::Ready, "2.2.0", None, None);
+
+    tokio::time::timeout(Duration::from_secs(2), ready_landed.notified())
+        .await
+        .expect("hanging first post must time out so coalesced Ready lands");
+
+    let first_seq = first_seq
+        .lock()
+        .unwrap()
+        .expect("first post seq must be recorded");
+    let delivered = delivered.lock().unwrap();
+    assert_eq!(
+        delivered.len(),
+        1,
+        "only coalesced Ready should complete: {delivered:?}"
+    );
+    let (stage_id, body) = &delivered[0];
+    assert_eq!(body.rec.stage, Stage::Ready);
+    assert_eq!(body.rec.version, "2.2.0");
+    assert_eq!(body.rec.target_version, None);
+    assert_eq!(body.rec.error, None);
+    assert!(
+        body.seq > first_seq,
+        "Ready seq ({}) must exceed timed-out seq ({first_seq})",
+        body.seq
+    );
+    verify_stage_post(stage_id, body).expect("coalesced Ready signature must verify");
+}
+
+// Item 2: a hanging `ReaderSource::readers()` call shares the same timeout budget
+// as `post_stage`, so a wedged reader lookup times out and a later coalesced `Ready` lands.
+#[tokio::test]
+async fn stage_reporter_hanging_reader_source_times_out_and_coalesced_ready_lands() {
+    struct HangFirstReaderSource {
+        calls: AtomicUsize,
+        first_entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl ReaderSource for HangFirstReaderSource {
+        async fn readers(&self) -> Vec<String> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.first_entered.notify_one();
+                std::future::pending::<()>().await;
+                unreachable!();
+            }
+            vec!["reader-ok".into()]
+        }
+    }
+
+    struct RecordingSink {
+        delivered: Arc<Mutex<Vec<(String, StagePostBody)>>>,
+        ready_landed: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl StageSink for RecordingSink {
+        async fn post_stage(&self, stage_id: &str, body: StagePostBody) -> anyhow::Result<()> {
+            let is_ready = body.rec.stage == Stage::Ready;
+            self.delivered
+                .lock()
+                .unwrap()
+                .push((stage_id.to_owned(), body));
+            if is_ready {
+                self.ready_landed.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    let first_entered = Arc::new(tokio::sync::Notify::new());
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let ready_landed = Arc::new(tokio::sync::Notify::new());
+
+    let sk = pqsig::SigningKey::from_seed(&[0x72u8; pqsig::SEED_LEN]);
+    let reporter = StageReporter::with_sink(
+        sk,
+        Arc::new(RecordingSink {
+            delivered: Arc::clone(&delivered),
+            ready_landed: Arc::clone(&ready_landed),
+        }),
+        Arc::new(HangFirstReaderSource {
+            calls: AtomicUsize::new(0),
+            first_entered: Arc::clone(&first_entered),
+        }),
+        None,
+        Duration::from_millis(80),
+    );
+
+    reporter.report(Stage::Starting, "2.1.0", Some("2.2.0".into()), None);
+    tokio::time::timeout(Duration::from_secs(1), first_entered.notified())
+        .await
+        .expect("worker must enter first readers() call");
+
+    reporter.report(Stage::Downloading, "2.1.0", Some("2.2.0".into()), None);
+    reporter.report(Stage::Ready, "2.2.0", None, None);
+
+    tokio::time::timeout(Duration::from_secs(1), ready_landed.notified())
+        .await
+        .expect("hanging readers() must time out so coalesced Ready lands");
+
+    let delivered = delivered.lock().unwrap();
+    assert_eq!(
+        delivered.len(),
+        1,
+        "expected only Ready post: {delivered:?}"
+    );
+    let (stage_id, body) = &delivered[0];
+    assert_eq!(body.rec.stage, Stage::Ready);
+    assert_eq!(body.readers, vec!["reader-ok".to_owned()]);
+    verify_stage_post(stage_id, body).expect("Ready signature must verify");
+}
+
+// Item 3: `SystemInstallProbe::dir_writable` delegates to `platform::files::writable`
+// instead of creating/removing a fixed `.theuth-update-probe` file.
+#[test]
+fn system_install_probe_dir_writable_uses_platform_helper_without_fixed_probe_file() {
+    let probe = SystemInstallProbe::default();
+
+    // Pre-existing file named `.theuth-update-probe` must not be clobbered or removed.
+    let dir_file = tempfile::tempdir().unwrap();
+    let sentinel = dir_file.path().join(".theuth-update-probe");
+    std::fs::write(&sentinel, b"keep-me").unwrap();
+    assert!(probe.dir_writable(dir_file.path()));
+    assert_eq!(
+        std::fs::read(&sentinel).expect("sentinel file must not be deleted"),
+        b"keep-me",
+        "dir_writable must not overwrite or remove .theuth-update-probe"
+    );
+
+    // Pre-existing directory named `.theuth-update-probe` must not cause a false negative.
+    let dir_subdir = tempfile::tempdir().unwrap();
+    let subdir = dir_subdir.path().join(".theuth-update-probe");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(
+        probe.dir_writable(dir_subdir.path()),
+        "writable dir containing a .theuth-update-probe subdir must still probe writable"
+    );
+    assert!(subdir.is_dir());
+
+    // Non-existent directory must report false.
+    assert!(!probe.dir_writable(&dir_file.path().join("missing")));
+}
+
+// Item 4: `update_apply` refuses a local internal MCP/ACP agent (`RpcPeer::internal()`
+// without `Forwarded`) while accepting a mesh-forwarded owner call (`RpcPeer::internal()`
+// + `Forwarded`) as well as direct owner app / paired device calls.
+#[tokio::test]
+async fn update_apply_refuses_local_internal_agent_and_accepts_forwarded_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    declare_wire(&rt).await.unwrap();
+    let methods: jsonrpsee::Methods = crate::rpc_module(Server::new(rt)).module.into();
+
+    // 1. Local internal agent (MCP console / ACP half): refused with UNAUTHORIZED.
+    let mut agent_ext = Extensions::new();
+    agent_ext.insert(RpcPeer::internal());
+    let err = raw_rpc(&methods, agent_ext, "update_apply", serde_json::json!([]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code(),
+        UNAUTHORIZED,
+        "local internal agent must be refused on update_apply, got: {err:?}"
+    );
+
+    // 2. Mesh-forwarded owner call (`RpcPeer::internal()` + `Forwarded`): accepted by
+    // the auth gate (reaches `update_actor()` -> `NOT_RUNNING` in this isolated test).
+    let mut fwd_ext = Extensions::new();
+    fwd_ext.insert(RpcPeer::internal());
+    fwd_ext.insert(agent::rpc_forward::Forwarded(PeerId("hub-peer".into())));
+    let fwd_err = raw_rpc(&methods, fwd_ext, "update_apply", serde_json::json!([]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fwd_err.code(),
+        NOT_RUNNING,
+        "mesh-forwarded owner call must pass auth gate on update_apply, got: {fwd_err:?}"
+    );
+
+    // 3. Direct owner app (`RpcPeer::open()`) and paired owner device pass the auth gate.
+    let (owner_peer, _g1) = RpcPeer::open();
+    let mut owner_ext = Extensions::new();
+    owner_ext.insert(owner_peer);
+    let owner_err = raw_rpc(&methods, owner_ext, "update_apply", serde_json::json!([]))
+        .await
+        .unwrap_err();
+    assert_eq!(owner_err.code(), NOT_RUNNING);
+
+    let (device_peer, _g2) = RpcPeer::open_remote_device([9u8; 32]);
+    let mut device_ext = Extensions::new();
+    device_ext.insert(device_peer);
+    let device_err = raw_rpc(&methods, device_ext, "update_apply", serde_json::json!([]))
+        .await
+        .unwrap_err();
+    assert_eq!(device_err.code(), NOT_RUNNING);
 }
