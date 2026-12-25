@@ -23,97 +23,123 @@ const fn raw_of_base64(n: u64) -> u64 {
 /// Anthropic: "The maximum size per image is 10 MB (base64-encoded) on the
 /// Claude API and Claude Models on Google Cloud" (5 MB on Amazon Bedrock, see
 /// [`BEDROCK`]); "the maximum dimensions for each image are 8000x8000 px".
+/// Supported formats: JPEG, PNG, GIF, and WebP.
 /// The docs also set a stricter per-image dimension once a request holds more
 /// than 20 images; that case is not special-cased. Decimal MB is read, the
-/// lower of the two readings. Checked against the docs 2026-12-09.
+/// lower of the two readings. Checked against the docs 2026-12-25.
 /// <https://docs.anthropic.com/en/docs/build-with-claude/vision#evaluate-image-size>
 const ANTHROPIC: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(10_000_000),
     max_edge: 8000,
     max_pixels: None,
+    mimes: images::ALL_MIMES,
 };
 
 /// Claude on Amazon Bedrock: "5 MB (base64-encoded)" per image (same Anthropic
 /// page as above); Bedrock's Converse limit of 8,000 px height and width is the
 /// one the Nova guide gives. The older Converse figure, 3.75 MB, is this one as
-/// raw bytes (5 MB of base64 = 3.75 MB), so the two agree.
+/// raw bytes (5 MB of base64 = 3.75 MB), so the two agree. Bedrock Converse
+/// accepts `png`, `jpeg`, `gif`, and `webp`.
 /// <https://docs.anthropic.com/en/docs/build-with-claude/vision#evaluate-image-size>
 /// and <https://docs.aws.amazon.com/nova/latest/userguide/modalities-image.html>.
 const BEDROCK: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(5_000_000),
     max_edge: 8000,
     max_pixels: None,
+    mimes: images::ALL_MIMES,
+};
+
+/// Vertex AI serves both Gemini (no GIF) and Claude (10 MB / 8000 px), so it
+/// takes the intersection: Anthropic's size/edge cap and Gemini's media-type
+/// allowlist (`NO_GIF_MIMES`).
+const VERTEX: ImageLimit = ImageLimit {
+    mimes: images::NO_GIF_MIMES,
+    ..ANTHROPIC
 };
 
 /// Every adapter with no documented limit of its own (MiniMax, OpenRouter and
-/// the other aggregators, which can route to Claude, local servers, …): the
-/// lowest Claude figure, Bedrock's, so an image goes through whatever sits
-/// behind. No source of its own; it is [`BEDROCK`]'s.
-const FALLBACK: ImageLimit = BEDROCK;
+/// the other aggregators, which can route to Claude, Gemini, local servers, ...):
+/// Bedrock's byte/edge caps with [`images::NO_GIF_MIMES`] so an image goes
+/// through whatever sits behind.
+const FALLBACK: ImageLimit = ImageLimit {
+    mimes: images::NO_GIF_MIMES,
+    ..BEDROCK
+};
 
 /// OpenAI (Chat Completions and Responses): the image input requirements give
 /// "up to 512 MB total payload per request" and 1,500 images, no per-image
-/// byte or pixel limit (the model resizes). The one number is the request
-/// payload, read in decimal MB as base64. Checked 2026-12-09.
+/// byte or pixel limit (the model resizes). Supported formats: PNG, JPEG, WebP,
+/// and non-animated GIF (animated GIFs are flattened to still PNG at ingest).
+/// The one number is the request payload, read in decimal MB as base64.
+/// Checked 2026-12-25.
 /// <https://platform.openai.com/docs/guides/images-vision#image-input-requirements>
 const OPENAI: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(512 * 1000 * 1000),
     max_edge: u32::MAX,
     max_pixels: None,
+    mimes: images::ALL_MIMES,
 };
 
 /// Gemini API: "Inline data: max file size 100 MB per request or payload" (raised
-/// from 20 MB, Jan 2026); no per-image or pixel limit. One image is held to the
-/// whole payload figure, read as base64. Checked 2026-12-09.
+/// from 20 MB, Jan 2026); no per-image or pixel limit. Supported image MIME types:
+/// `image/png`, `image/jpeg`, `image/webp` (plus HEIC/HEIF; GIF is not listed).
+/// One image is held to the whole payload figure, read as base64. Checked 2026-12-25.
 /// <https://ai.google.dev/gemini-api/docs/file-input-methods>
-/// (<https://blog.google/innovation-and-ai/technology/developers-tools/gemini-api-new-file-limits/>).
+/// and <https://ai.google.dev/gemini-api/docs/image-understanding>.
 const GEMINI: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(100 * 1000 * 1000),
     max_edge: u32::MAX,
     max_pixels: None,
+    mimes: images::NO_GIF_MIMES,
 };
 
-/// Groq vision: "maximum request size for base64 encoded images is 4 MB" and
-/// "maximum image resolution of 33 megapixels (33177600 total pixels)".
-/// UNVERIFIED on the current page: it now states only "20MB for a request
-/// containing an image URL" and names neither figure; 4 MB of base64 is what
-/// Groq's earlier text and third-party guides give (promptfoo's Groq page), and
-/// holding to the lower figure costs only a smaller image. 33 MP not rechecked.
-/// <https://console.groq.com/docs/vision>
+/// Groq vision: checked 2026-12-25 against
+/// <https://console.groq.com/docs/vision> and
+/// <https://console.groq.com/docs/model/qwen/qwen3.8-27b>. The current docs
+/// state only "Maximum allowed size for a request containing an image URL as
+/// input is 20MB" (`MAX FILE SIZE: 20 MB` on the model card) and do not publish
+/// a base64 request-size limit, pixel cap, or GIF support. Keep the conservative
+/// 4 MB (base64) byte cap and 33 MP (33,177,600 px) limit from Groq's earlier
+/// vision docs, and convert GIF via `NO_GIF_MIMES`.
 const GROQ: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(4 * 1000 * 1000),
     max_edge: u32::MAX,
     max_pixels: Some(33_177_600),
+    mimes: images::NO_GIF_MIMES,
 };
 
-/// xAI: "Maximum image size: 25 MiB per image", any pixel size. Checked
-/// 2026-12-09 (the page used to say 20 MiB). Read as base64.
+/// xAI: "Maximum image size: 25 MiB per image", any pixel size; supported
+/// image file types: JPEG, PNG, WebP, and ICO (no GIF). Checked 2026-12-25
+/// (page last updated 2026-12-16). Read as base64.
 /// <https://docs.x.ai/developers/model-capabilities/images/understanding>
 const XAI: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(25 * 1024 * 1024),
     max_edge: u32::MAX,
     max_pixels: None,
+    mimes: images::NO_GIF_MIMES,
 };
 
-/// Mistral: "The current file size limit is 10Mb." Read as if it counts the
-/// base64 text. Checked 2026-12-09.
+/// Mistral: "The current file size limit is 10Mb." Supported formats: PNG,
+/// JPEG, WebP, and GIF. Read as if it counts the base64 text. Checked 2026-12-25.
 /// <https://docs.mistral.ai/capabilities/vision/>
 const MISTRAL: ImageLimit = ImageLimit {
     max_bytes: raw_of_base64(10 * 1000 * 1000),
     max_edge: u32::MAX,
     max_pixels: None,
+    mimes: images::ALL_MIMES,
 };
 
 /// What `kind` accepts of one image part. Vertex serves Gemini ("maximum inline
 /// part size 256 MB", 30 MiB on non-migrated endpoints,
 /// <https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/image-understanding>)
 /// and Claude ("Claude Models on Google Cloud": 10 MB, the Anthropic page
-/// above), so it takes the lower, Anthropic's.
+/// above), so it takes the intersection ([`VERTEX`]).
 #[must_use]
 pub(crate) fn limit_for(kind: AdapterKind) -> ImageLimit {
     use AdapterKind::*;
     match kind {
-        Anthropic | Vertex => ANTHROPIC,
+        Anthropic => ANTHROPIC,
+        Vertex => VERTEX,
         BedrockSigv4 | BedrockApi => BEDROCK,
         OpenAI | OpenAIResp => OPENAI,
         Gemini | GeminiIx => GEMINI,
@@ -142,13 +168,18 @@ fn base64_of(b: &Binary) -> Option<&str> {
     }
 }
 
-/// Whether the image part `b` is over `limit`: by its base64 length, then by the
-/// pixel size in its header. Cheap — nothing past the header is decoded.
+/// Whether the image part `b` needs fitting for `limit`: because its media type
+/// is outside the provider's allowlist, its base64 length exceeds `max_bytes`,
+/// or the pixel size in its header exceeds `max_edge`/`max_pixels`. Cheap —
+/// nothing past the header is decoded.
 fn over(b: &Binary, limit: &ImageLimit) -> bool {
     use base64::Engine as _;
     let Some(data) = base64_of(b) else {
         return false;
     };
+    if !limit.admits_mime(&b.content_type) {
+        return true;
+    }
     if raw_len(data) > limit.max_bytes {
         return true;
     }
@@ -247,7 +278,11 @@ fn fit_binary(b: &mut Binary, limit: &ImageLimit, kind: AdapterKind, fit: Fitter
         }
     };
     if matches!(fitted.bytes, Cow::Borrowed(_)) {
-        return false;
+        if b.content_type.eq_ignore_ascii_case(fitted.mime) {
+            return false;
+        }
+        b.content_type = fitted.mime.to_owned();
+        return true;
     }
     let (sw, sh) = fitted.source;
     let (nw, nh) = fitted.scaled.unwrap_or(fitted.source);
@@ -471,5 +506,85 @@ mod tests {
         let (out, mime) = image_of(&req);
         assert_eq!(out, png, "the original bytes");
         assert_eq!(mime, "image/png");
+    }
+
+    fn encode_as(format: ImageFormat, w: u32, h: u32) -> Vec<u8> {
+        let img = RgbImage::from_pixel(w, h, Rgb([12, 34, 56]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn user_with_mime(bytes: &[u8], mime: &str, name: &str) -> ChatMessage {
+        ChatMessage::user(MessageContent::from_parts(vec![
+            ContentPart::Text("look".into()),
+            ContentPart::Binary(Binary::from_base64(
+                mime,
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                Some(name.into()),
+            )),
+        ]))
+    }
+
+    #[test]
+    fn under_limit_gif_passes_through_or_converts_by_provider_allowlist() {
+        let gif = encode_as(ImageFormat::Gif, 16, 12);
+        let msg = user_with_mime(&gif, "image/gif", "still.gif");
+
+        for kind in [
+            AdapterKind::Anthropic,
+            AdapterKind::OpenAI,
+            AdapterKind::OpenAIResp,
+            AdapterKind::BedrockSigv4,
+            AdapterKind::Mistral,
+        ] {
+            let mut req = request_for(&msg, Transport::Plain);
+            assert!(!needs_fit(&mut req, kind), "{kind:?}");
+            assert_eq!(fit_request(&mut req, kind), 0, "{kind:?}");
+            let (out, mime) = image_of(&req);
+            assert_eq!(out, gif, "{kind:?}");
+            assert_eq!(mime, "image/gif", "{kind:?}");
+        }
+
+        for kind in [
+            AdapterKind::Gemini,
+            AdapterKind::GeminiIx,
+            AdapterKind::Vertex,
+            AdapterKind::Xai,
+            AdapterKind::Groq,
+        ] {
+            let mut req = request_for(&msg, Transport::Plain);
+            assert!(needs_fit(&mut req, kind), "{kind:?} must convert GIF");
+            assert_eq!(fit_request(&mut req, kind), 1, "{kind:?}");
+            let (out, mime) = image_of(&req);
+            assert_eq!(mime, "image/png", "{kind:?}");
+            assert_eq!(images::sniff(&out), Some(ImageFormat::Png), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn under_limit_webp_passes_through_for_vision_providers() {
+        let webp = encode_as(ImageFormat::WebP, 16, 12);
+        let msg = user_with_mime(&webp, "image/webp", "still.webp");
+
+        for kind in [
+            AdapterKind::Anthropic,
+            AdapterKind::OpenAI,
+            AdapterKind::OpenAIResp,
+            AdapterKind::BedrockSigv4,
+            AdapterKind::Gemini,
+            AdapterKind::GeminiIx,
+            AdapterKind::Vertex,
+            AdapterKind::Xai,
+            AdapterKind::Groq,
+            AdapterKind::Mistral,
+        ] {
+            let mut req = request_for(&msg, Transport::Plain);
+            assert!(!needs_fit(&mut req, kind), "{kind:?}");
+            assert_eq!(fit_request(&mut req, kind), 0, "{kind:?}");
+            let (out, mime) = image_of(&req);
+            assert_eq!(out, webp, "{kind:?}");
+            assert_eq!(mime, "image/webp", "{kind:?}");
+        }
     }
 }

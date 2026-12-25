@@ -29,9 +29,16 @@ pub const MAX_EDGE: u32 = 1568;
 /// [`for_provider`] guard scales anything larger down to it.
 pub const PROVIDER_MAX_SIDE: u32 = 8000;
 
-/// What one provider accepts of an image part: encoded bytes, long side and,
-/// where documented, total pixels. [`fit_to`] scales and re-encodes to fit all
-/// three, keeping the aspect ratio.
+/// All four web-native raster MIME types theuth recognises natively.
+pub const ALL_MIMES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Web-native raster MIME types excluding GIF (for providers that reject `image/gif`).
+pub const NO_GIF_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
+
+/// What one provider accepts of an image part: encoded bytes, long side,
+/// optional total pixels, and accepted media types. [`fit_to`] leaves
+/// under-limit still images of an accepted media type untouched, and scales or
+/// re-encodes anything else to fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageLimit {
     /// Most encoded bytes (decoded from base64, so a base64 limit is ×3/4 here).
@@ -40,14 +47,20 @@ pub struct ImageLimit {
     pub max_edge: u32,
     /// Most pixels in all (`width × height`); `None` when the provider names none.
     pub max_pixels: Option<u64>,
+    /// Media types accepted untransformed (still frames only; animated images
+    /// and any media type outside this allowlist are re-encoded to PNG or JPEG).
+    pub mimes: &'static [&'static str],
 }
 
 impl ImageLimit {
-    /// No limit: [`fit_to`] only normalises (GIF/WebP to PNG, EXIF rotation).
+    /// No size or pixel cap and all four native media types accepted: [`fit_to`]
+    /// passes every still PNG/JPEG/GIF/WebP through untransformed and only
+    /// flattens animated images (animated GIF/WebP, APNG) to their first frame.
     pub const NONE: Self = Self {
         max_bytes: u64::MAX,
         max_edge: u32::MAX,
         max_pixels: None,
+        mimes: ALL_MIMES,
     };
 
     /// Whether an image of `len` encoded bytes and `dims` pixels is within the limit.
@@ -58,6 +71,12 @@ impl ImageLimit {
             && self
                 .max_pixels
                 .is_none_or(|p| u64::from(dims.0) * u64::from(dims.1) <= p)
+    }
+
+    /// Whether `mime` is in this limit's accepted media-type allowlist.
+    #[must_use]
+    pub fn admits_mime(&self, mime: &str) -> bool {
+        self.mimes.iter().any(|m| m.eq_ignore_ascii_case(mime))
     }
 }
 
@@ -77,7 +96,8 @@ const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// JPEG quality of a re-encoded image.
 const JPEG_QUALITY: u8 = 85;
 
-/// Formats every supported provider accepts as an image part.
+/// Web-native raster formats theuth recognises directly; per-provider media
+/// type acceptance is enforced by [`ImageLimit::mimes`] at send time.
 const SUPPORTED: [ImageFormat; 4] = [
     ImageFormat::Png,
     ImageFormat::Jpeg,
@@ -199,16 +219,18 @@ pub struct Fitted<'a> {
     pub scaled: Option<(u32, u32)>,
 }
 
-/// `bytes` as an image every provider accepts. Format from the magic bytes;
-/// the image is decoded (a corrupt file is an error here, not a provider
-/// 400 later) under side and allocation limits, and its EXIF orientation is
-/// applied. A still PNG or JPEG whose long side is within `max_edge` and
-/// that is at most [`SEND_MAX_BYTES`] goes unchanged; anything else is
-/// re-encoded — GIF and WebP always, as a still PNG of the first frame
-/// (they may be animated), a rotated photo upright — after scaling to a long
-/// side of `max_edge`: JPEG stays JPEG, the rest becomes PNG, then JPEG
-/// (alpha flattened onto white), then half the size while still over the
-/// byte cap. Errors carry no payload text.
+/// `bytes` as an image within `max_edge` and [`SEND_MAX_BYTES`]. Format from
+/// the magic bytes; the image is decoded (a corrupt file is an error here, not
+/// a provider 400 later) under side and allocation limits. Any still PNG, JPEG,
+/// GIF, or WebP already within the limits passes through untransformed (exact
+/// original bytes and media type, without re-encoding for EXIF orientation).
+/// Animated images (animated GIF, animated WebP, APNG) are flattened to a still
+/// PNG of their first frame because no vision provider processes multi-frame
+/// image parts and OpenAI rejects animated GIFs. Anything over the limits has
+/// EXIF orientation applied before scaling to `max_edge` and re-encoding: JPEG
+/// stays JPEG, the rest becomes PNG, then JPEG (alpha flattened onto white),
+/// then half the size while still over the byte cap. Errors carry no payload
+/// text.
 pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
     fit_to(
         bytes,
@@ -216,14 +238,116 @@ pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
             max_bytes: SEND_MAX_BYTES,
             max_edge,
             max_pixels: None,
+            mimes: ALL_MIMES,
         },
     )
 }
 
-/// [`fit`] against an arbitrary [`ImageLimit`]: an image already within it
-/// (a still PNG or JPEG) is returned as it is; anything else is scaled to the
-/// edge and pixel limits with its aspect ratio kept, re-encoded as for
-/// [`fit`], and halved while still over the byte limit.
+/// Whether `bytes` of `format` carry multiple animation frames (APNG `acTL`
+/// before `IDAT`, GIF with >1 image descriptor, or WebP `VP8X` animation flag).
+fn is_animated(bytes: &[u8], format: ImageFormat) -> bool {
+    match format {
+        ImageFormat::Png => is_animated_png(bytes),
+        ImageFormat::Gif => is_animated_gif(bytes),
+        ImageFormat::WebP => is_animated_webp(bytes),
+        _ => false,
+    }
+}
+
+fn is_animated_png(bytes: &[u8]) -> bool {
+    let mut pos = 8; // PNG signature
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        if kind == b"acTL" {
+            return true;
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            return false;
+        }
+        let Some(next) = pos.checked_add(12).and_then(|p| p.checked_add(len)) else {
+            return false;
+        };
+        pos = next;
+    }
+    false
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    if bytes.len() < 13 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
+        return false;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if packed & 0x80 != 0 {
+        let gct = 3usize << ((packed & 0x07) + 1);
+        pos = pos.saturating_add(gct);
+    }
+    let mut frames = 0u32;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0x3B => break, // Trailer
+            0x21 => {
+                // Extension block: introducer (1) + label (1) + data sub-blocks
+                pos = pos.saturating_add(2);
+                while pos < bytes.len() {
+                    let n = bytes[pos] as usize;
+                    pos += 1;
+                    if n == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(n);
+                }
+            }
+            0x2C => {
+                // Image descriptor (10 bytes) + optional LCT + LZW min code size (1) + sub-blocks
+                frames += 1;
+                if frames > 1 {
+                    return true;
+                }
+                if pos + 10 > bytes.len() {
+                    break;
+                }
+                let lct_packed = bytes[pos + 9];
+                pos += 10;
+                if lct_packed & 0x80 != 0 {
+                    let lct = 3usize << ((lct_packed & 0x07) + 1);
+                    pos = pos.saturating_add(lct);
+                }
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1; // LZW minimum code size
+                while pos < bytes.len() {
+                    let n = bytes[pos] as usize;
+                    pos += 1;
+                    if n == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(n);
+                }
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+fn is_animated_webp(bytes: &[u8]) -> bool {
+    bytes.len() >= 21
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WEBP"
+        && &bytes[12..16] == b"VP8X"
+        && (bytes[20] & 0x02) != 0
+}
+
+/// [`fit`] against an arbitrary [`ImageLimit`]: a still image whose media type
+/// is in `limit.mimes` and whose size/dimensions are within `limit` is returned
+/// untransformed (`Cow::Borrowed`); anything else (animated, unsupported media
+/// type for this provider, or over limit) has EXIF orientation applied, is
+/// scaled to the edge and pixel limits with its aspect ratio kept, re-encoded
+/// to PNG/JPEG, and halved while still over the byte limit.
 pub fn fit_to<'a>(bytes: &'a [u8], limit: &ImageLimit) -> Result<Fitted<'a>, String> {
     let max_bytes = limit.max_bytes;
     let format = sniff(bytes).ok_or("not a supported image (png, jpeg, gif, webp)")?;
@@ -249,17 +373,18 @@ pub fn fit_to<'a>(bytes: &'a [u8], limit: &ImageLimit) -> Result<Fitted<'a>, Str
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(invalid)?;
-    img.apply_orientation(orientation);
-    let source = img.dimensions();
-    // An APNG carries `acTL` before its first `IDAT`: animated, like GIF/WebP.
-    let animated_png = format == ImageFormat::Png
-        && bytes[..bytes.len().min(64 * 1024)]
-            .windows(4)
-            .any(|w| w == b"acTL");
-    let still = matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
-        && !animated_png
-        && orientation == Orientation::NoTransforms;
-    if still && limit.admits(bytes.len() as u64, source) {
+    let (w, h) = img.dimensions();
+    let source = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (h, w),
+        _ => (w, h),
+    };
+    if !is_animated(bytes, format)
+        && limit.admits_mime(mime)
+        && limit.admits(bytes.len() as u64, source)
+    {
         return Ok(Fitted {
             bytes: Cow::Borrowed(bytes),
             mime,
@@ -267,6 +392,7 @@ pub fn fit_to<'a>(bytes: &'a [u8], limit: &ImageLimit) -> Result<Fitted<'a>, Str
             scaled: None,
         });
     }
+    img.apply_orientation(orientation);
     if source.0.max(source.1) > limit.max_edge {
         img = img.resize(limit.max_edge, limit.max_edge, FilterType::Triangle);
     }
@@ -280,7 +406,9 @@ pub fn fit_to<'a>(bytes: &'a [u8], limit: &ImageLimit) -> Result<Fitted<'a>, Str
             img = img.resize_exact(side(w), side(h), FilterType::Triangle);
         }
     }
-    let (mut out, mut mime) = if format == ImageFormat::Jpeg && !img.color().has_alpha() {
+    let (mut out, mut mime) = if (format == ImageFormat::Jpeg && !img.color().has_alpha())
+        || (!limit.admits_mime("image/png") && limit.admits_mime("image/jpeg"))
+    {
         (jpeg(&img)?, "image/jpeg")
     } else {
         (png(&img)?, "image/png")
@@ -376,14 +504,15 @@ pub fn for_provider(path: &Path) -> anyhow::Result<Option<(Vec<u8>, &'static str
 }
 
 /// The bytes and MIME of the image the user attached at `path`: [`fit_to`]
-/// with [`ImageLimit::NONE`], so a still PNG or JPEG is the file as it is,
-/// whatever its size, and only what a provider cannot take at any size
-/// (animation, a rotated photo) is normalised. Sizes are the business of the
-/// request builder, which fits the image to the provider it goes to
-/// ([`fit_to`]); the stored attachment is never touched. An image whose header
-/// reads but that is too big for the decoder here is passed through unchanged;
-/// one whose header does not read is the error. `None` when the magic bytes
-/// are not a supported image. Blocking (decode/encode).
+/// with [`ImageLimit::NONE`], so any still PNG, JPEG, GIF, or WebP is kept
+/// untransformed as attached (original bytes and media type, whatever its size),
+/// and only animated images (animated GIF/WebP, APNG) are flattened to a still
+/// PNG of their first frame. Per-provider size caps and media-type allowlists
+/// are applied by the request builder ([`fit_to`]); the stored attachment is
+/// never touched. An image whose header reads but that is too big for the
+/// decoder here is passed through unchanged; one whose header does not read is
+/// the error. `None` when the magic bytes are not a supported image. Blocking
+/// (decode/encode).
 pub fn for_attachment(path: &Path) -> anyhow::Result<Option<(Vec<u8>, &'static str)>> {
     let Some(format) = sniff(&read_regular(path, 64)?) else {
         return Ok(None);
@@ -775,10 +904,15 @@ pub(crate) mod tests {
         let t = dir.join("a.txt");
         std::fs::write(&t, b"text").unwrap();
         assert_eq!(for_attachment(&t).unwrap(), None);
-        // A GIF still becomes a still PNG (animation), at its own size.
-        let g = dir.join("a.gif");
-        std::fs::write(&g, encoded(ImageFormat::Gif, 20, 10, 3)).unwrap();
-        let (bytes, mime) = for_attachment(&g).unwrap().unwrap();
+        // A still GIF passes through unchanged; an animated GIF becomes a still PNG.
+        let g = dir.join("still.gif");
+        let still_gif = encoded(ImageFormat::Gif, 20, 10, 3);
+        std::fs::write(&g, &still_gif).unwrap();
+        assert_eq!(for_attachment(&g).unwrap(), Some((still_gif, "image/gif")));
+
+        let ag = dir.join("anim.gif");
+        std::fs::write(&ag, animated_gif(20, 10)).unwrap();
+        let (bytes, mime) = for_attachment(&ag).unwrap().unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(sniff(&bytes), Some(ImageFormat::Png));
     }
@@ -817,19 +951,164 @@ pub(crate) mod tests {
         );
     }
 
-    /// GIF and WebP may be animated (OpenAI takes still GIF only): even a
-    /// small one is sent as a still PNG of its first frame.
+    /// An under-limit still GIF passes through untransformed (original bytes
+    /// and media type) through `fit`, `fit_to`, and `for_attachment`.
     #[test]
-    fn gif_and_webp_become_still_png() {
-        for format in [ImageFormat::Gif, ImageFormat::WebP] {
-            let src = encoded(format, 6, 4, 9);
-            let f = fit(&src, MAX_EDGE).unwrap();
+    fn under_limit_gif_passes_through() {
+        let src = encoded(ImageFormat::Gif, 6, 4, 9);
+        let f = fit(&src, MAX_EDGE).unwrap();
+        assert!(matches!(f.bytes, Cow::Borrowed(_)));
+        assert_eq!((f.mime, f.source, f.scaled), ("image/gif", (6, 4), None));
+        assert_eq!(&*f.bytes, src.as_slice());
+
+        let (_g, dir) = tmp();
+        let p = dir.join("still.gif");
+        std::fs::write(&p, &src).unwrap();
+        assert_eq!(for_attachment(&p).unwrap(), Some((src, "image/gif")));
+    }
+
+    /// An under-limit still WebP passes through untransformed (original bytes
+    /// and media type) through `fit`, `fit_to`, and `for_attachment`.
+    #[test]
+    fn under_limit_webp_passes_through() {
+        let src = encoded(ImageFormat::WebP, 6, 4, 9);
+        let f = fit(&src, MAX_EDGE).unwrap();
+        assert!(matches!(f.bytes, Cow::Borrowed(_)));
+        assert_eq!((f.mime, f.source, f.scaled), ("image/webp", (6, 4), None));
+        assert_eq!(&*f.bytes, src.as_slice());
+
+        let (_g, dir) = tmp();
+        let p = dir.join("still.webp");
+        std::fs::write(&p, &src).unwrap();
+        assert_eq!(for_attachment(&p).unwrap(), Some((src, "image/webp")));
+    }
+
+    /// A 2-frame animated GIF (`w`x`h`).
+    fn animated_gif(w: u32, h: u32) -> Vec<u8> {
+        use image::codecs::gif::GifEncoder;
+        use image::{Frame, Rgba, RgbaImage};
+        let mut out = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut out);
+            enc.encode_frame(Frame::new(RgbaImage::from_pixel(
+                w,
+                h,
+                Rgba([10, 20, 30, 255]),
+            )))
+            .unwrap();
+            enc.encode_frame(Frame::new(RgbaImage::from_pixel(
+                w,
+                h,
+                Rgba([40, 50, 60, 255]),
+            )))
+            .unwrap();
+        }
+        out
+    }
+
+    /// A valid 2-frame animated WebP (`VP8X` with ANIM flag + `ANIM` + two `ANMF` chunks).
+    fn animated_webp(w: u32, h: u32) -> Vec<u8> {
+        let still = encoded(ImageFormat::WebP, w, h, 9);
+        let mut frame_chunk = still[12..].to_vec();
+        if frame_chunk.len() % 2 == 1 {
+            frame_chunk.push(0);
+        }
+        let wm1 = (w - 1).to_le_bytes();
+        let hm1 = (h - 1).to_le_bytes();
+
+        let mut body = Vec::new();
+        // VP8X (10 bytes): flags=0x02 (ANIM), 3 reserved, 24-bit (w-1), 24-bit (h-1)
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[
+            0x02, 0, 0, 0, wm1[0], wm1[1], wm1[2], hm1[0], hm1[1], hm1[2],
+        ]);
+        // ANIM (6 bytes): bgra=0, loop=0
+        body.extend_from_slice(b"ANIM");
+        body.extend_from_slice(&6u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        // Two ANMF frames wrapping the lossless VP8L frame chunk
+        let anmf_len = (16 + frame_chunk.len()) as u32;
+        for _ in 0..2 {
+            body.extend_from_slice(b"ANMF");
+            body.extend_from_slice(&anmf_len.to_le_bytes());
+            body.extend_from_slice(&[
+                0, 0, 0, // x/2
+                0, 0, 0, // y/2
+                wm1[0], wm1[1], wm1[2], // w-1
+                hm1[0], hm1[1], hm1[2], // h-1
+                100, 0, 0, // duration ms
+                0, // flags
+            ]);
+            body.extend_from_slice(&frame_chunk);
+        }
+
+        let mut out = Vec::with_capacity(12 + body.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// A media type outside the provider's allowlist is converted to PNG even
+    /// when under the byte and dimension limits.
+    #[test]
+    fn unsupported_type_is_converted() {
+        let gif = encoded(ImageFormat::Gif, 6, 4, 9);
+        let no_gif = ImageLimit {
+            mimes: NO_GIF_MIMES,
+            ..ImageLimit::NONE
+        };
+        let f = fit_to(&gif, &no_gif).unwrap();
+        assert!(matches!(f.bytes, Cow::Owned(_)));
+        assert_eq!((f.mime, f.source, f.scaled), ("image/png", (6, 4), None));
+        assert_eq!(sniff(&f.bytes), Some(ImageFormat::Png));
+
+        let webp = encoded(ImageFormat::WebP, 6, 4, 9);
+        let png_jpeg_only = ImageLimit {
+            mimes: &["image/png", "image/jpeg"],
+            ..ImageLimit::NONE
+        };
+        let f = fit_to(&webp, &png_jpeg_only).unwrap();
+        assert!(matches!(f.bytes, Cow::Owned(_)));
+        assert_eq!((f.mime, f.source, f.scaled), ("image/png", (6, 4), None));
+        assert_eq!(sniff(&f.bytes), Some(ImageFormat::Png));
+    }
+
+    /// Animated GIF and animated WebP are flattened to a still PNG of the first
+    /// frame (OpenAI rejects animated GIFs; no provider consumes multi-frame
+    /// image parts).
+    #[test]
+    fn animated_gif_and_webp_become_still_png() {
+        for (name, bytes) in [("gif", animated_gif(6, 4)), ("webp", animated_webp(6, 4))] {
+            let f = fit(&bytes, MAX_EDGE).unwrap();
+            assert!(matches!(f.bytes, Cow::Owned(_)), "{name}");
             assert_eq!(
                 (f.mime, f.source, f.scaled),
                 ("image/png", (6, 4), None),
+                "{name}"
+            );
+            assert_eq!(sniff(&f.bytes), Some(ImageFormat::Png), "{name}");
+        }
+    }
+
+    /// An over-limit still (GIF, WebP, or PNG) is downscaled and re-encoded
+    /// to fit the limit with its aspect ratio kept.
+    #[test]
+    fn over_limit_still_is_downscaled() {
+        for format in [ImageFormat::Gif, ImageFormat::WebP] {
+            let src = encoded(format, 400, 200, 9);
+            let f = fit(&src, 100).unwrap();
+            assert!(matches!(f.bytes, Cow::Owned(_)), "{format:?}");
+            assert_eq!(f.source, (400, 200), "{format:?}");
+            assert_eq!(f.scaled, Some((100, 50)), "{format:?}");
+            assert_eq!(f.mime, "image/png", "{format:?}");
+            assert_eq!(
+                image::load_from_memory(&f.bytes).unwrap().dimensions(),
+                (100, 50),
                 "{format:?}"
             );
-            assert_eq!(sniff(&f.bytes), Some(ImageFormat::Png));
         }
     }
 
@@ -857,10 +1136,11 @@ pub(crate) mod tests {
         assert_eq!(e, "image/gif would need 1525 MB to decode (limit 256 MB)");
     }
 
-    /// A JPEG 4×2 tagged EXIF orientation 6 (rotate 90° clockwise) comes out
-    /// upright, 2×4, re-encoded rather than passed through.
+    /// An under-limit JPEG with an EXIF orientation tag passes through
+    /// untransformed; when over limit and re-encoded, EXIF orientation is
+    /// applied so the output is upright.
     #[test]
-    fn exif_orientation_is_applied() {
+    fn exif_orientation_passthrough_and_downscale() {
         let jpg = encoded(ImageFormat::Jpeg, 4, 2, 200);
         let tiff: &[u8] = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         let mut app1 = vec![0xFF, 0xE1];
@@ -868,12 +1148,23 @@ pub(crate) mod tests {
         app1.extend_from_slice(b"Exif\0\0");
         app1.extend_from_slice(tiff);
         let rotated = [&jpg[..2], &app1, &jpg[2..]].concat();
+
+        // Under limit: exact original bytes, untouched.
         let f = fit(&rotated, MAX_EDGE).unwrap();
+        assert_eq!(f.source, (2, 4));
+        assert!(
+            matches!(f.bytes, Cow::Borrowed(_)),
+            "under limit passes through"
+        );
+        assert_eq!(&*f.bytes, rotated.as_slice());
+
+        // Over limit: re-encoded upright (4x2 rotated 90 CW = 2x4 -> scaled to 1x2).
+        let f = fit(&rotated, 2).unwrap();
         assert_eq!(f.source, (2, 4));
         assert!(matches!(f.bytes, Cow::Owned(_)), "re-encoded upright");
         assert_eq!(
             image::load_from_memory(&f.bytes).unwrap().dimensions(),
-            (2, 4)
+            (1, 2)
         );
     }
 
