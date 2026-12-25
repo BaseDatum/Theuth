@@ -1,0 +1,30 @@
+[package]
+name = "filetype"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Content-based file-type identification using Google Magika with infer/mime_guess fallback"
+
+[dependencies]
+infer = { workspace = true }
+magika = { workspace = true, optional = true }
+mime_guess = { workspace = true }
+parking_lot = { workspace = true, optional = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+flate2 = { workspace = true }
+png = { workspace = true }
+serde_json = { workspace = true }
+tar = { workspace = true }
+tempfile = "3"
+zip = { workspace = true, features = ["deflate"] }
+
+[features]
+default = ["magika"]
+magika = ["dep:magika", "dep:parking_lot"]
+
+[lints]
+workspace = true

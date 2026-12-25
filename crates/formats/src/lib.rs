@@ -470,12 +470,66 @@ impl Registry {
                 best = Some((score, f.as_ref()));
             }
         }
+        // Consult content-based identification (Magika / magic fallback) when
+        // no format achieved a strong extension-confirmed magic match, so a
+        // renamed or extensionless file (e.g. `.xlsx` or `.zip` named `.txt`)
+        // still routes to its true format.
+        let mut content_id: Option<filetype::FileIdentity> = None;
+        let confident_match = best
+            .is_some_and(|(s, f)| s >= 120 && !ext.is_empty() && f.info().extensions.contains(&ext.as_str()));
+        if !path.is_dir()
+            && !confident_match
+            && let Ok(id) = filetype::identify_path(path)
+            && id.is_known()
+        {
+            let mut cand_exts: Vec<&str> = Vec::new();
+            for e in &id.extensions {
+                if !e.is_empty() && !cand_exts.contains(&e.as_str()) {
+                    cand_exts.push(e.as_str());
+                }
+            }
+            if !id.label.is_empty() && !cand_exts.contains(&id.label.as_str()) {
+                cand_exts.push(id.label.as_str());
+            }
+            for cand_ext in cand_exts {
+                if cand_ext == ext {
+                    continue;
+                }
+                let probe = path.with_extension(cand_ext);
+                for f in &self.formats {
+                    let info = f.info();
+                    if info.id != id.label && !info.extensions.contains(&cand_ext) {
+                        continue;
+                    }
+                    let s = f.sniff(&probe, &head);
+                    if s == 0 {
+                        continue;
+                    }
+                    let score = u32::from(s.min(100)) + 40;
+                    if best.is_none_or(|(b, _)| score > b) {
+                        best = Some((score, f.as_ref()));
+                    }
+                }
+            }
+            content_id = Some(id);
+        }
         best.map(|(_, f)| f).ok_or_else(|| {
-            FmtError::Unsupported(format!(
-                "no registered format recognises {} (extension {:?}); pass `format` explicitly or call file_formats",
-                path.display(),
-                ext
-            ))
+            if let Some(id) = content_id {
+                FmtError::Unsupported(format!(
+                    "no registered format recognises {} (extension {:?}; content identified as {} [{}] via {}); pass `format` explicitly, call file_formats, or use read_file for documents/text",
+                    path.display(),
+                    ext,
+                    id.label,
+                    id.mime,
+                    id.method
+                ))
+            } else {
+                FmtError::Unsupported(format!(
+                    "no registered format recognises {} (extension {:?}); pass `format` explicitly or call file_formats",
+                    path.display(),
+                    ext
+                ))
+            }
         })
     }
 

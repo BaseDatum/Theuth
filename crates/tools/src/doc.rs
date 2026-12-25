@@ -268,6 +268,18 @@ pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Kind> {
         OleKind::Other => {}
     }
 
+    // 2b. Content-based identification via `filetype` (Magika / magic bytes): catches
+    //     documents/notebooks/emails under a wrong or missing extension (e.g. `.ipynb` or
+    //     `.pdf` named `.txt`). Never hijack plain `.txt` via extension-only fallback.
+    if !bytes.is_empty() {
+        let id = filetype::identify_bytes(bytes, path);
+        if id.method != filetype::Method::Extension
+            && let Some(kind) = doc_kind_from_label(&id.label)
+        {
+            return Some(kind);
+        }
+    }
+
     // 3. Explicit path extension fallback.
     if let Some(ext) = path
         .and_then(Path::extension)
@@ -289,6 +301,14 @@ fn detect_extension(ext: &str) -> Option<Kind> {
         "ipynb" => Some(Kind::Notebook),
         "csv" => None,
         other => Format::from_extension(other).map(Kind::Doc),
+    }
+}
+
+fn doc_kind_from_label(label: &str) -> Option<Kind> {
+    match label {
+        "pdf" | "docx" | "xlsx" | "xlsb" | "xls" | "pptx" | "doc" | "ppt" | "odt" | "ods"
+        | "odp" | "rtf" | "epub" | "eml" | "mbox" | "msg" | "ipynb" => detect_extension(label),
+        _ => None,
     }
 }
 

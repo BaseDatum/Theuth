@@ -59,6 +59,7 @@ monty-fs = { workspace = true }
 regex = { workspace = true }
 png = { workspace = true }
 base64 = { workspace = true }
+filetype = { workspace = true }
 mime_guess = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -92,6 +93,7 @@ voice = { workspace = true }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+filetype = { path = "../filetype", features = ["magika"] }
 figment = { workspace = true }
 wiremock = { workspace = true }
 tempfile = "3"

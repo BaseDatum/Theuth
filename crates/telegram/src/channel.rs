@@ -15,7 +15,7 @@ use agent::{
 };
 use artifact::ArtifactShown;
 use chat_common::{
-    extension_for, external_secret_notice, secret_notice, secret_shown_notice, sniff, unlock_notice,
+    extension_for, external_secret_notice, secret_notice, secret_shown_notice, unlock_notice,
 };
 use kameo::Actor;
 use kameo::actor::{ActorRef, Spawn};
@@ -3045,33 +3045,10 @@ fn file_name(a: &Media, remote: Option<&str>, mime: &str) -> String {
         .collect()
 }
 
-/// The declared MIME unless it is generic, then the magic-byte guess, then
-/// the extension of `hint` (09 §7.4).
+/// The declared MIME unless it is generic or a lying `text/plain` on a binary
+/// payload, resolved by content-based identification (`filetype`) then `hint` (09 §7.4).
 fn effective_mime(declared: &str, bytes: &[u8], hint: &str) -> String {
-    let base = declared
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let generic = matches!(
-        base.as_str(),
-        "" | "application/octet-stream" | "binary/octet-stream" | "application/binary"
-    );
-    if !generic {
-        return base;
-    }
-    if let Some(m) = sniff(bytes) {
-        return m.to_owned();
-    }
-    if let Some(m) = mime_guess::from_path(hint).first_raw() {
-        return m.to_owned();
-    }
-    if base.is_empty() {
-        "application/octet-stream".to_owned()
-    } else {
-        base
-    }
+    filetype::effective_mime(declared, bytes, (!hint.is_empty()).then_some(hint))
 }
 
 #[cfg(test)]
@@ -5009,6 +4986,53 @@ pub(crate) mod tests {
         let other = crate::sharing::tests::share("y", ShareState::Pending, None);
         g.chan.handle_event(Event::Share(other)).await;
         assert!(g.api.calls().is_empty(), "only the hub posts");
+    }
+
+    #[test]
+    fn effective_mime_detects_renamed_txt_pdf_and_zip() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF\n";
+        assert_eq!(
+            effective_mime("text/plain", pdf, "report.txt"),
+            "application/pdf",
+            "PDF named .txt with declared text/plain must resolve to application/pdf"
+        );
+        // Minimal valid ZIP
+        let mut zip_bytes = Vec::new();
+        zip_bytes.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00");
+        zip_bytes.extend_from_slice(&0xd8932aac_u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&5u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(b"a.txthi");
+        let cd_off = zip_bytes.len() as u32;
+        zip_bytes.extend_from_slice(b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00");
+        zip_bytes.extend_from_slice(&0xd8932aac_u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&5u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(b"a.txt");
+        let cd_len = zip_bytes.len() as u32 - cd_off;
+        zip_bytes.extend_from_slice(b"PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00");
+        zip_bytes.extend_from_slice(&cd_len.to_le_bytes());
+        zip_bytes.extend_from_slice(&cd_off.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            effective_mime("application/octet-stream", &zip_bytes, "bundle.txt"),
+            "application/zip",
+            "ZIP named .txt must resolve to application/zip"
+        );
+        assert_eq!(
+            effective_mime("text/plain", &zip_bytes, "bundle.txt"),
+            "application/zip",
+            "ZIP named .txt with declared text/plain must resolve to application/zip"
+        );
     }
 
     /// Tests that `register` the `"telegram"` actor take this (the kameo

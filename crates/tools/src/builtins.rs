@@ -126,6 +126,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "list_dir",
             "grep",
             "glob",
+            "file_identify",
             "edit",
             "move_text",
             "copy_text",

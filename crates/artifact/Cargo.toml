@@ -45,6 +45,7 @@ blake3 = { workspace = true }  # 199 P2: contact-file digests while streaming
 hex = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }
+filetype = { workspace = true }
 mime_guess = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
@@ -73,6 +74,7 @@ iroh-blobs = { workspace = true }
 mesh = { workspace = true }
 
 [dev-dependencies]
+filetype = { path = "../filetype", features = ["magika"] }
 figment = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }

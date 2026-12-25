@@ -1026,9 +1026,14 @@ impl DocReadAttachmentTool {
         }
 
         // 4. Other binary: return metadata.
-        let mime = mime_guess::from_path(&real)
-            .first_or_octet_stream()
-            .to_string();
+        let id = filetype::identify_bytes(&bytes, Some(&real));
+        let mime = if id.is_known() && id.mime != "inode/x-empty" {
+            id.mime
+        } else {
+            mime_guess::from_path(&real)
+                .first_or_octet_stream()
+                .to_string()
+        };
         let text = format!(
             "[doc_read_attachment {}: binary ({mime}), {}; not readable as image or text]",
             a.path,

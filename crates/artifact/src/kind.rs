@@ -71,7 +71,7 @@ pub fn mime(kind: Kind, name: &str) -> String {
         Kind::Csv => "text/csv",
         Kind::Html => "text/html",
         Kind::Svg => "image/svg+xml",
-        Kind::Pdf => "application/pdf",
+        Kind::Pdf => return "application/pdf".to_owned(),
         // `mime_guess` maps `.mmd` to a karaoke format; the diagram type wins.
         Kind::Mermaid => return "text/vnd.mermaid".to_owned(),
         Kind::Typst => return "text/x-typst".to_owned(),

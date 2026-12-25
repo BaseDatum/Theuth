@@ -8,6 +8,7 @@ description = "Engineering file-format framework: the Format trait, the Registry
 
 [dependencies]
 csv = { workspace = true }
+filetype = { workspace = true }
 png = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true }
@@ -15,6 +16,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+filetype = { path = "../filetype", features = ["magika"] }
 tempfile = "3"
 
 [lints]

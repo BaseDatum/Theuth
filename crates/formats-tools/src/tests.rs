@@ -320,3 +320,59 @@ fn schemas_name_the_required_fields() {
     assert_eq!(FileEditTool::RISK, Risk::Mutating);
     assert_eq!(FileRenderTool::RISK, Risk::ReadOnly);
 }
+
+#[cfg(all(feature = "formats-office", feature = "formats-archive"))]
+#[tokio::test]
+async fn file_inspect_routes_renamed_txt_xlsx_and_reports_renamed_txt_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let xlsx_path = dir.path().join("budget.xlsx");
+    let create_out = ErasedTool::call(
+        &crate::office::OfficeCreateTool,
+        json!({
+            "kind": "xlsx",
+            "path": xlsx_path,
+            "spec": {
+                "sheets": [{
+                    "name": "Q1",
+                    "rows": [["item", "amount"], ["widgets", 42]]
+                }]
+            }
+        }),
+        cx(dir.path()),
+    )
+    .await
+    .unwrap();
+    assert!(!create_out.is_error, "{}", create_out.content);
+
+    // Rename the real .xlsx to .txt: content-based detection must route to `xlsx`, not `archive`.
+    let renamed_xlsx = dir.path().join("budget.txt");
+    std::fs::rename(&xlsx_path, &renamed_xlsx).unwrap();
+
+    let reg = Arc::new(build_registry());
+    let tool = FileInspectTool { reg: reg.clone() };
+    let out = ErasedTool::call(&tool, json!({"path": renamed_xlsx}), cx(dir.path()))
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    let structured = out.structured.unwrap();
+    assert_eq!(
+        structured["format"], "xlsx",
+        "renamed .txt containing xlsx must route to xlsx, got: {structured}"
+    );
+
+    // A PDF renamed to .txt: no formats-* PDF handler is registered, so the error must identify it as PDF.
+    let renamed_pdf = dir.path().join("report.txt");
+    std::fs::write(
+        &renamed_pdf,
+        b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
+    let pdf_out = ErasedTool::call(&tool, json!({"path": renamed_pdf}), cx(dir.path()))
+        .await
+        .unwrap();
+    assert!(
+        pdf_out.content.to_ascii_lowercase().contains("pdf"),
+        "file_inspect on renamed .txt PDF should report detected pdf type, got: {}",
+        pdf_out.content
+    );
+}

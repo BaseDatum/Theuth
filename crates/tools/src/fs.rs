@@ -446,10 +446,7 @@ async fn read_binary(
             Ok(None) | Err(_) => {}
         }
     }
-    let guess = infer::get(bytes).map_or_else(
-        || "unknown type".to_owned(),
-        |t| format!("looks like {} (.{})", t.mime_type(), t.extension()),
-    );
+    let guess = format_binary_guess(&filetype::identify_bytes(bytes, Some(path)));
     let mut text = format!(
         "[read_file {shown}: binary, {size}; {guess}; entropy {:.2} bits/byte; first {} bytes as hex below]",
         entropy(&bytes[..bytes.len().min(4 << 20)]),
@@ -466,10 +463,7 @@ async fn read_binary(
 /// A binary that is not a file of its own (a decompressed stream): its type
 /// guess, entropy and a hex dump of the first 256 bytes, never lossy UTF-8.
 pub(crate) fn binary_head(bytes: &[u8]) -> String {
-    let guess = infer::get(bytes).map_or_else(
-        || "unknown type".to_owned(),
-        |t| format!("looks like {} (.{})", t.mime_type(), t.extension()),
-    );
+    let guess = format_binary_guess(&filetype::identify_bytes(bytes, None));
     format!(
         "binary, {}; {guess}; entropy {:.2} bits/byte; first {} bytes as hex:\n{}",
         platform::fmt::bytes(bytes.len() as u64),
@@ -477,6 +471,16 @@ pub(crate) fn binary_head(bytes: &[u8]) -> String {
         bytes.len().min(256),
         hex_dump(&bytes[..bytes.len().min(256)])
     )
+}
+
+fn format_binary_guess(id: &filetype::FileIdentity) -> String {
+    if !id.is_known() {
+        return "unknown type".to_owned();
+    }
+    match id.primary_extension() {
+        Some(ext) if !ext.is_empty() => format!("looks like {} (.{})", id.mime, ext),
+        _ => format!("looks like {} ({})", id.mime, id.label),
+    }
 }
 
 /// Shannon entropy of `bytes` in bits per byte (0 for empty).

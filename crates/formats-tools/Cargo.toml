@@ -125,6 +125,7 @@ all = [
 ]
 
 [dev-dependencies]
+filetype = { path = "../filetype", features = ["magika"] }
 rusqlite = "0.38"
 tempfile = "3"
 tokio-util = { workspace = true }

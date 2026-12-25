@@ -265,6 +265,11 @@ fn check_files(paths: &[PathBuf], max: u64) -> Result<Vec<OutboundFile>, String>
                     max >> 20
                 ));
             }
+            let mime = filetype::identify_path(p)
+                .ok()
+                .filter(|id| id.is_known() && id.mime != "inode/x-empty")
+                .map(|id| id.mime)
+                .unwrap_or_else(|| mime_guess::from_path(p).first_or_octet_stream().to_string());
             Ok(OutboundFile {
                 path: p.clone(),
                 name: p
@@ -272,7 +277,7 @@ fn check_files(paths: &[PathBuf], max: u64) -> Result<Vec<OutboundFile>, String>
                     .unwrap_or(p.as_os_str())
                     .to_string_lossy()
                     .into_owned(),
-                mime: mime_guess::from_path(p).first_or_octet_stream().to_string(),
+                mime,
                 bytes: meta.len(),
             })
         })
@@ -517,5 +522,59 @@ mod tests {
             texts[0]
         );
         assert!(texts[0].ends_with("}}}}\n```\n"), "{}", texts[0]);
+    }
+
+    #[test]
+    fn validate_files_identifies_renamed_txt_pdf_and_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("report.txt");
+        std::fs::write(
+            &pdf_path,
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF\n",
+        )
+        .unwrap();
+
+        let zip_path = dir.path().join("bundle.txt");
+        // Valid minimal empty ZIP (End of Central Directory record + local entry)
+        let mut zip_bytes = Vec::new();
+        // Local file header for "a.txt" with content "hi"
+        zip_bytes.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00");
+        zip_bytes.extend_from_slice(&0xd8932aac_u32.to_le_bytes()); // crc32("hi")
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes()); // comp size
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes()); // uncomp size
+        zip_bytes.extend_from_slice(&5u16.to_le_bytes()); // name len
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        zip_bytes.extend_from_slice(b"a.txthi");
+        let cd_off = zip_bytes.len() as u32;
+        // Central directory header
+        zip_bytes.extend_from_slice(b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00");
+        zip_bytes.extend_from_slice(&0xd8932aac_u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&2u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&5u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(b"a.txt");
+        let cd_len = zip_bytes.len() as u32 - cd_off;
+        // End of central directory
+        zip_bytes.extend_from_slice(b"PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00");
+        zip_bytes.extend_from_slice(&cd_len.to_le_bytes());
+        zip_bytes.extend_from_slice(&cd_off.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let files = check_files(&[pdf_path, zip_path], MAX_FILE).unwrap();
+        assert_eq!(
+            files[0].mime, "application/pdf",
+            "PDF named .txt must have MIME application/pdf"
+        );
+        assert_eq!(
+            files[1].mime, "application/zip",
+            "ZIP named .txt must have MIME application/zip"
+        );
     }
 }

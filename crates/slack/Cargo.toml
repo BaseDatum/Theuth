@@ -15,6 +15,7 @@ platform = { workspace = true }
 wire = { workspace = true }
 agent = { workspace = true }
 chat-common = { workspace = true }
+filetype = { workspace = true }
 a2a = { workspace = true }
 tools = { workspace = true }
 double = { workspace = true }
@@ -54,6 +55,7 @@ ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 chat-common = { workspace = true, features = ["3d"] }  # its tests render 3D previews on demand
+filetype = { path = "../filetype", features = ["magika"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -1639,7 +1639,7 @@ impl Channel {
                 .chars()
                 .map(|c| if c == '/' || c == '\\' { '_' } else { c })
                 .collect();
-            let mime = f
+            let declared_mime = f
                 .mimetype
                 .as_ref()
                 .map_or("application/octet-stream", |m| m.0.as_str());
@@ -1651,16 +1651,17 @@ impl Channel {
             };
             let saved = match self.api.download(url.as_str()).await {
                 Ok(bytes) => {
+                    let mime = filetype::effective_mime(declared_mime, &bytes, Some(&name));
                     let path = dir.join(format!("{ts}-{name}"));
                     tokio::fs::write(&path, &bytes)
                         .await
-                        .map(|()| (path, bytes.len()))
+                        .map(|()| (path, bytes.len(), mime))
                         .map_err(|e| e.to_string())
                 }
                 Err(e) => Err(e.to_string()),
             };
             match saved {
-                Ok((path, len)) => {
+                Ok((path, len, mime)) => {
                     if mime.starts_with("audio/") {
                         // 248 §5.4: the briefing intercept may have transcribed it already.
                         let kept = self.lock().heard.remove(ts);

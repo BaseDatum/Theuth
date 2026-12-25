@@ -23,6 +23,7 @@ tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 futures = { workspace = true }
+filetype = { workspace = true }
 mime_guess = { workspace = true }
 html-to-markdown-rs = { workspace = true }
 anyhow = { workspace = true }
@@ -50,6 +51,7 @@ hex = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+filetype = { path = "../filetype", features = ["magika"] }
 rcgen = { workspace = true }
 reqwest = { workspace = true }
 serde_yaml = { workspace = true }

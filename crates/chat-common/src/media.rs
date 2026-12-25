@@ -1,5 +1,7 @@
 //! Inbound attachment helpers: magic-byte MIME sniffing and the extension for a MIME.
 
+pub use filetype::effective_mime;
+
 /// The MIME of the formats chats send, from their magic bytes.
 #[must_use]
 pub fn sniff(b: &[u8]) -> Option<&'static str> {

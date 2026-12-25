@@ -72,10 +72,15 @@ pub(crate) async fn compose(from: &Address, draft: &Draft) -> MailResult<Compose
             || "attachment".to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let mime = mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_owned();
+        let id = filetype::identify_bytes(&bytes, Some(path));
+        let mime = if id.is_known() && id.mime != "inode/x-empty" {
+            id.mime
+        } else {
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .essence_str()
+                .to_owned()
+        };
         files.push((mime, name, bytes));
     }
     let build = |with_bcc: bool| -> MailResult<Vec<u8>> {

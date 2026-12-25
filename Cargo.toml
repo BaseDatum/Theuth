@@ -560,6 +560,8 @@ maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "8a6294
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
 # Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
+filetype = { path = "crates/filetype", default-features = false }
+magika = "2.0.0-rc.1"
 formats = { path = "crates/formats" }
 photocodecs = { path = "crates/photocodecs" }
 formats-tools = { path = "crates/formats-tools" }

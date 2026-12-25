@@ -17139,6 +17139,7 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
         let header = read_header(&path, 512)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let mime = mime_guess::from_path(&path).first_or_octet_stream();
+        let identified = filetype::identify_path(&path).ok();
 
         // 1. Raster images: supported → native image part; unsupported → pointer.
         if tools::images::sniff(&header).is_some() {
@@ -17177,7 +17178,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
         // 2. PDF: a native document part, whatever its size; a provider that
         //    refuses a large one answers with its own error.
-        if header.starts_with(b"%PDF") || mime == mime_guess::mime::APPLICATION_PDF {
+        if header.starts_with(b"%PDF")
+            || mime == mime_guess::mime::APPLICATION_PDF
+            || identified.as_ref().is_some_and(filetype::FileIdentity::is_pdf)
+        {
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
                 "application/pdf",
@@ -17188,7 +17192,28 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
         // 3. Rich documents and email (docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg) before
         //    archive checks so OOXML/ODF/EPUB ZIP containers are not mistaken for zip archives.
-        if looks_like_doc(&header, &path) {
+        let id_looks_doc = identified.as_ref().is_some_and(|id| {
+            matches!(
+                id.label.as_str(),
+                "docx"
+                    | "xlsx"
+                    | "xlsb"
+                    | "xls"
+                    | "pptx"
+                    | "doc"
+                    | "ppt"
+                    | "odt"
+                    | "ods"
+                    | "odp"
+                    | "rtf"
+                    | "epub"
+                    | "eml"
+                    | "mbox"
+                    | "msg"
+                    | "ipynb"
+            )
+        });
+        if id_looks_doc || looks_like_doc(&header, &path) {
             if file_len > tools::doc::MAX_BYTES as u64 {
                 if has_doc_extension(&path) || tools::doc::detect(&header, Some(&path)).is_some() {
                     let err = tools::doc::DocError::TooLarge {
@@ -17222,19 +17247,35 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
         }
 
         // 4. Archives: pointer only, checked before any UTF-8 sniff.
-        if is_archive(&path, &header, &mime) {
+        if is_archive(&path, &header, &mime)
+            || identified
+                .as_ref()
+                .is_some_and(filetype::FileIdentity::is_archive)
+        {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
         }
 
-        // 5. Text files (SVG, HTML, Markdown, JSON, YAML, source, or extensionless):
+        // 5. Text files (SVG, HTML, Markdown, JSON, YAML, source, extensionless, or
+        //    content-identified text under an unknown/binary extension like `.dat`):
         //    inline up to `tools::fs::MAX_BYTES` (64 KiB) when valid UTF-8 with no NUL.
-        if is_text_candidate(&path, &mime) && file_len <= tools::fs::MAX_BYTES as u64 {
+        let content_is_text = identified
+            .as_ref()
+            .is_some_and(|id| id.is_text && id.is_known() && id.method != filetype::Method::Extension);
+        if (is_text_candidate(&path, &mime) || content_is_text)
+            && file_len <= tools::fs::MAX_BYTES as u64
+        {
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             if bytes.len() <= tools::fs::MAX_BYTES
                 && !bytes.contains(&0)
                 && let Ok(body) = std::str::from_utf8(&bytes)
             {
-                let info = fence_info(&path);
+                let info = if !is_text_candidate(&path, &mime)
+                    && let Some(id) = identified.as_ref().filter(|i| i.is_text && i.label != "txt")
+                {
+                    id.label.clone()
+                } else {
+                    fence_info(&path)
+                };
                 return Ok(Action::Done(ContentPart::Text(format_inlined(
                     &path, &info, body,
                 ))));
@@ -23758,6 +23799,23 @@ mod tests {
         // Oversized text (> tools::fs::MAX_BYTES = 64 KiB) and NUL-containing text → pointer only.
         let big_md = dir.join("huge.md");
         std::fs::write(&big_md, "a".repeat(tools::fs::MAX_BYTES + 1)).unwrap();
+
+        // JSON named .dat (unknown binary-like extension): content detection must inline it as text!
+        let json_dat = dir.join("payload.dat");
+        std::fs::write(
+            &json_dat,
+            "{\n  \"service\": \"theuth\",\n  \"version\": 2,\n  \"enabled\": true,\n  \"items\": [\"alpha\", \"beta\", \"gamma\"]\n}\n",
+        )
+        .unwrap();
+        match attachment_part(&json_dat).await.unwrap() {
+            ContentPart::Text(s) => {
+                assert!(
+                    s.contains("```") && s.contains("\"service\": \"theuth\""),
+                    "JSON named .dat must be inlined as text via content detection, got: {s}"
+                );
+            }
+            other => panic!("expected inlined text part for JSON .dat, got {other:?}"),
+        }
         match attachment_part(&big_md).await.unwrap() {
             ContentPart::Text(s) => {
                 assert_eq!(s, format!("the user attached: {}", big_md.display()))

@@ -7225,6 +7225,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
         Arc::new(fs::ListDir),
         Arc::new(fs::Grep),
         Arc::new(glob::Glob),
+        Arc::new(crate::identify::FileIdentify),
         Arc::new(edit::Edit),
         Arc::new(crate::text::MoveText),
         Arc::new(crate::text::CopyText),

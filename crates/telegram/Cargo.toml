@@ -32,6 +32,7 @@ surface = { workspace = true }
 # no worker edits this file.
 markdown = { workspace = true }
 tasks = { workspace = true }
+filetype = { workspace = true }
 mime_guess = { workspace = true }
 # 210 §7.4 item 9: the owner's live-share message and `/share`.
 share = { workspace = true }
@@ -57,6 +58,7 @@ ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 chat-common = { workspace = true, features = ["3d"] }  # its tests render 3D previews on demand
+filetype = { path = "../filetype", features = ["magika"] }
 figment = { workspace = true }
 serde_yaml = { workspace = true }
 tempfile = "3"

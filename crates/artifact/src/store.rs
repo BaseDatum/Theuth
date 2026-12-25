@@ -1763,9 +1763,23 @@ impl State {
             group,
         } = input;
         // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes/header.
-        // An archive whose name does not say so (`blob.bin`, a bare `.gz` holding a tar) is one by magic.
+        // An archive, PDF, or image whose name lies or omits an extension (`blob.bin`, `report.txt`
+        // holding a PDF or zip) is promoted by content identification when showing a file from disk.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
+            (Kind::File | Kind::Text, None) => {
+                let sniffed = body.sniff_bytes();
+                let id = filetype::identify_bytes(sniffed, Some(Path::new(&name)));
+                if id.is_pdf() && sniffed.starts_with(b"%PDF-") {
+                    (Kind::Pdf, None)
+                } else if archive::by_content(&name, sniffed) || id.is_archive() {
+                    (Kind::Archive, None)
+                } else if id.is_image() && inline::raster_mime(sniffed).is_some() {
+                    (Kind::Image, None)
+                } else {
+                    sniff::demote(kind::of(&name), sniffed, kind::ext(&name).as_deref())
+                }
+            }
             (Kind::File, _) if archive::by_content(&name, body.sniff_bytes()) => {
                 (Kind::Archive, None)
             }
@@ -2085,6 +2099,22 @@ impl State {
             Kind::Image => inline::raster_mime(&sniff_head)
                 .map_or_else(|| kind::mime(kind, &name), str::to_owned),
             Kind::File if demoted.is_some() => "application/octet-stream".to_owned(),
+            Kind::Archive | Kind::File => {
+                let ext_mime = kind::mime(kind, &name);
+                if ext_mime == "application/octet-stream" {
+                    let id = filetype::identify_bytes(&sniff_head, Some(Path::new(&name)));
+                    if id.is_known()
+                        && id.mime != "application/octet-stream"
+                        && id.mime != "inode/x-empty"
+                    {
+                        id.mime
+                    } else {
+                        ext_mime
+                    }
+                } else {
+                    ext_mime
+                }
+            }
             _ => kind::mime(kind, &name),
         };
 
@@ -5868,5 +5898,43 @@ mod tests {
         let by = s.show(sess, "t4".into(), by_path(main)).await.unwrap();
         assert_eq!(by.artifact.kind, Kind::Typst);
         assert_eq!(by.artifact.pages, Some(1), "{:?}", by.receipt.typst);
+    }
+
+    #[tokio::test]
+    async fn show_renamed_txt_pdf_and_zip_routed_by_content() {
+        let (s, d) = open().await;
+        let sess = SessionId::new();
+
+        // A valid PDF renamed to .txt must be routed as Kind::Pdf / application/pdf.
+        let pdf_path = d.path().join("disguised_pdf.txt");
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n";
+        std::fs::write(&pdf_path, pdf_bytes).unwrap();
+        let shown_pdf = s.show(sess, "pdf1".into(), by_path(pdf_path)).await.unwrap();
+        assert_eq!(
+            shown_pdf.artifact.kind,
+            Kind::Pdf,
+            "PDF renamed to .txt must be stored as Kind::Pdf"
+        );
+        assert_eq!(shown_pdf.artifact.mime, "application/pdf");
+
+        // A valid ZIP renamed to .txt must be routed as Kind::Archive / application/zip.
+        let zip_path = d.path().join("disguised_zip.txt");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("hello.txt", opts).unwrap();
+            use std::io::Write as _;
+            zw.write_all(b"hello inside zip\n").unwrap();
+            zw.finish().unwrap();
+        }
+        let shown_zip = s.show(sess, "zip1".into(), by_path(zip_path)).await.unwrap();
+        assert_eq!(
+            shown_zip.artifact.kind,
+            Kind::Archive,
+            "ZIP renamed to .txt must be stored as Kind::Archive"
+        );
+        assert_eq!(shown_zip.artifact.mime, "application/zip");
     }
 }

@@ -55,6 +55,7 @@ pub mod fs;
 pub mod git;
 pub mod glob;
 pub mod guard_gate;
+pub mod identify;
 pub mod images;
 pub mod jobs;
 pub mod journal;
