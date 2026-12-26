@@ -472,6 +472,7 @@ export type DeckLiveState = {
   controlRuntime(op: RuntimeControlOp): Promise<void>
   approveScript(rev: number, expectedDigest: string, andStart?: boolean): Promise<ScriptRevision | null>
   rejectScript(rev: number, reason?: string): Promise<ScriptRevision | null>
+  reapplyTemplateScript?(template?: string): Promise<ScriptRevision | null>
   setTrust(trusted: boolean, reason?: string): Promise<DeckTrustState | null>
   resolveApproval(approved: boolean): Promise<void>
   sectionAdd(input: {
@@ -1077,6 +1078,31 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
     [api, client, deckId, qc],
   )
 
+  const reapplyTemplateScript = useCallback(
+    async (template = 'front-page'): Promise<ScriptRevision | null> => {
+      if (!client || !deckId) return null
+      const targetDeckId = deckId
+      try {
+        const apiWithReapply = api as
+          | (typeof api & {
+              deck_script_reapply_template?: (deck_id: string, template?: string | null) => Promise<ScriptRevision>
+            })
+          | null
+        const proposed = apiWithReapply?.deck_script_reapply_template
+          ? await apiWithReapply.deck_script_reapply_template(targetDeckId, template)
+          : await callDeck<ScriptRevision>(client, 'deck_script_reapply_template', [targetDeckId, template])
+        void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
+        void qc.invalidateQueries({ queryKey: decksKey })
+        notify('Front page script proposed — review and approve to start collecting')
+        return proposed
+      } catch (e) {
+        notify.error(e instanceof Error ? e.message : String(e))
+        return null
+      }
+    },
+    [api, client, deckId, qc],
+  )
+
   const setTrust = useCallback(
     async (trusted: boolean, reason?: string): Promise<DeckTrustState | null> => {
       if ((!api?.deck_trust_set && !client) || !deckId) return null
@@ -1432,6 +1458,7 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
     controlRuntime,
     approveScript,
     rejectScript,
+    reapplyTemplateScript,
     setTrust,
     resolveApproval,
     sectionAdd,

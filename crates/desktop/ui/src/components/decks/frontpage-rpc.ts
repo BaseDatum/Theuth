@@ -5,6 +5,7 @@
 import { type AttachRef, frontpageRef } from '@/lib/attach'
 import { parseFrontpageLink } from '@/lib/deep-links'
 import { type DeckRpcCallOutcome, type DeckRpcClientLike, isDeckRpcMethodSupported, isMethodNotFoundError } from './deck-rpc'
+import type { ScriptRevision } from './types'
 
 // ---- Wire shapes (design 249 §9.6) ---------------------------------------------------------------------------------
 
@@ -245,6 +246,31 @@ export async function deckLimitsSet(
   }
   try {
     const data = await client.call<Record<string, unknown>>(method, [params])
+    return { supported: true, data }
+  } catch (err) {
+    if (isMethodNotFoundError(err)) {
+      return { supported: false, reason: err instanceof Error ? err.message : `${method} not found` }
+    }
+    throw err
+  }
+}
+
+/**
+ * Re-propose a built-in template script (default `"front-page"`) on an existing Deck so a Deck
+ * without a local script can be reviewed, approved, and resumed on this engine.
+ */
+export async function deckScriptReapplyTemplate(
+  client: DeckRpcClientLike | null | undefined,
+  deckId: string,
+  template = 'front-page',
+): Promise<DeckRpcCallOutcome<ScriptRevision>> {
+  if (!client) return { supported: false, reason: 'RPC client unavailable' }
+  const method = 'deck_script_reapply_template'
+  if (!isDeckRpcMethodSupported(client, method)) {
+    return { supported: false, reason: `${method} is not supported by this engine` }
+  }
+  try {
+    const data = await client.call<ScriptRevision>(method, [deckId, template])
     return { supported: true, data }
   } catch (err) {
     if (isMethodNotFoundError(err)) {

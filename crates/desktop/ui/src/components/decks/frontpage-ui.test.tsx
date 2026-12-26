@@ -982,3 +982,174 @@ describe('T-817 front-page setup, live bind report, and fire-and-forget write_no
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+// ---- 8. No-script recovery banner & Re-apply front page script (T-889) ---------------------------------------------
+
+describe('T-889 no-script banner and front-page script re-apply', () => {
+  function makeNoScriptDetail(sections: DeckDetail['doc']['sections']): DeckDetail {
+    return {
+      doc: {
+        doc_id: DECK_ID,
+        title: 'My front page',
+        description: 'Personal front page written from your RSS feeds.',
+        layout: 'grid',
+        columns: 12,
+        focus: null,
+        script_ref: { active_rev: null, pending_rev: null, updated_at: 1700000000 },
+        sections,
+        archived_sections: [],
+      },
+      runtime: {
+        deck_id: DECK_ID,
+        session_id: 'sess-no-script',
+        state: 'stopped',
+        active_rev: null,
+        pending_rev: null,
+        run_epoch: 0,
+        step_count: 0,
+        stale: false,
+        consecutive_failures: 0,
+        checkout_alive: false,
+      },
+      active_script: null,
+      pending_script: null,
+    }
+  }
+
+  async function renderDeck(detail: DeckDetail, overrides: Partial<ReturnType<typeof makeStub>> = {}) {
+    const liveState = makeStub(detail, overrides)
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <TooltipProvider>
+            <DeckView deckId={DECK_ID} liveState={liveState} />
+          </TooltipProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+    await router.load()
+    const container = mount(<RouterProvider router={router} />)
+    await flush()
+    return { container, liveState }
+  }
+
+  test('shows no-script banner without front-page action for a generic deck with no active or pending script', async () => {
+    const detail = makeNoScriptDetail([
+      {
+        id: 's1',
+        alias: 's1',
+        kind: 'note',
+        title: 'Overview',
+        content: 'Plain markdown note',
+        col_span: 12,
+        archived: false,
+        rev: 1,
+        rank: 1,
+        created_at: 1700000000,
+        created_by: 'owner',
+        updated_at: 1700000000,
+        updated_by: 'owner',
+      },
+    ])
+    const { container } = await renderDeck(detail)
+    const banner = container.querySelector('[data-deck-no-script-banner]')
+    expect(banner).toBeTruthy()
+    expect(banner?.textContent).toContain('This deck has no script on this engine.')
+    expect(container.querySelector('[data-deck-reapply-frontpage-script]')).toBeNull()
+  })
+
+  test('shows Re-apply front page script action with pointer-coarse sizing and invokes reapplyTemplateScript', async () => {
+    const detail = makeNoScriptDetail([
+      {
+        id: 's1',
+        alias: 's1',
+        kind: 'note',
+        title: 'Masthead & lead',
+        content: '{{page.masthead_md}}\n\n{{page.lead_md}}',
+        col_span: 12,
+        archived: false,
+        rev: 1,
+        rank: 1,
+        created_at: 1700000000,
+        created_by: 'owner',
+        updated_at: 1700000000,
+        updated_by: 'owner',
+      },
+    ])
+    const reapplyTemplateScript = vi.fn(async () => ({
+      deck_id: DECK_ID,
+      rev: 1,
+      code: 'DECK_ID = "dk"',
+      code_sha256: 'abc',
+      revision_sha256: 'def',
+      declared_actions: [],
+      mode: 'oneshot' as const,
+      interval_secs: 1800,
+      status: 'pending_review' as const,
+      proposed_by: 'owner:test',
+      change_summary: 'Front page RSS template',
+      created_at: '2026-12-26T00:00:00Z',
+    }))
+
+    const { container } = await renderDeck(detail, { reapplyTemplateScript })
+    const banner = container.querySelector('[data-deck-no-script-banner]')
+    expect(banner).toBeTruthy()
+    expect(banner?.textContent).toContain('This deck has no script on this engine.')
+
+    const btn = container.querySelector<HTMLButtonElement>('[data-deck-reapply-frontpage-script]')
+    expect(btn).toBeTruthy()
+    expect(btn?.textContent).toContain('Re-apply front page script')
+    expect(btn?.className).toContain('pointer-coarse:min-h-11')
+
+    act(() => {
+      btn!.click()
+    })
+    await flush()
+
+    expect(reapplyTemplateScript).toHaveBeenCalledTimes(1)
+    expect(reapplyTemplateScript).toHaveBeenCalledWith('front-page')
+  })
+
+  test('hides no-script banner when a pending script or active_rev is present', async () => {
+    const withPending = makeNoScriptDetail([
+      {
+        id: 's1',
+        alias: 's1',
+        kind: 'note',
+        title: 'Masthead & lead',
+        content: '{{page.masthead_md}}',
+        col_span: 12,
+        archived: false,
+        rev: 1,
+        rank: 1,
+        created_at: 1700000000,
+        created_by: 'owner',
+        updated_at: 1700000000,
+        updated_by: 'owner',
+      },
+    ])
+    withPending.pending_script = {
+      deck_id: DECK_ID,
+      rev: 1,
+      code: 'async def collect(): pass',
+      code_sha256: 'abc',
+      revision_sha256: 'def',
+      declared_actions: [],
+      mode: 'oneshot',
+      interval_secs: 1800,
+      status: 'pending_review',
+      proposed_by: 'owner:test',
+      change_summary: 'Pending review',
+      created_at: '2026-12-26T00:00:00Z',
+    }
+    const { container: c1 } = await renderDeck(withPending)
+    expect(c1.querySelector('[data-deck-no-script-banner]')).toBeNull()
+    expect(c1.querySelector('[data-deck-pending-review]')).toBeTruthy()
+
+    const withActive = makeNoScriptDetail([])
+    withActive.runtime.active_rev = 1
+    const { container: c2 } = await renderDeck(withActive)
+    expect(c2.querySelector('[data-deck-no-script-banner]')).toBeNull()
+  })
+})

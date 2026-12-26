@@ -81,6 +81,7 @@ import { DeckModel3dSection, DeckSurfaceSection, lookupPath } from './DeckSurfac
 import { FrontPageSettingsPanel } from './FrontPageSettingsPanel'
 import {
   deckLimitsSet,
+  deckScriptReapplyTemplate,
   type FrontPageConfigData,
   type FrontPageFeedRow,
   type FrontPageModelPricing,
@@ -538,6 +539,25 @@ function extractFrontPageConfig(
         ? (cfg.last_import as FrontPageConfigData['last_import'])
         : null,
   }
+}
+
+/** Detect whether a Deck was created from the built-in `front-page` template, even when no local script or snapshot exists yet. */
+function isFrontPageTemplateDeck(
+  sections: DeckSection[],
+  frontpageConfig: FrontPageConfigData | null,
+): boolean {
+  if (frontpageConfig) return true
+  return sections.some((s) => {
+    if (s.kind === 'note') {
+      return /\{\{\s*(?:page\.(?:masthead_md|lead_md|stories_md|briefs_md|banner_md)|raw\.also_md)\b/.test(
+        s.content,
+      )
+    }
+    if (s.kind === 'json_render') {
+      return s.content.includes('"sources.table"') || s.content.includes('"write_now"')
+    }
+    return false
+  })
 }
 
 function SectionItem({
@@ -1014,6 +1034,7 @@ function DeckViewInner({
   const [newSpan, setNewSpan] = useState(6)
   const [newContent, setNewContent] = useState('')
   const [scriptActionBusy, setScriptActionBusy] = useState(false)
+  const [reapplyBusy, setReapplyBusy] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -1337,6 +1358,31 @@ function DeckViewInner({
       await state.rejectScript(activePendingReview.rev, 'rejected by owner')
     } finally {
       setScriptActionBusy(false)
+    }
+  }
+
+  const isFrontPageDeck = isFrontPageTemplateDeck(allSections, frontpageConfig)
+  const hasNoScriptOnEngine = !rt?.active_rev && !activePendingReview
+
+  const handleReapplyFrontPageScript = async () => {
+    if (embedded || reapplyBusy) return
+    setReapplyBusy(true)
+    try {
+      if (state.reapplyTemplateScript) {
+        await state.reapplyTemplateScript('front-page')
+      } else {
+        const res = await deckScriptReapplyTemplate(useConnection.getState().client, deckId, 'front-page')
+        if (!res.supported) {
+          notify.error(res.reason)
+          return
+        }
+        state.refetch()
+        notify('Front page script proposed — review and approve to start collecting')
+      }
+    } catch (e) {
+      notify.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      setReapplyBusy(false)
     }
   }
 
@@ -1856,6 +1902,51 @@ function DeckViewInner({
                 <ShieldCheck className="size-3.5" /> Enable Trust
               </Button>
             </div>
+          </div>
+        )}
+
+        {/* No-script recovery banner (when active_rev is null and no pending script exists on this engine) */}
+        {hasNoScriptOnEngine && (
+          <div
+            role="status"
+            data-deck-no-script-banner
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-xs"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 font-medium text-fg-primary">
+                <AlertTriangle className="size-4 shrink-0 text-warning" />
+                <span>This deck has no script on this engine.</span>
+              </div>
+              <p className="text-fg-secondary">
+                {isFrontPageDeck
+                  ? 'Re-apply the front page script to review, approve, and resume collecting.'
+                  : 'Open Script to inspect or propose a collector script for this engine.'}
+              </p>
+            </div>
+            {isFrontPageDeck &&
+              (embedded ? (
+                <Link
+                  to="/decks/$id"
+                  params={{ id: deckId }}
+                  search={preservedSearch}
+                  data-deck-no-script-open-full
+                  className="inline-flex items-center gap-1 rounded-md border border-warning/50 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-fg-primary hover:bg-background pointer-coarse:min-h-11"
+                >
+                  Open full Deck to re-apply script →
+                </Link>
+              ) : (
+                <Button
+                  size="sm"
+                  data-deck-reapply-frontpage-script
+                  disabled={reapplyBusy || isNonHome}
+                  title={nonHomeTitle}
+                  onClick={() => void handleReapplyFrontPageScript()}
+                  className="pointer-coarse:min-h-11"
+                >
+                  <RefreshCw className={cn('size-3.5', reapplyBusy && 'animate-spin')} />
+                  {reapplyBusy ? 'Re-applying…' : 'Re-apply front page script'}
+                </Button>
+              ))}
           </div>
         )}
 
