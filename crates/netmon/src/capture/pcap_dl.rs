@@ -173,7 +173,9 @@ struct PcapFns {
 }
 
 #[cfg(target_os = "windows")]
-use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::Foundation::FreeLibrary;
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 #[cfg(any(all(unix, not(target_os = "ios")), target_os = "windows"))]
 struct LibHandle {
