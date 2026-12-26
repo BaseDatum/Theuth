@@ -37,11 +37,11 @@ mkdir -p "$(dirname "$STRIPPED_OUT")" "$(dirname "$DEBUG_OUT")"
 "$OBJCOPY" --only-keep-debug "$UNSTRIPPED" "$DEBUG_OUT"
 chmod 0644 "$DEBUG_OUT"
 
-# 2. Strip a copy (never mutate `<unstripped-bin>`) and attach `.gnu_debuglink` (basename + CRC32).
+# 2. Strip into a separate file (never mutate `<unstripped-bin>`, and avoid copying the full
+# unstripped binary first) and attach `.gnu_debuglink` (basename + CRC32).
 TMP_OUT="${STRIPPED_OUT}.tmp.$$"
 trap 'rm -f "$TMP_OUT"' EXIT
-cp "$UNSTRIPPED" "$TMP_OUT"
-"$OBJCOPY" --strip-all "$TMP_OUT"
+"$OBJCOPY" --strip-all "$UNSTRIPPED" "$TMP_OUT"
 "$OBJCOPY" --add-gnu-debuglink="$DEBUG_OUT" "$TMP_OUT"
 chmod 0755 "$TMP_OUT"
 mv -f "$TMP_OUT" "$STRIPPED_OUT"

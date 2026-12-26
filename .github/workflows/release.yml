@@ -855,7 +855,26 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf             /usr/share/dotnet             /usr/local/lib/android             /opt/ghc             /opt/hostedtoolcache/CodeQL             /usr/share/swift             /usr/local/share/boost             /usr/local/share/chromium             /usr/local/graalvm             /usr/local/.ghcup || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/az \
+            /usr/lib/jvm \
+            /usr/share/miniconda \
+            /usr/local/julia* \
+            /usr/local/lib/node_modules \
+            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/node \
+            /usr/share/swift \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/local/graalvm \
+            /usr/local/.ghcup || true
+          sudo docker system prune -af || true
           df -h /
 
       - name: Configure swap space on Linux runner
@@ -867,12 +886,12 @@ jobs:
             sudo chmod 600 "$SWAP_FILE" && sudo mkswap "$SWAP_FILE" && sudo swapon "$SWAP_FILE"
           }
           if [[ ! -f "$SWAP_FILE" ]]; then
-            if (sudo fallocate -l 16G "$SWAP_FILE" && enable_swap) 2>/dev/null; then
-              echo "Enabled 16 GiB swap at $SWAP_FILE (fallocate)"
+            if (sudo fallocate -l 8G "$SWAP_FILE" && enable_swap) 2>/dev/null; then
+              echo "Enabled 8 GiB swap at $SWAP_FILE (fallocate)"
             else
               sudo rm -f "$SWAP_FILE" || true
-              if sudo dd if=/dev/zero of="$SWAP_FILE" bs=1M count=16384 status=none && enable_swap; then
-                echo "Enabled 16 GiB swap at $SWAP_FILE (dd)"
+              if sudo dd if=/dev/zero of="$SWAP_FILE" bs=1M count=8192 status=none && enable_swap; then
+                echo "Enabled 8 GiB swap at $SWAP_FILE (dd)"
               else
                 echo "::warning::Could not enable swapfile at $SWAP_FILE; continuing without extra swap"
                 sudo rm -f "$SWAP_FILE" || true
