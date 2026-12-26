@@ -90,14 +90,15 @@ fi
 echo "==> prerequisites"
 check_prereqs
 
-# Cap cargo's parallelism to the RAM: one rustc per 2.5 GiB of MemAvailable, never more than the
-# cores. The release build of the microsandbox crates (sandbox VMs, 79) peaks well above 1.5 GiB per
-# rustc, and 12 jobs on the 8 GiB build-A container tripped the OOM killer ("signal: 9, SIGKILL" on
-# `microsandbox (lib)`, 2026-10-03). CARGO_BUILD_JOBS set by the caller wins.
+# Cap cargo's parallelism to the RAM: one rustc per 6 GiB of MemAvailable, never more than the
+# cores. With `[profile.release]` `codegen-units = 1` and `debug = "line-tables-only"` (T-854),
+# concurrent workspace rustc processes peak above 4 GiB each; 4 jobs on 16 GiB hosted Linux
+# runners OOM-killed the runner daemon (`exit 143`) during the post-`agent` fan-out.
+# CARGO_BUILD_JOBS set by the caller wins.
 if [[ -z "${CARGO_BUILD_JOBS:-}" && -r /proc/meminfo ]]; then
   mem_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
   cores="$(nproc)"
-  jobs=$(( mem_kib / 2621440 ))
+  jobs=$(( mem_kib / 6291456 ))
   (( jobs > cores )) && jobs=$cores
   (( jobs < 1 )) && jobs=1
   if (( jobs < cores )); then
