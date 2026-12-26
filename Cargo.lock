@@ -7586,7 +7586,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "agent",
  "anstream",
@@ -25516,7 +25516,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -31183,7 +31183,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-call"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -31285,7 +31285,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -31337,7 +31337,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "block2",
  "hex",
@@ -31749,7 +31749,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "a2a",
  "agent",
@@ -31893,7 +31893,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-netcapd"
-version = "2.50.5"
+version = "2.50.6"
 dependencies = [
  "libc",
  "netcap-proto",
