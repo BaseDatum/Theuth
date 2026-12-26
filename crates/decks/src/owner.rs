@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent::repl::MontyPool;
@@ -565,11 +565,79 @@ enum OwnerCmd {
     Shutdown,
 }
 
+/// Structured outcome of checking whether a Deck document exists in `DocumentActor`.
+///
+/// Only [`Self::is_definitively_missing`] (`Deleted`, `NotFound`, `NotADeck`) authorizes
+/// destructive teardown of engine-local Deck state. Hub-lease refusals (`Forbidden` / `NotHub`)
+/// and transient actor/IPC/IO errors must never wipe SQLite rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeckCheckError {
+    /// Already tombstoned locally (`SharedDeckState::is_deleted`).
+    Deleted,
+    /// Document store definitively reported the Deck document does not exist.
+    NotFound(String),
+    /// Document store reported the document ID exists but is not a Deck.
+    NotADeck(String),
+    /// Hub lease not held or access refused (e.g. `DeckDocError::Forbidden("NotHub:...")`).
+    Forbidden(String),
+    /// Any transient actor, IPC, internal, or unexpected error.
+    Transient(String),
+}
+
+impl DeckCheckError {
+    pub(crate) fn is_definitively_missing(&self) -> bool {
+        matches!(self, Self::Deleted | Self::NotFound(_) | Self::NotADeck(_))
+    }
+}
+
+impl std::fmt::Display for DeckCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Deleted => write!(f, "deck has been deleted"),
+            Self::NotFound(m) => write!(f, "not found: {m}"),
+            Self::NotADeck(m) => write!(f, "not a deck: {m}"),
+            Self::Forbidden(m) => write!(f, "{m}"),
+            Self::Transient(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+pub(crate) fn classify_doc_send_err<M>(
+    err: kameo::error::SendError<M, DeckDocError>,
+) -> DeckCheckError {
+    match err {
+        kameo::error::SendError::HandlerError(DeckDocError::NotFound(m)) => {
+            DeckCheckError::NotFound(m)
+        }
+        kameo::error::SendError::HandlerError(DeckDocError::NotADeck(m)) => {
+            DeckCheckError::NotADeck(m)
+        }
+        kameo::error::SendError::HandlerError(DeckDocError::Forbidden(m)) => {
+            DeckCheckError::Forbidden(m)
+        }
+        kameo::error::SendError::HandlerError(other) => {
+            DeckCheckError::Transient(other.to_string())
+        }
+        other => DeckCheckError::Transient(format!("{other}")),
+    }
+}
+
+enum RecoveryOutcome {
+    CleanedUp,
+    Deferred,
+    Idle,
+    Resumed,
+}
+
 /// Top-level Kameo actor supervising all Deck owners, document operations, scripts, and subscriptions.
 pub struct DeckSupervisor {
     shared: SharedDeckState,
     pool: Option<Arc<MontyPool>>,
     owners: HashMap<String, mpsc::Sender<OwnerCmd>>,
+    /// Decks deferred during boot recovery due to `NotHub`/transient errors; retried on hub lease
+    /// settle or short backoff without wiping SQLite state.
+    pending_recovery: HashSet<String>,
+    recovery_retry_active: Arc<AtomicBool>,
 }
 
 impl kameo::Actor for DeckSupervisor {
@@ -626,6 +694,8 @@ impl DeckSupervisor {
             shared: shared.clone(),
             pool,
             owners: HashMap::new(),
+            pending_recovery: HashSet::new(),
+            recovery_retry_active: Arc::new(AtomicBool::new(false)),
         };
         (sup, shared)
     }
@@ -641,12 +711,25 @@ impl DeckSupervisor {
         Ok(arc)
     }
 
+    /// Verify the Deck document exists in `DocumentActor` (hub-gated) while preserving structured errors.
+    async fn verify_deck_exists_typed(
+        &self,
+        deck_id: &str,
+    ) -> Result<DeckDocSnapshot, DeckCheckError> {
+        if self.shared.is_deleted(deck_id) {
+            return Err(DeckCheckError::Deleted);
+        }
+        self.read_doc_typed(deck_id, Principal::Helper).await
+    }
+
     /// Verify the Deck document exists in `DocumentActor` before creating SQLite metadata or owners (229 H2).
     async fn verify_deck_exists(&self, deck_id: &str) -> Result<DeckDocSnapshot, String> {
-        if self.shared.is_deleted(deck_id) {
-            return Err(format!("deck `{deck_id}` has been deleted"));
-        }
-        self.read_doc(deck_id, Principal::Helper).await
+        self.verify_deck_exists_typed(deck_id)
+            .await
+            .map_err(|e| match e {
+                DeckCheckError::Deleted => format!("deck `{deck_id}` has been deleted"),
+                other => other.to_string(),
+            })
     }
 
     /// Enforce single authoritative home engine ownership (runtime execution is NOT CRDT-elected).
@@ -835,7 +918,11 @@ impl DeckSupervisor {
             .await;
     }
 
-    async fn read_doc(&self, deck_id: &str, by: Principal) -> Result<DeckDocSnapshot, String> {
+    async fn read_doc_typed(
+        &self,
+        deck_id: &str,
+        by: Principal,
+    ) -> Result<DeckDocSnapshot, DeckCheckError> {
         let reply = self
             .shared
             .document
@@ -846,16 +933,29 @@ impl DeckSupervisor {
             })
             .send()
             .await
-            .map_err(|e| format!("{e}"))?;
+            .map_err(classify_doc_send_err)?;
         match reply {
             DeckCallReply::Snapshot(s) => Ok(s),
-            _ => Err("unexpected reply from document actor".into()),
+            _ => Err(DeckCheckError::Transient(
+                "unexpected reply from document actor".into(),
+            )),
         }
     }
 
-    /// Replica-safe Deck snapshot + `meta.pin` read that serves from any engine's replicated local
-    /// store without tripping the hub/home write gate (`NotHub`).
-    async fn read_doc_mirror(&self, deck_id: &str) -> Result<DeckMirrorSnapshot, String> {
+    async fn read_doc(&self, deck_id: &str, by: Principal) -> Result<DeckDocSnapshot, String> {
+        self.read_doc_typed(deck_id, by)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Replica-safe Deck snapshot + `meta.pin` read preserving structured error classification.
+    async fn read_doc_mirror_typed(
+        &self,
+        deck_id: &str,
+    ) -> Result<DeckMirrorSnapshot, DeckCheckError> {
+        if self.shared.is_deleted(deck_id) {
+            return Err(DeckCheckError::Deleted);
+        }
         self.shared
             .document
             .ask(ReadDeckMirror {
@@ -863,7 +963,15 @@ impl DeckSupervisor {
             })
             .send()
             .await
-            .map_err(|e| format!("{e}"))
+            .map_err(classify_doc_send_err)
+    }
+
+    /// Replica-safe Deck snapshot + `meta.pin` read that serves from any engine's replicated local
+    /// store without tripping the hub/home write gate (`NotHub`).
+    async fn read_doc_mirror(&self, deck_id: &str) -> Result<DeckMirrorSnapshot, String> {
+        self.read_doc_mirror_typed(deck_id)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// One-time idempotent migration of a pre-replication `deck_meta` pin into the Deck Y.Doc's
@@ -3320,13 +3428,195 @@ impl Message<DeckDeletedMsg> for DeckSupervisor {
 #[derive(Clone, Debug)]
 pub struct RecoverEnabledDecksMsg;
 
+/// Re-run recovery only for decks previously deferred during boot due to `NotHub`/transient errors.
+#[derive(Clone, Debug)]
+pub struct RecoverPendingDecksMsg;
+
+impl DeckSupervisor {
+    async fn recover_one_deck(&mut self, rec: &DeckRecord, local_engine: &str) -> RecoveryOutcome {
+        // Prefer the replica-safe local mirror (`ReadDeckMirror`) for boot existence checks so a
+        // transient `NotHub` window at startup never misclassifies live Decks as deleted.
+        let mirror = match self.read_doc_mirror_typed(&rec.deck_id).await {
+            Ok(m) => m,
+            Err(err) if err.is_definitively_missing() => {
+                tracing::info!(
+                    deck = %rec.deck_id,
+                    reason = %err,
+                    "skipping recovery of deleted Deck and cleaning up orphaned state"
+                );
+                self.cleanup_deleted_deck(&rec.deck_id, String::new()).await;
+                self.pending_recovery.remove(&rec.deck_id);
+                return RecoveryOutcome::CleanedUp;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    deck = %rec.deck_id,
+                    error = %err,
+                    "deferring boot recovery for Deck after non-definitive lookup error; preserving state"
+                );
+                self.pending_recovery.insert(rec.deck_id.clone());
+                return RecoveryOutcome::Deferred;
+            }
+        };
+
+        // One-time idempotent migration of pre-replication `deck_meta` pins into the Deck
+        // Y.Doc's replicated `meta.pin` map so pins replicate across mesh engines.
+        if let Some(ref legacy_pin) = rec.pin
+            && matches!(mirror.pin_state, DeckPinState::Unset)
+        {
+            self.migrate_legacy_pin(&rec.deck_id, legacy_pin).await;
+        }
+        // Index every live Deck session on boot so approval routing and Deck-session guards
+        // work even before the first RPC or Start after restart.
+        self.shared.register_session(&rec.deck_id, rec.session_id);
+        if let Err(e) = self
+            .configure_deck_session(&rec.deck_id, rec.session_id)
+            .await
+        {
+            tracing::warn!(
+                deck = %rec.deck_id,
+                "failed to seat Deck session during boot recovery: {e}"
+            );
+        }
+
+        if rec
+            .home_engine_id
+            .as_deref()
+            .is_some_and(|home| home != local_engine)
+        {
+            tracing::info!(
+                deck = %rec.deck_id,
+                home = ?rec.home_engine_id,
+                local = %local_engine,
+                "skipping boot auto-resume on non-home engine"
+            );
+            self.pending_recovery.remove(&rec.deck_id);
+            return RecoveryOutcome::Idle;
+        }
+
+        if !(rec.stream_enabled || rec.schedule_enabled) || rec.active_rev.is_none() {
+            self.pending_recovery.remove(&rec.deck_id);
+            return RecoveryOutcome::Idle;
+        }
+        if self
+            .owners
+            .get(&rec.deck_id)
+            .is_some_and(|tx| !tx.is_closed())
+        {
+            self.pending_recovery.remove(&rec.deck_id);
+            return RecoveryOutcome::Idle;
+        }
+        if let Err(err) = self.shared.check_deck_project_active(&rec.deck_id).await {
+            tracing::info!(
+                deck = %rec.deck_id,
+                reason = %err,
+                "skipping boot auto-resume for Deck in archived project"
+            );
+            self.pending_recovery.remove(&rec.deck_id);
+            return RecoveryOutcome::Idle;
+        }
+        match self.shared.store.get_active_script(&rec.deck_id).await {
+            Ok(Some(script)) if script.status == ScriptStatus::Approved => {}
+            Ok(_) => {
+                self.pending_recovery.remove(&rec.deck_id);
+                return RecoveryOutcome::Idle;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    deck = %rec.deck_id,
+                    "refusing to auto-resume Deck with invalid script digest: {e:#}"
+                );
+                self.pending_recovery.remove(&rec.deck_id);
+                return RecoveryOutcome::Idle;
+            }
+        }
+
+        // Before resuming, confirm hub-gated access succeeds without ever deleting on NotHub/transient.
+        if let Err(err) = self.verify_deck_exists_typed(&rec.deck_id).await {
+            tracing::warn!(
+                deck = %rec.deck_id,
+                error = %err,
+                "deferring boot auto-resume for Deck until document hub settles; preserving state"
+            );
+            self.pending_recovery.insert(rec.deck_id.clone());
+            return RecoveryOutcome::Deferred;
+        }
+
+        match self.ensure_owner(&rec.deck_id).await {
+            Ok(tx) => {
+                let deck_id = rec.deck_id.clone();
+                tokio::spawn(async move {
+                    let (rtx, rrx) = oneshot::channel();
+                    if tx
+                        .send(OwnerCmd::Control {
+                            op: RuntimeControlOp::Start,
+                            reply: rtx,
+                        })
+                        .await
+                        .is_ok()
+                        && let Ok(Err(err)) = rrx.await
+                    {
+                        tracing::warn!(deck = %deck_id, "boot recovery start failed: {err}");
+                    }
+                });
+                self.pending_recovery.remove(&rec.deck_id);
+                RecoveryOutcome::Resumed
+            }
+            Err(e) => {
+                tracing::warn!(
+                    deck = %rec.deck_id,
+                    "boot recovery owner spawn failed (deferring): {e}"
+                );
+                self.pending_recovery.insert(rec.deck_id.clone());
+                RecoveryOutcome::Deferred
+            }
+        }
+    }
+
+    fn schedule_pending_recovery_retry(&self, me: ActorRef<Self>) {
+        if self.pending_recovery.is_empty() {
+            return;
+        }
+        if self
+            .recovery_retry_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let active = self.recovery_retry_active.clone();
+        let shutdown = self.shared.runtime.shutdown.clone();
+        tokio::spawn(async move {
+            struct ClearGuard(Arc<AtomicBool>);
+            impl Drop for ClearGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = ClearGuard(active);
+            const BACKOFF_MS: [u64; 5] = [250, 500, 1_000, 2_000, 4_000];
+            for delay_ms in BACKOFF_MS {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                }
+                match me.ask(RecoverPendingDecksMsg).send().await {
+                    Ok((_, 0)) => return,
+                    Ok(_) => continue,
+                    Err(_) => return,
+                }
+            }
+        });
+    }
+}
+
 impl Message<RecoverEnabledDecksMsg> for DeckSupervisor {
     type Reply = Result<usize, String>;
 
     async fn handle(
         &mut self,
         _: RecoverEnabledDecksMsg,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let records = self
             .shared
@@ -3337,96 +3627,60 @@ impl Message<RecoverEnabledDecksMsg> for DeckSupervisor {
         let local_engine = self.shared.local_engine_id();
         let mut resumed = 0usize;
         for rec in records {
-            if self.verify_deck_exists(&rec.deck_id).await.is_err() {
-                tracing::info!(
-                    deck = %rec.deck_id,
-                    "skipping recovery of deleted Deck and cleaning up orphaned state"
-                );
-                self.cleanup_deleted_deck(&rec.deck_id, String::new()).await;
-                continue;
+            if matches!(
+                self.recover_one_deck(&rec, &local_engine).await,
+                RecoveryOutcome::Resumed
+            ) {
+                resumed += 1;
             }
-            // One-time idempotent migration of pre-replication `deck_meta` pins into the Deck
-            // Y.Doc's replicated `meta.pin` map so pins replicate across mesh engines.
-            if let Some(ref legacy_pin) = rec.pin
-                && let Ok(mirror) = self.read_doc_mirror(&rec.deck_id).await
-                && matches!(mirror.pin_state, DeckPinState::Unset)
-            {
-                self.migrate_legacy_pin(&rec.deck_id, legacy_pin).await;
-            }
-            // Index every live Deck session on boot so approval routing and Deck-session guards
-            // work even before the first RPC or Start after restart.
-            self.shared.register_session(&rec.deck_id, rec.session_id);
-            if let Err(e) = self
-                .configure_deck_session(&rec.deck_id, rec.session_id)
-                .await
-            {
-                tracing::warn!(
-                    deck = %rec.deck_id,
-                    "failed to seat Deck session during boot recovery: {e}"
-                );
-            }
+        }
+        if !self.pending_recovery.is_empty() {
+            self.schedule_pending_recovery_retry(ctx.actor_ref().clone());
+        }
+        Ok(resumed)
+    }
+}
 
-            if rec
-                .home_engine_id
-                .as_deref()
-                .is_some_and(|home| home != local_engine)
-            {
-                tracing::info!(
-                    deck = %rec.deck_id,
-                    home = ?rec.home_engine_id,
-                    local = %local_engine,
-                    "skipping boot auto-resume on non-home engine"
-                );
-                continue;
-            }
+impl Message<RecoverPendingDecksMsg> for DeckSupervisor {
+    type Reply = Result<(usize, usize), String>;
 
-            if !(rec.stream_enabled || rec.schedule_enabled) || rec.active_rev.is_none() {
-                continue;
-            }
-            if let Err(err) = self.shared.check_deck_project_active(&rec.deck_id).await {
-                tracing::info!(
-                    deck = %rec.deck_id,
-                    reason = %err,
-                    "skipping boot auto-resume for Deck in archived project"
-                );
-                continue;
-            }
-            match self.shared.store.get_active_script(&rec.deck_id).await {
-                Ok(Some(script)) if script.status == ScriptStatus::Approved => {}
-                Ok(_) => continue,
+    async fn handle(
+        &mut self,
+        _: RecoverPendingDecksMsg,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.pending_recovery.is_empty() {
+            return Ok((0, 0));
+        }
+        let pending_ids: Vec<String> = self.pending_recovery.iter().cloned().collect();
+        let local_engine = self.shared.local_engine_id();
+        let mut resumed = 0usize;
+        for deck_id in pending_ids {
+            match self.shared.store.get_deck(&deck_id).await {
+                Ok(Some(rec)) => {
+                    if matches!(
+                        self.recover_one_deck(&rec, &local_engine).await,
+                        RecoveryOutcome::Resumed
+                    ) {
+                        resumed += 1;
+                    }
+                }
+                Ok(None) => {
+                    self.pending_recovery.remove(&deck_id);
+                }
                 Err(e) => {
                     tracing::warn!(
-                        deck = %rec.deck_id,
-                        "refusing to auto-resume Deck with invalid script digest: {e:#}"
+                        deck = %deck_id,
+                        "pending recovery store lookup failed: {e:#}"
                     );
-                    continue;
-                }
-            }
-            match self.ensure_owner(&rec.deck_id).await {
-                Ok(tx) => {
-                    let deck_id = rec.deck_id.clone();
-                    tokio::spawn(async move {
-                        let (rtx, rrx) = oneshot::channel();
-                        if tx
-                            .send(OwnerCmd::Control {
-                                op: RuntimeControlOp::Start,
-                                reply: rtx,
-                            })
-                            .await
-                            .is_ok()
-                            && let Ok(Err(err)) = rrx.await
-                        {
-                            tracing::warn!(deck = %deck_id, "boot recovery start failed: {err}");
-                        }
-                    });
-                    resumed += 1;
-                }
-                Err(e) => {
-                    tracing::warn!(deck = %rec.deck_id, "boot recovery owner spawn failed: {e}");
                 }
             }
         }
-        Ok(resumed)
+        let remaining = self.pending_recovery.len();
+        if remaining > 0 {
+            self.schedule_pending_recovery_retry(ctx.actor_ref().clone());
+        }
+        Ok((resumed, remaining))
     }
 }
 
@@ -4212,40 +4466,48 @@ pub struct ProposeScriptMsg {
     pub change_summary: String,
 }
 
-impl Message<ProposeScriptMsg> for DeckSupervisor {
-    type Reply = Result<ScriptRevision, String>;
-
-    async fn handle(
+impl DeckSupervisor {
+    #[allow(clippy::too_many_arguments)]
+    async fn propose_script_with_limits_inner(
         &mut self,
-        m: ProposeScriptMsg,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let doc = self.verify_deck_exists(&m.deck_id).await?;
-        self.shared.check_deck_project_active(&m.deck_id).await?;
-        validate_script_proposal(&m.code, &m.declared_actions, &m.triggers, &m.change_summary)
+        deck_id: &str,
+        code: String,
+        declared_actions: Vec<DeclaredAction>,
+        triggers: Vec<TriggerSpec>,
+        limits: Option<DeckInvokeLimits>,
+        mode: ScriptMode,
+        interval_secs: Option<u64>,
+        schedule_cron: Option<String>,
+        proposed_by: String,
+        change_summary: String,
+    ) -> Result<ScriptRevision, String> {
+        let doc = self.verify_deck_exists(deck_id).await?;
+        self.shared.check_deck_project_active(deck_id).await?;
+        validate_script_proposal(&code, &declared_actions, &triggers, &change_summary)
             .map_err(|e| format!("{e:#}"))?;
-        if let Some(expr) = m.schedule_cron.as_deref() {
+        if let Some(expr) = schedule_cron.as_deref() {
             croner::Cron::from_str(expr)
                 .map_err(|e| format!("invalid cron expression {expr:?}: {e}"))?;
         }
-        for a in &m.declared_actions {
+        for a in &declared_actions {
             jsonschema::validator_for(&a.schema)
                 .map_err(|e| format!("invalid JSON schema for action {:?}: {e}", a.name))?;
         }
-        verify_routines_exist(&m.triggers).await?;
+        verify_routines_exist(&triggers).await?;
         let outcome = self
             .shared
             .store
-            .propose_script_with_trust(
-                &m.deck_id,
-                m.code,
-                m.declared_actions,
-                m.triggers,
-                m.mode,
-                m.interval_secs,
-                m.schedule_cron,
-                m.proposed_by,
-                m.change_summary,
+            .propose_script_with_limits(
+                deck_id,
+                code,
+                declared_actions,
+                triggers,
+                limits,
+                mode,
+                interval_secs,
+                schedule_cron,
+                proposed_by,
+                change_summary,
             )
             .await
             .map_err(|e| format!("{e:#}"))?;
@@ -4255,22 +4517,22 @@ impl Message<ProposeScriptMsg> for DeckSupervisor {
             let _ = self
                 .shared
                 .store
-                .reset_trigger_states_for_deck(&m.deck_id)
+                .reset_trigger_states_for_deck(deck_id)
                 .await;
-            if let Some(entry) = self.shared.live_cache.lock().get_mut(&m.deck_id) {
+            if let Some(entry) = self.shared.live_cache.lock().get_mut(deck_id) {
                 entry.status.active_rev = Some(rev.rev);
                 entry.status.pending_rev = None;
                 entry.live_frame = None;
             }
-            self.mirror_script_ref(&m.deck_id).await;
+            self.mirror_script_ref(deck_id).await;
             let is_home = self
                 .shared
-                .resolve_deck_home(&m.deck_id)
+                .resolve_deck_home(deck_id)
                 .await
                 .map(|(_, _, h)| h)
                 .unwrap_or(false);
             if outcome.should_activate && is_home {
-                match self.ensure_owner(&m.deck_id).await {
+                match self.ensure_owner(deck_id).await {
                     Ok(tx) => {
                         let cmd = OwnerCmd::RevisionApproved {
                             script: rev.clone(),
@@ -4284,12 +4546,12 @@ impl Message<ProposeScriptMsg> for DeckSupervisor {
                     }
                     Err(e) => {
                         tracing::warn!(
-                            deck = %m.deck_id,
+                            deck = %deck_id,
                             "trusted auto-approved revision could not spawn owner: {e}"
                         );
                     }
                 }
-            } else if let Some(tx) = self.owners.get(&m.deck_id).cloned()
+            } else if let Some(tx) = self.owners.get(deck_id).cloned()
                 && !tx.is_closed()
             {
                 let cmd = OwnerCmd::RevisionApproved {
@@ -4301,25 +4563,108 @@ impl Message<ProposeScriptMsg> for DeckSupervisor {
                         let _ = tx.send(cmd).await;
                     });
                 }
-            } else if let Ok((st, _, _)) = self.get_runtime_snapshot(&m.deck_id).await {
+            } else if let Ok((st, _, _)) = self.get_runtime_snapshot(deck_id).await {
                 self.shared
                     .hub
-                    .broadcast(&m.deck_id, DeckRuntimeEvent::Status { status: st });
+                    .broadcast(deck_id, DeckRuntimeEvent::Status { status: st });
             }
         } else {
             // Update live_cache pending_rev immediately without blocking on DeckOwner.
-            if let Some(entry) = self.shared.live_cache.lock().get_mut(&m.deck_id) {
+            if let Some(entry) = self.shared.live_cache.lock().get_mut(deck_id) {
                 entry.status.pending_rev = Some(rev.rev);
             }
-            self.mirror_script_ref(&m.deck_id).await;
-            if let Ok((st, _, _)) = self.get_runtime_snapshot(&m.deck_id).await {
+            self.mirror_script_ref(deck_id).await;
+            if let Ok((st, _, _)) = self.get_runtime_snapshot(deck_id).await {
                 self.shared
                     .hub
-                    .broadcast(&m.deck_id, DeckRuntimeEvent::Status { status: st });
+                    .broadcast(deck_id, DeckRuntimeEvent::Status { status: st });
             }
         }
-        self.publish_changed(&m.deck_id, doc.title, false).await;
+        self.publish_changed(deck_id, doc.title, false).await;
         Ok(rev)
+    }
+}
+
+impl Message<ProposeScriptMsg> for DeckSupervisor {
+    type Reply = Result<ScriptRevision, String>;
+
+    async fn handle(
+        &mut self,
+        m: ProposeScriptMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.propose_script_with_limits_inner(
+            &m.deck_id,
+            m.code,
+            m.declared_actions,
+            m.triggers,
+            None,
+            m.mode,
+            m.interval_secs,
+            m.schedule_cron,
+            m.proposed_by,
+            m.change_summary,
+        )
+        .await
+    }
+}
+
+/// Re-propose a built-in template script (e.g. `"front-page"`) for an existing Deck,
+/// restoring its script code, declared actions, mode, interval, and default daily invoke limits.
+#[derive(Clone, Debug)]
+pub struct ReapplyTemplateScriptMsg {
+    pub deck_id: String,
+    pub template: String,
+    pub proposed_by: String,
+}
+
+impl Message<ReapplyTemplateScriptMsg> for DeckSupervisor {
+    type Reply = Result<ScriptRevision, String>;
+
+    async fn handle(
+        &mut self,
+        m: ReapplyTemplateScriptMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let doc = self.verify_deck_exists(&m.deck_id).await?;
+        let template = m.template.trim();
+        match template {
+            crate::frontpage_template::FRONT_PAGE_TEMPLATE_ID => {
+                let rec = self
+                    .shared
+                    .store
+                    .ensure_deck(&m.deck_id)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let local = self.shared.local_engine_id();
+                let _ = self
+                    .shared
+                    .store
+                    .set_home_if_unset(&m.deck_id, &local)
+                    .await;
+                self.shared.register_session(&m.deck_id, rec.session_id);
+                let title = if doc.title.trim().is_empty() {
+                    "My front page".to_owned()
+                } else {
+                    doc.title
+                };
+                let code = crate::frontpage_template::front_page_script(&m.deck_id, &title);
+                self.propose_script_with_limits_inner(
+                    &m.deck_id,
+                    code,
+                    crate::frontpage_template::front_page_declared_actions(),
+                    Vec::new(),
+                    Some(crate::frontpage_template::front_page_default_limits()),
+                    crate::frontpage_template::FRONT_PAGE_DEFAULT_MODE,
+                    Some(crate::frontpage_template::FRONT_PAGE_DEFAULT_INTERVAL_SECS),
+                    None,
+                    m.proposed_by,
+                    crate::frontpage_template::FRONT_PAGE_CHANGE_SUMMARY.into(),
+                )
+                .await
+            }
+            other => Err(format!("unsupported deck template `{other}`")),
+        }
     }
 }
 
@@ -5835,6 +6180,37 @@ impl Message<DocumentChanged> for DeckApprovalWatcher {
                     })
                     .send()
                     .await;
+            }
+        }
+    }
+}
+
+impl Message<::mesh::MeshEvent> for DeckApprovalWatcher {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        ev: ::mesh::MeshEvent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if let ::mesh::MeshEvent::Lease(lease) = ev {
+            let local = self.shared.local_engine_id();
+            let is_hub = lease
+                .holder
+                .as_ref()
+                .is_some_and(|holder| holder.0 == local);
+            if is_hub && let Some(ref sup) = self.supervisor {
+                let sup = sup.clone();
+                let shutdown = self.shared.runtime.shutdown.clone();
+                tokio::spawn(async move {
+                    // Yield briefly so DocumentActor processes the same MeshEvent::Lease
+                    // and runs sync_hub() before pending deck recovery runs.
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                    let _ = sup.ask(RecoverPendingDecksMsg).send().await;
+                });
             }
         }
     }

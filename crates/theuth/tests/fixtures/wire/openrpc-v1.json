@@ -214090,6 +214090,45 @@
       "x-theuth-owner": "decks"
     },
     {
+      "name": "deck_script_reapply_template",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "template",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.ScriptRevision"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.ScriptRevision"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
       "name": "deck_script_reject",
       "paramStructure": "by-position",
       "params": [

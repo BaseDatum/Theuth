@@ -31,11 +31,11 @@ use crate::owner::{
     ApproveScriptMsg, ArchivedPurgeMsg, CreateDeckMsg, DECKS_ACTOR, DeckSupervisor,
     FocusSectionMsg, FrontpageGetMsg, FrontpageSearchMsg, GetDeck, GetLocalEngineIdMsg,
     GetMeshStatusMsg, GetSnapshotMsg, IngestSourceEventMsg, InteractMsg, ListDecks,
-    ListSnapshotsMsg, MoveHomeMsg, PinSetMsg, ProposeScriptMsg, ReadScriptMsg, RegisterSourceMsg,
-    RejectScriptMsg, RuntimeControlMsg, ScheduleSetMsg, ScriptCheckMsg, SectionAddMsg,
-    SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
-    SetDeckTrustMsg, SetLimitsMsg, SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR,
-    UnregisterSourceMsg,
+    ListSnapshotsMsg, MoveHomeMsg, PinSetMsg, ProposeScriptMsg, ReadScriptMsg,
+    ReapplyTemplateScriptMsg, RegisterSourceMsg, RejectScriptMsg, RuntimeControlMsg,
+    ScheduleSetMsg, ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg,
+    SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg, SetDeckTrustMsg, SetLimitsMsg,
+    SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR, UnregisterSourceMsg,
 };
 use crate::render::{DeckRenderAnswer, DeckRenderId};
 
@@ -311,6 +311,16 @@ pub trait DecksApi {
         schedule_cron: Option<String>,
         change_summary: Option<String>,
         triggers: Option<Vec<TriggerSpec>>,
+    ) -> RpcResult<ScriptRevision>;
+
+    /// Re-propose a built-in template script (e.g. `"front-page"`) for an existing Deck,
+    /// preserving its sections while restoring the template's declared actions, mode, interval,
+    /// and default daily invoke limits.
+    #[method(name = "deck_script_reapply_template", with_extensions)]
+    async fn deck_script_reapply_template(
+        &self,
+        deck_id: String,
+        template: Option<String>,
     ) -> RpcResult<ScriptRevision>;
 
     /// Owner approval gate: approve a `pending_review` script revision matching `expected_digest`
@@ -761,6 +771,27 @@ impl DecksApiServer for Server {
                 schedule_cron,
                 proposed_by: caller_id,
                 change_summary: change_summary.unwrap_or_else(|| "proposed script revision".into()),
+            })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn deck_script_reapply_template(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        template: Option<String>,
+    ) -> RpcResult<ScriptRevision> {
+        let (caller_id, _) = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(ReapplyTemplateScriptMsg {
+                deck_id,
+                template: template.unwrap_or_else(|| {
+                    crate::frontpage_template::FRONT_PAGE_TEMPLATE_ID.to_owned()
+                }),
+                proposed_by: caller_id,
             })
             .send()
             .await

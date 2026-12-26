@@ -2217,10 +2217,18 @@ impl Message<ReadDeckMirror> for DocumentActor {
                 pin_state: read_pin(&o.doc),
             });
         }
-        let loaded = self
-            .store
-            .load(&m.doc)
-            .map_err(|e| DeckDocError::NotFound(format!("{e:#}")))?;
+        let loaded = self.store.load(&m.doc).map_err(|e| {
+            let is_not_found = e.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            });
+            if is_not_found {
+                DeckDocError::NotFound(format!("{e:#}"))
+            } else {
+                DeckDocError::Internal(format!("{e:#}"))
+            }
+        })?;
         if loaded.meta.kind != DocKind::Deck {
             return Err(DeckDocError::NotADeck(format!(
                 "{} is a {}, not a deck",
@@ -4936,5 +4944,48 @@ mod tests {
             .unwrap();
         assert_eq!(b_after_unpin.pin_state, DeckPinState::Unpinned);
         assert!(env_b.actor.ask(ListPinnedDecks).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_deck_mirror_classifies_not_found_vs_internal() {
+        let env = test_env().await;
+
+        // Truly absent document -> DeckDocError::NotFound.
+        let missing = env
+            .actor
+            .ask(ReadDeckMirror {
+                doc: DocId("dk-does-not-exist".into()),
+            })
+            .send()
+            .await;
+        assert!(
+            matches!(
+                missing,
+                Err(kameo::error::SendError::HandlerError(
+                    DeckDocError::NotFound(_)
+                ))
+            ),
+            "expected NotFound for missing doc, got {missing:?}"
+        );
+
+        // Corrupt meta.json on disk -> DeckDocError::Internal (NOT NotFound).
+        let corrupt_id = DocId("dk-corrupt-meta".into());
+        let doc_dir = env.store.root().join(corrupt_id.as_str());
+        std::fs::create_dir_all(&doc_dir).unwrap();
+        std::fs::write(doc_dir.join("meta.json"), b"{not valid json").unwrap();
+        let corrupt = env
+            .actor
+            .ask(ReadDeckMirror { doc: corrupt_id })
+            .send()
+            .await;
+        assert!(
+            matches!(
+                corrupt,
+                Err(kameo::error::SendError::HandlerError(
+                    DeckDocError::Internal(_)
+                ))
+            ),
+            "expected Internal (not NotFound) for corrupt meta.json, got {corrupt:?}"
+        );
     }
 }

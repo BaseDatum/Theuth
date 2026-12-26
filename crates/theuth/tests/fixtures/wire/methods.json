@@ -230,6 +230,7 @@
   "deck_script_check",
   "deck_script_propose",
   "deck_script_read",
+  "deck_script_reapply_template",
   "deck_script_reject",
   "deck_section_add",
   "deck_section_archive",

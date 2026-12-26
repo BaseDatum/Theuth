@@ -179,6 +179,8 @@ impl ::runtime::Plugin for DecksPlugin {
             .await;
         rt.subscribe::<DeckApprovalWatcher, document::DocumentChanged>(&watcher)
             .await;
+        rt.subscribe::<DeckApprovalWatcher, ::mesh::MeshEvent>(&watcher)
+            .await;
         tools::register_with_article_reader(&registry, actor.clone(), rt.clone(), article_reader)
             .await;
 
@@ -353,6 +355,8 @@ mod tests {
         rt.subscribe::<DeckApprovalWatcher, ApprovalResolved>(&watcher)
             .await;
         rt.subscribe::<DeckApprovalWatcher, document::DocumentChanged>(&watcher)
+            .await;
+        rt.subscribe::<DeckApprovalWatcher, ::mesh::MeshEvent>(&watcher)
             .await;
         // Let bus registration settle.
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3115,6 +3119,151 @@ async def on_step():
         let _ = sup2
             .ask(RuntimeControlMsg {
                 deck_id: deck_enabled,
+                op: RuntimeControlOp::Stop,
+            })
+            .send()
+            .await;
+    }
+
+    #[tokio::test]
+    async fn boot_recovery_resumes_deferred_deck_when_hub_lease_settles() {
+        let h = setup_harness().await;
+        h.shared.set_local_engine_id("engine-a".into());
+        let deck_id = new_deck(&h, "Deferred Resume").await;
+
+        let script = r#"
+ticks = 0
+async def on_start(last_state):
+    global ticks
+    if isinstance(last_state, dict):
+        ticks = int(last_state.get("ticks", 0))
+
+async def on_step():
+    global ticks
+    ticks += 1
+    deck_emit({"ticks": ticks}, durable=True)
+    deck_sleep(0.2)
+"#;
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: script.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Streaming,
+                interval_secs: Some(1),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "deferred boot".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        h.shared
+            .store
+            .set_stream_enabled(&deck_id, true)
+            .await
+            .unwrap();
+
+        // Simulate engine restart while another engine briefly holds the hub lease.
+        h.doc_actor
+            .tell(document::hub::SelfId(::mesh::EngineId("engine-a".into())))
+            .await
+            .unwrap();
+        h.doc_actor
+            .tell(::mesh::MeshEvent::Lease(::mesh::LeaseState {
+                holder: Some(::mesh::EngineId("engine-b".into())),
+                since_ms: 0,
+                reason: "boot_window".into(),
+            }))
+            .await
+            .unwrap();
+
+        let store2 = DeckStore::open(&h.rt.data_dir).await.unwrap();
+        let pool2 = agent::repl::test_pool(2).await.unwrap();
+        let (sup2_inst, shared2) = DeckSupervisor::new(
+            store2,
+            h.rt.clone(),
+            h.doc_actor.clone(),
+            h.registry.clone(),
+            Some(pool2),
+        );
+        shared2.set_local_engine_id("engine-a".into());
+        let sup2 = DeckSupervisor::spawn(sup2_inst);
+        let watcher2 = DeckApprovalWatcher::spawn(DeckApprovalWatcher::with_supervisor(
+            shared2.clone(),
+            sup2.clone(),
+        ));
+        h.rt.subscribe::<DeckApprovalWatcher, ::mesh::MeshEvent>(&watcher2)
+            .await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let recovered_during_not_hub = sup2
+            .ask(crate::owner::RecoverEnabledDecksMsg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(recovered_during_not_hub, 0);
+        assert!(
+            shared2
+                .store
+                .get_active_script(&deck_id)
+                .await
+                .unwrap()
+                .is_some(),
+            "script must stay intact during NotHub boot window"
+        );
+
+        // Hub lease now settles on engine-a: notify DocumentActor and publish MeshEvent::Lease.
+        let settled_lease = ::mesh::LeaseState {
+            holder: Some(::mesh::EngineId("engine-a".into())),
+            since_ms: 1,
+            reason: "lease_acquired".into(),
+        };
+        h.doc_actor
+            .tell(::mesh::MeshEvent::Lease(settled_lease.clone()))
+            .await
+            .unwrap();
+        h.rt.publish(::mesh::MeshEvent::Lease(settled_lease)).await;
+
+        let mut resumed_streaming = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(det) = sup2
+                .ask(GetDeck {
+                    deck_id: deck_id.clone(),
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                && matches!(
+                    det.runtime.state,
+                    RuntimeState::Streaming | RuntimeState::Starting
+                )
+            {
+                resumed_streaming = true;
+                break;
+            }
+        }
+        assert!(
+            resumed_streaming,
+            "deferred deck should auto-resume once hub lease settles"
+        );
+
+        let _ = sup2
+            .ask(RuntimeControlMsg {
+                deck_id,
                 op: RuntimeControlOp::Stop,
             })
             .send()
@@ -9549,6 +9698,7 @@ mod unit_tests {
             "deck_pin_set",
             "deck_schedule_set",
             "deck_script_check",
+            "deck_script_reapply_template",
             "deck_section_delete",
             "deck_archived_purge",
             "deck_runtime_control",
@@ -9560,5 +9710,495 @@ mod unit_tests {
                 "missing RPC descriptor `{expected}` in {names:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod boot_recovery_tests {
+    use ::runtime::Runtime;
+    use ::tools::{Approval, ToolRegistry};
+    use document::{DocumentActor, Principal};
+    use kameo::actor::{ActorRef, Spawn};
+    use serde_json::json;
+
+    use super::{TEST_LOCK, evict_actor};
+    use crate::frontpage_template::{
+        FRONT_PAGE_DEFAULT_INTERVAL_SECS, FRONT_PAGE_DEFAULT_MODE, FRONT_PAGE_TEMPLATE_ID,
+        front_page_declared_actions, front_page_default_limits, front_page_script,
+    };
+    use crate::model::{DeckSnapshot, ScriptMode, ScriptStatus};
+    use crate::owner::{
+        ApproveScriptMsg, CreateDeckMsg, DeckCheckError, DeckSupervisor, GetDeck, ProposeScriptMsg,
+        ReapplyTemplateScriptMsg, RecoverEnabledDecksMsg, RecoverPendingDecksMsg,
+    };
+    use crate::store::DeckStore;
+
+    struct RecoveryHarness {
+        _tmp: tempfile::TempDir,
+        rt: Runtime,
+        doc_actor: ActorRef<DocumentActor>,
+        deck_store: DeckStore,
+        sup: ActorRef<DeckSupervisor>,
+    }
+
+    impl RecoveryHarness {
+        async fn spawn(engine_id: &str) -> Self {
+            evict_actor::<ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+            evict_actor::<Approval>(::tools::APPROVAL_ACTOR).await;
+            evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+            evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
+
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let data_dir = tmp.path().join("data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data_dir.clone());
+            let registry = ::tools::registry::start(&rt).await.unwrap();
+            let doc_store = document::store::Store::open(&data_dir).await.unwrap();
+            let (ev_tx, _ev_rx) = tokio::sync::mpsc::unbounded_channel();
+            let helper = document::helper::Helper::new(ev_tx, rt.shutdown.clone());
+            let doc_actor = DocumentActor::spawn(DocumentActor::new(
+                doc_store,
+                helper,
+                document::DocumentsConfig::default(),
+                rt.clone(),
+            ));
+            let deck_store = DeckStore::open(&data_dir).await.unwrap();
+            let (sup_inst, shared) = DeckSupervisor::new(
+                deck_store.clone(),
+                rt.clone(),
+                doc_actor.clone(),
+                registry,
+                None,
+            );
+            shared.set_local_engine_id(engine_id.to_owned());
+            let sup = DeckSupervisor::spawn(sup_inst);
+            Self {
+                _tmp: tmp,
+                rt,
+                doc_actor,
+                deck_store,
+                sup,
+            }
+        }
+
+        async fn populate_deck_state(&self, deck_id: &str) -> u64 {
+            let rev = self
+                .sup
+                .ask(ProposeScriptMsg {
+                    deck_id: deck_id.to_owned(),
+                    code: "async def collect():\n    deck_emit({'ok': True}, durable=True)\n"
+                        .into(),
+                    declared_actions: vec![],
+                    triggers: vec![],
+                    mode: ScriptMode::Oneshot,
+                    interval_secs: Some(60),
+                    schedule_cron: None,
+                    proposed_by: "owner:test".into(),
+                    change_summary: "initial".into(),
+                })
+                .send()
+                .await
+                .unwrap();
+            self.sup
+                .ask(ApproveScriptMsg {
+                    deck_id: deck_id.to_owned(),
+                    rev: rev.rev,
+                    expected_digest: rev.revision_sha256.clone(),
+                    approved_by: "owner:test".into(),
+                })
+                .send()
+                .await
+                .unwrap();
+            self.deck_store
+                .set_stream_enabled(deck_id, true)
+                .await
+                .unwrap();
+            self.deck_store
+                .save_snapshot(&DeckSnapshot {
+                    snapshot_id: format!("snap-{deck_id}"),
+                    deck_id: deck_id.to_owned(),
+                    script_rev: rev.rev,
+                    run_epoch: 1,
+                    seq: 1,
+                    data: json!({"ok": true}),
+                    section: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                })
+                .await
+                .unwrap();
+            self.deck_store
+                .save_checkpoint(
+                    deck_id,
+                    rev.rev,
+                    &rev.code_sha256,
+                    Some(&json!({"cursor": 42})),
+                    None,
+                )
+                .await
+                .unwrap();
+            self.deck_store
+                .set_trust(deck_id, true, "owner:test", Some("test trust".into()))
+                .await
+                .unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
+            sqlx::query(
+                "INSERT INTO fp_editions (deck_id, edition_n, at, model, cost_usd, created_at)
+                 VALUES (?1, 1, ?2, 'test-model', 0.01, ?3)",
+            )
+            .bind(deck_id)
+            .bind(&now)
+            .bind(&now)
+            .execute(self.deck_store.pool())
+            .await
+            .unwrap();
+            rev.rev
+        }
+
+        async fn fp_edition_count(&self, deck_id: &str) -> i64 {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fp_editions WHERE deck_id = ?1")
+                .bind(deck_id)
+                .fetch_one(self.deck_store.pool())
+                .await
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn deck_check_error_only_treats_not_found_and_not_a_deck_as_definitively_missing() {
+        assert!(DeckCheckError::Deleted.is_definitively_missing());
+        assert!(DeckCheckError::NotFound("missing".into()).is_definitively_missing());
+        assert!(DeckCheckError::NotADeck("is note".into()).is_definitively_missing());
+        assert!(!DeckCheckError::Forbidden("NotHub:engine-b".into()).is_definitively_missing());
+        assert!(!DeckCheckError::Forbidden("not_member".into()).is_definitively_missing());
+        assert!(!DeckCheckError::Transient("actor stopped".into()).is_definitively_missing());
+    }
+
+    #[tokio::test]
+    async fn boot_recovery_not_hub_preserves_store_rows_and_defers_resume() {
+        let _guard = TEST_LOCK.lock().await;
+        let h = RecoveryHarness::spawn("engine-a").await;
+        let detail = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Survives NotHub".into()),
+                description: None,
+                example: false,
+                template: None,
+                project: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = detail.doc.doc_id;
+        let rev = h.populate_deck_state(&deck_id).await;
+
+        // Put DocumentActor into non-hub state (`another engine holds the hub lease`).
+        h.doc_actor
+            .tell(document::hub::SelfId(::mesh::EngineId("engine-a".into())))
+            .await
+            .unwrap();
+        h.doc_actor
+            .tell(::mesh::MeshEvent::Lease(::mesh::LeaseState {
+                holder: Some(::mesh::EngineId("engine-b".into())),
+                since_ms: 0,
+                reason: "test_other_hub".into(),
+            }))
+            .await
+            .unwrap();
+
+        // Confirm hub-gated DeckCall indeed returns Forbidden("NotHub:...").
+        let probe = h
+            .doc_actor
+            .ask(document::deck::DeckCall {
+                doc: document::DocId(deck_id.clone()),
+                by: Principal::Helper,
+                op: document::deck::DeckOp::Read,
+            })
+            .send()
+            .await;
+        assert!(
+            matches!(
+                probe,
+                Err(kameo::error::SendError::HandlerError(
+                    document::deck::DeckDocError::Forbidden(ref s)
+                )) if s.starts_with("NotHub:")
+            ),
+            "expected NotHub error from DeckCall, got {probe:?}"
+        );
+
+        // RecoverEnabledDecksMsg MUST preserve every SQLite table and defer resume.
+        let resumed = h.sup.ask(RecoverEnabledDecksMsg).send().await.unwrap();
+        assert_eq!(resumed, 0, "must not resume while hub lease is not held");
+
+        let meta = h
+            .deck_store
+            .get_deck(&deck_id)
+            .await
+            .unwrap()
+            .expect("deck_meta must remain intact on NotHub");
+        assert_eq!(meta.active_rev, Some(rev));
+        assert!(
+            h.deck_store
+                .get_active_script(&deck_id)
+                .await
+                .unwrap()
+                .is_some(),
+            "script revision must remain intact on NotHub"
+        );
+        assert!(
+            h.deck_store
+                .get_last_snapshot(&deck_id)
+                .await
+                .unwrap()
+                .is_some(),
+            "snapshot must remain intact on NotHub"
+        );
+        assert!(
+            h.deck_store
+                .get_checkpoint(&deck_id)
+                .await
+                .unwrap()
+                .is_some(),
+            "checkpoint must remain intact on NotHub"
+        );
+        assert!(
+            h.deck_store.is_trusted(&deck_id).await.unwrap(),
+            "trust grant must remain intact on NotHub"
+        );
+        assert_eq!(
+            h.fp_edition_count(&deck_id).await,
+            1,
+            "fp_editions rows must remain intact on NotHub"
+        );
+
+        // Pending recovery tracks the deferred deck while NotHub persists.
+        let (retry_resumed, remaining) = h.sup.ask(RecoverPendingDecksMsg).send().await.unwrap();
+        assert_eq!(retry_resumed, 0);
+        assert_eq!(remaining, 1);
+
+        h.rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn boot_recovery_transient_actor_error_preserves_store_rows() {
+        let _guard = TEST_LOCK.lock().await;
+        let h = RecoveryHarness::spawn("engine-a").await;
+        let detail = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Survives Transient Error".into()),
+                description: None,
+                example: false,
+                template: None,
+                project: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = detail.doc.doc_id;
+        let rev = h.populate_deck_state(&deck_id).await;
+
+        // Kill DocumentActor so ReadDeckMirror fails with a generic transient actor/IPC error.
+        h.doc_actor.kill();
+        h.doc_actor.wait_for_shutdown().await;
+
+        let resumed = h.sup.ask(RecoverEnabledDecksMsg).send().await.unwrap();
+        assert_eq!(resumed, 0);
+
+        let meta = h
+            .deck_store
+            .get_deck(&deck_id)
+            .await
+            .unwrap()
+            .expect("deck_meta must remain intact on transient actor error");
+        assert_eq!(meta.active_rev, Some(rev));
+        assert!(
+            h.deck_store
+                .get_active_script(&deck_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            h.deck_store
+                .get_last_snapshot(&deck_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            h.deck_store
+                .get_checkpoint(&deck_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(h.deck_store.is_trusted(&deck_id).await.unwrap());
+        assert_eq!(h.fp_edition_count(&deck_id).await, 1);
+
+        h.rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn boot_recovery_not_found_and_not_a_deck_clean_up_orphaned_rows() {
+        let _guard = TEST_LOCK.lock().await;
+        let h = RecoveryHarness::spawn("engine-a").await;
+
+        // 1. Orphaned Deck ID that does not exist in DocumentActor -> NotFound.
+        let orphan_id = "dk-missing-orphan";
+        h.deck_store.ensure_deck(orphan_id).await.unwrap();
+        let rev = h
+            .deck_store
+            .propose_script(
+                orphan_id,
+                "async def collect():\n    pass\n".into(),
+                vec![],
+                vec![],
+                ScriptMode::Oneshot,
+                Some(60),
+                None,
+                "owner:test".into(),
+                "orphan".into(),
+            )
+            .await
+            .unwrap();
+        h.deck_store
+            .approve_script(orphan_id, rev.rev, &rev.revision_sha256, "owner:test")
+            .await
+            .unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO fp_editions (deck_id, edition_n, at, model, cost_usd, created_at)
+             VALUES (?1, 1, ?2, 'test-model', 0.01, ?3)",
+        )
+        .bind(orphan_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(h.deck_store.pool())
+        .await
+        .unwrap();
+
+        // 2. Non-Deck document ID (DocKind::Note) -> NotADeck.
+        let note_created = h
+            .doc_actor
+            .ask(document::CreateNote {
+                title: "Not a deck".into(),
+                markdown: "hello".into(),
+                by: Principal::Owner { device: None },
+                home: document::Homing::Here,
+            })
+            .send()
+            .await
+            .unwrap();
+        let note_id = note_created.id.as_str().to_owned();
+        h.deck_store.ensure_deck(&note_id).await.unwrap();
+
+        let resumed = h.sup.ask(RecoverEnabledDecksMsg).send().await.unwrap();
+        assert_eq!(resumed, 0);
+
+        assert!(
+            h.deck_store.get_deck(orphan_id).await.unwrap().is_none(),
+            "NotFound deck must be cleaned up"
+        );
+        assert!(
+            h.deck_store
+                .get_active_script(orphan_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(h.fp_edition_count(orphan_id).await, 0);
+        assert!(
+            h.deck_store.get_deck(&note_id).await.unwrap().is_none(),
+            "NotADeck document must be cleaned up"
+        );
+
+        h.rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn reapply_front_page_template_script_restores_pending_revision_with_limits() {
+        let _guard = TEST_LOCK.lock().await;
+        let h = RecoveryHarness::spawn("engine-a").await;
+        let created = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Morning Wire".into()),
+                description: None,
+                example: false,
+                template: Some(FRONT_PAGE_TEMPLATE_ID.into()),
+                project: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = created.doc.doc_id.clone();
+
+        // Simulate wiped local SQLite state (no active_rev, no pending_script).
+        h.deck_store.delete_deck_state(&deck_id).await.unwrap();
+        let wiped = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wiped.runtime.active_rev, None);
+        assert!(wiped.pending_script.is_none());
+
+        // Re-apply front page script -> creates pending_review revision with template code, actions, mode, interval, limits.
+        let proposed = h
+            .sup
+            .ask(ReapplyTemplateScriptMsg {
+                deck_id: deck_id.clone(),
+                template: FRONT_PAGE_TEMPLATE_ID.into(),
+                proposed_by: "owner:test".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proposed.status, ScriptStatus::PendingReview);
+        assert_eq!(proposed.code, front_page_script(&deck_id, "Morning Wire"));
+        assert_eq!(proposed.declared_actions, front_page_declared_actions());
+        assert_eq!(proposed.mode, FRONT_PAGE_DEFAULT_MODE);
+        assert_eq!(
+            proposed.interval_secs,
+            Some(FRONT_PAGE_DEFAULT_INTERVAL_SECS)
+        );
+        assert_eq!(proposed.limits, Some(front_page_default_limits()));
+
+        let after = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.runtime.active_rev, None);
+        assert_eq!(
+            after.pending_script.as_ref().map(|s| s.rev),
+            Some(proposed.rev)
+        );
+
+        // Unknown template name fails cleanly.
+        let bad = h
+            .sup
+            .ask(ReapplyTemplateScriptMsg {
+                deck_id,
+                template: "unknown-template".into(),
+                proposed_by: "owner:test".into(),
+            })
+            .send()
+            .await;
+        assert!(bad.is_err());
+
+        h.rt.shutdown.cancel();
     }
 }

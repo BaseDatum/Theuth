@@ -20,8 +20,17 @@ use serde_json::json;
 use crate::model::{DeckDetail, DeckInvokeLimits, DeclaredAction, ScriptMode};
 use crate::owner::DeckSupervisor;
 
-/// Template slug accepted by `deck_create(template="front-page")`.
+/// Template slug accepted by `deck_create(template="front-page")` and `deck_script_reapply_template`.
 pub const FRONT_PAGE_TEMPLATE_ID: &str = "front-page";
+
+/// Default execution mode for the front-page template script.
+pub const FRONT_PAGE_DEFAULT_MODE: ScriptMode = ScriptMode::Oneshot;
+
+/// Default schedule interval (30 minutes) for the front-page template script.
+pub const FRONT_PAGE_DEFAULT_INTERVAL_SECS: u64 = 1800;
+
+/// Canonical change summary used when proposing or re-applying the front-page template script.
+pub const FRONT_PAGE_CHANGE_SUMMARY: &str = "Front page RSS template: polls feeds via feed_fetch (read-only), enriches summary-only articles via article_read (read-only), and streams editions progressively via invoke (read-only). Default caps: $0.50/day, 240 calls/day, $0.05/edition.";
 
 /// Default host-enforced daily caps for the front-page template (249 §6.2, D6).
 /// Progressive streaming editions issue several small per-section/cluster calls rather than
@@ -3655,12 +3664,11 @@ pub async fn create_front_page_deck(
             front_page_declared_actions(),
             Vec::new(),
             Some(front_page_default_limits()),
-            ScriptMode::Oneshot,
-            Some(1800),
+            FRONT_PAGE_DEFAULT_MODE,
+            Some(FRONT_PAGE_DEFAULT_INTERVAL_SECS),
             None,
             "front_page_template".into(),
-            "Front page RSS template: polls feeds via feed_fetch (read-only), enriches summary-only articles via article_read (read-only), and streams editions progressively via invoke (read-only). Default caps: $0.50/day, 240 calls/day, $0.05/edition."
-                .into(),
+            FRONT_PAGE_CHANGE_SUMMARY.into(),
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
