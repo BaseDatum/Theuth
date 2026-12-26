@@ -130,12 +130,17 @@ jobs:
           fi
 
       # As scripts/package-macos.sh step 1 (mlx-sys writes mlx.metallib where MLX_RS_METAL_PATH points).
+      # Cap Cargo to 1 job on the 7 GiB macos-26 runner (mirrors release.yml).
       - name: cargo build --release -p theuth
+        env:
+          CARGO_BUILD_JOBS: '1'
         run: MLX_RS_METAL_PATH="$GITHUB_WORKSPACE/target/release/mlx-metal" cargo build --release -p theuth
 
       # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).
       - name: cargo build --release --no-default-features --features lite -p theuth
         if: env.THEUTH_BUILD_LITE == 'true'
+        env:
+          CARGO_BUILD_JOBS: '1'
         run: cargo build --locked --release --no-default-features --features lite -p theuth
 
       - name: Save pruned target/ cache (Wasabi S3)

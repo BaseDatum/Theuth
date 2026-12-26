@@ -43,6 +43,26 @@ cd "$ROOT"
 source "$ROOT/scripts/app-parser-env.sh"
 
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}')"
+
+# Cap cargo's parallelism to RAM: one rustc per 6 GiB of physical memory, never more than the
+# cores (mirrors scripts/package-linux.sh). With `[profile.release]` `codegen-units = 1` and
+# `debug = "line-tables-only"` (T-854), concurrent workspace rustc processes peak above 4 GiB
+# each and starve/kill 7 GiB hosted macOS runners. CARGO_BUILD_JOBS set by the caller wins.
+if [[ -z "${CARGO_BUILD_JOBS:-}" ]] && command -v sysctl >/dev/null 2>&1; then
+  mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+  cores="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"
+  if (( mem_bytes > 0 )); then
+    jobs=$(( mem_bytes / 6442450944 ))
+    (( jobs > cores )) && jobs=$cores
+    (( jobs < 1 )) && jobs=1
+    if (( jobs < cores )); then
+      export CARGO_BUILD_JOBS="$jobs"
+      echo "    cargo jobs capped at $jobs ($cores cores, $(( mem_bytes / 1073741824 )) GiB RAM)"
+    fi
+  fi
+elif [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
+  echo "    cargo jobs set by caller: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}"
+fi
 IDENTITY="${THEUTH_SIGN_IDENTITY:--}"
 BUNDLE_ID="io.theuth.mac"
 BUNDLE_DIR="target/release/bundle/macos"
