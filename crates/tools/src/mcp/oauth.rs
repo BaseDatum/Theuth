@@ -12,15 +12,22 @@
 //! mode-0600 file `<data_dir>/oauth/mcp/<server>.json` ([`FileStore`]).
 
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use access_rules::Fence;
+use futures::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rmcp::transport::auth::{
-    AuthError, CredentialRefreshGuard, CredentialStore, StoredCredentials,
+    AuthError, AuthorizationManager, CredentialRefreshGuard, CredentialStore, OAuthAddressPolicy,
+    OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRedirectPolicy,
+    OAuthHttpRequest, StoredCredentials,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use url::{Host, Url};
 
 /// Proactive hub-side refresh margin: 5 minutes ahead of expiry (well before
 /// `rmcp`'s 30 s `REFRESH_BUFFER_SECS` so refreshed tokens replicate before any
@@ -392,6 +399,479 @@ pub(super) fn due_for_refresh(server: &str, auth_dir: &Path, margin_secs: u64) -
     let elapsed = now_epoch_secs().saturating_sub(received_at);
     let remaining = expires_in.saturating_sub(elapsed);
     (remaining < margin_secs).then_some(version)
+}
+
+/// Timeout for outbound MCP OAuth HTTP operations (matches `rmcp`'s default).
+const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound on an OAuth HTTP response body (matches `rmcp`'s 1 MiB cap).
+const MAX_OAUTH_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
+/// Maximum redirects followed for `OAuthHttpRedirectPolicy::Follow` operations.
+const MAX_OAUTH_REDIRECTS: usize = 10;
+
+/// Proxy env vars whose hosts are exempted from DNS filtering, matching `rmcp`.
+const PROXY_ENV_VARS: [&str; 6] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// Cloud metadata and cluster-API hostnames refused on every MCP OAuth request,
+/// even when `web.allow_private_network` is `true`.
+const CLOUD_METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "kubernetes.default",
+    "kubernetes.default.svc",
+    "kubernetes.default.svc.cluster.local",
+];
+
+fn normalize_host(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `host` is a cloud metadata or cluster-API alias that must always be refused.
+pub(super) fn is_cloud_metadata_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    CLOUD_METADATA_HOSTS.contains(&h.as_str())
+}
+
+fn is_cloud_metadata_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_link_local() // 169.254.0.0/16: AWS, GCP, Azure IMDS, EKS Pod Identity, etc.
+        || matches!(
+            o,
+            [100, 100, 100, 200] // Alibaba Cloud IMDS (inside CGNAT 100.64.0.0/10)
+                | [192, 0, 0, 192] // Oracle Cloud IMDS
+                | [168, 63, 129, 16] // Azure WireServer
+        )
+}
+
+fn is_cloud_metadata_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_cloud_metadata_ipv4(v4);
+    }
+    let seg = ip.segments();
+    // Deprecated IPv4-compatible `::x.x.x.x` (excluding `::` and `::1`).
+    if seg[..6] == [0, 0, 0, 0, 0, 0] && !ip.is_loopback() && !ip.is_unspecified() {
+        return is_cloud_metadata_ipv4(Ipv4Addr::from(
+            (u32::from(seg[6]) << 16) | u32::from(seg[7]),
+        ));
+    }
+    // NAT64 well-known `64:ff9b::/96` and IPv4-translated `::ffff:0:0/96`.
+    if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || seg[..6] == [0, 0, 0, 0, 0xffff, 0] {
+        return is_cloud_metadata_ipv4(Ipv4Addr::from(
+            (u32::from(seg[6]) << 16) | u32::from(seg[7]),
+        ));
+    }
+    // 6to4 `2002::/16` embeds an IPv4 address in segments 1..3.
+    if seg[0] == 0x2002 {
+        return is_cloud_metadata_ipv4(Ipv4Addr::from(
+            (u32::from(seg[1]) << 16) | u32::from(seg[2]),
+        ));
+    }
+    (seg[0] == 0xfd00 && seg[1] == 0x0ec2) // AWS EC2 IPv6 IMDS `fd00:ec2::/32` (incl. `fd00:ec2::254`)
+        || (seg[0] & 0xffc0) == 0xfe80 // IPv6 link-local `fe80::/10`
+}
+
+/// Whether `ip` is a cloud metadata or link-local endpoint that must be refused
+/// even when private networks are allowed.
+///
+/// `rmcp`'s [`OAuthAddressPolicy::allowing_private_addresses`] classifies IPv6 ULA
+/// (`fc00::/7`) and CGNAT (`100.64.0.0/10`) as private — which would admit AWS IPv6
+/// IMDS (`fd00:ec2::254`) and Alibaba IMDS (`100.100.100.200`) — and classifies
+/// Oracle IMDS (`192.0.0.192`) and Azure WireServer (`168.63.129.16`) as public.
+/// This guard refuses all of them unconditionally.
+pub(super) fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_cloud_metadata_ipv4(v4),
+        IpAddr::V6(v6) => is_cloud_metadata_ipv6(v6),
+    }
+}
+
+/// Combined address policy for MCP OAuth HTTP operations: `rmcp`'s
+/// [`OAuthAddressPolicy`] (with private ranges opted in when `allow_private` is
+/// `true`) layered with theuth's unconditional cloud metadata guard.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct McpOAuthPolicy {
+    inner: OAuthAddressPolicy,
+    allow_private: bool,
+}
+
+impl McpOAuthPolicy {
+    pub(super) fn new(base_url: &Url, allow_private: bool) -> Self {
+        let base = OAuthAddressPolicy::new(base_url);
+        let inner = if allow_private {
+            base.allowing_private_addresses()
+        } else {
+            base
+        };
+        Self {
+            inner,
+            allow_private,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn allows_private(&self) -> bool {
+        self.allow_private
+    }
+
+    /// Check a request or redirect target URL before connecting.
+    ///
+    /// Cloud metadata hostnames and IP literals are always rejected, even if the
+    /// configured `base_url` itself named one. Otherwise delegates to `rmcp`'s
+    /// [`OAuthAddressPolicy::allows_url`].
+    pub(super) fn allows_url(&self, url: &Url) -> bool {
+        let Some(host) = url.host() else {
+            return false;
+        };
+        match host {
+            Host::Domain(domain) if is_cloud_metadata_host(domain) => return false,
+            Host::Ipv4(v4) if is_cloud_metadata_ipv4(v4) => return false,
+            Host::Ipv6(v6) if is_cloud_metadata_ipv6(v6) => return false,
+            _ => {}
+        }
+        self.inner.allows_url(url)
+    }
+
+    /// Check a resolved DNS address.
+    pub(super) fn allows_resolved_ip(&self, ip: IpAddr) -> bool {
+        !is_cloud_metadata_ip(ip) && self.inner.allows_resolved_ip(ip)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum McpOAuthHttpError {
+    #[error("MCP OAuth HTTP response body exceeds {0} bytes")]
+    ResponseBodyTooLarge(usize),
+    #[error("MCP OAuth request exceeded {0} redirects")]
+    TooManyRedirects(usize),
+    #[error("MCP OAuth request to `{0}` rejected: address not allowed for this resource")]
+    DisallowedAddress(Url),
+    #[error("MCP OAuth request to `{0}` rejected by environment guard: {1}")]
+    GuardDenied(Url, String),
+}
+
+struct SystemResolver;
+
+impl Resolve for SystemResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| {
+                    Box::new(std::io::Error::other(format!(
+                        "DNS resolve failed for `{host}`: {e}"
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .collect();
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+#[derive(Clone)]
+struct McpOAuthResolver {
+    policy: McpOAuthPolicy,
+    unfiltered_hosts: Arc<[String]>,
+    lookup: Arc<dyn Resolve>,
+    overlay: Option<Arc<crate::spawn_wrap::SessionOverlay>>,
+}
+
+impl McpOAuthResolver {
+    fn new(
+        policy: McpOAuthPolicy,
+        lookup: Arc<dyn Resolve>,
+        overlay: Option<Arc<crate::spawn_wrap::SessionOverlay>>,
+    ) -> Self {
+        Self {
+            policy,
+            unfiltered_hosts: Arc::new([]),
+            lookup,
+            overlay,
+        }
+    }
+
+    fn with_proxy_hosts(mut self, proxies: impl IntoIterator<Item = String>) -> Self {
+        let proxy_hosts = proxies.into_iter().filter_map(|proxy| {
+            let proxy = if proxy.contains("://") {
+                proxy
+            } else {
+                format!("http://{proxy}")
+            };
+            Url::parse(&proxy).ok()?.host_str().map(normalize_host)
+        });
+        self.unfiltered_hosts = self
+            .unfiltered_hosts
+            .iter()
+            .cloned()
+            .chain(proxy_hosts)
+            .collect();
+        self
+    }
+}
+
+impl Resolve for McpOAuthResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let this = self.clone();
+        Box::pin(async move {
+            let host = normalize_host(name.as_str());
+            if is_cloud_metadata_host(&host) {
+                tracing::warn!("rejecting cloud metadata host `{host}` for MCP OAuth requests");
+                return Err(format!(
+                    "cloud metadata host `{host}` is not allowed for MCP OAuth requests"
+                )
+                .into());
+            }
+            let resolved: Vec<SocketAddr> = this.lookup.resolve(name).await?.collect();
+            if this.unfiltered_hosts.contains(&host) {
+                let safe: Vec<SocketAddr> = resolved
+                    .into_iter()
+                    .filter(|addr| !is_cloud_metadata_ip(addr.ip()))
+                    .collect();
+                if safe.is_empty() {
+                    tracing::warn!(
+                        "rejecting every resolved address of proxy host `{host}` for MCP OAuth requests"
+                    );
+                    return Err(format!(
+                        "no address of proxy host `{host}` is allowed for MCP OAuth requests"
+                    )
+                    .into());
+                }
+                return Ok(Box::new(safe.into_iter()) as Addrs);
+            }
+
+            let allowed: Vec<SocketAddr> = resolved
+                .into_iter()
+                .filter(|addr| this.policy.allows_resolved_ip(addr.ip()))
+                .collect();
+            if allowed.is_empty() {
+                tracing::warn!(
+                    allow_private = this.policy.allow_private,
+                    "rejecting every resolved address of `{host}` for MCP OAuth requests"
+                );
+                return Err(format!(
+                    "no address of `{host}` is allowed for MCP OAuth requests from this resource"
+                )
+                .into());
+            }
+            if let Some(overlay) = &this.overlay {
+                let ips: Vec<IpAddr> = allowed.iter().map(SocketAddr::ip).collect();
+                if let Err(msg) =
+                    crate::guard_gate::check_resolved_ips_for_overlay(overlay, &host, None, &ips)
+                {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        msg,
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            Ok(Box::new(allowed.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// [`OAuthHttpClient`] used by every theuth MCP [`AuthorizationManager`] path
+/// (login discovery, dynamic client registration, code exchange, runtime refresh,
+/// and hub-side proactive refresh).
+///
+/// Honors `OAuthHttpRedirectPolicy::Stop` vs `Follow`, filters DNS answers and
+/// IP literals through [`McpOAuthPolicy`], unconditionally refuses cloud metadata
+/// endpoints, and layers session guard-fence checks when connecting under a
+/// guarded environment overlay.
+pub(super) struct McpOAuthHttpClient {
+    follow_redirects: reqwest::Client,
+    stop_redirects: reqwest::Client,
+    policy: McpOAuthPolicy,
+    overlay: Option<Arc<crate::spawn_wrap::SessionOverlay>>,
+}
+
+impl McpOAuthHttpClient {
+    fn build(
+        policy: McpOAuthPolicy,
+        resolver: McpOAuthResolver,
+        overlay: Option<Arc<crate::spawn_wrap::SessionOverlay>>,
+        proxy_url: Option<&str>,
+    ) -> Result<Self, AuthError> {
+        let resolver = Arc::new(resolver);
+        let build_client = |redirect: reqwest::redirect::Policy| {
+            let mut builder = reqwest::Client::builder()
+                .timeout(OAUTH_HTTP_TIMEOUT)
+                .redirect(redirect);
+            if let Some(proxy_url) = proxy_url {
+                let proxy = reqwest::Proxy::all(proxy_url)
+                    .map_err(|e| AuthError::InternalError(e.to_string()))?;
+                builder = builder.proxy(proxy);
+            } else {
+                builder = builder.dns_resolver(Arc::clone(&resolver));
+            }
+            builder
+                .build()
+                .map_err(|e| AuthError::InternalError(e.to_string()))
+        };
+
+        let ov_redirect = overlay.clone();
+        let follow = reqwest::redirect::Policy::custom(move |attempt| {
+            if !policy.allows_url(attempt.url()) {
+                let err = McpOAuthHttpError::DisallowedAddress(attempt.url().clone());
+                tracing::warn!("{err}");
+                attempt.error(err)
+            } else if let Some(ov) = &ov_redirect
+                && let Err(msg) =
+                    crate::guard_gate::check_url_for_overlay(ov, attempt.url().as_str())
+            {
+                let err = McpOAuthHttpError::GuardDenied(attempt.url().clone(), msg);
+                tracing::warn!("{err}");
+                attempt.error(err)
+            } else if attempt.previous().len() >= MAX_OAUTH_REDIRECTS {
+                attempt.error(McpOAuthHttpError::TooManyRedirects(MAX_OAUTH_REDIRECTS))
+            } else {
+                attempt.follow()
+            }
+        });
+
+        Ok(Self {
+            follow_redirects: build_client(follow)?,
+            stop_redirects: build_client(reqwest::redirect::Policy::none())?,
+            policy,
+            overlay,
+        })
+    }
+
+    pub(super) fn new(
+        base_url: &Url,
+        allow_private: bool,
+        overlay: Option<(runtime::SessionId, &crate::spawn_wrap::SessionOverlay)>,
+    ) -> Result<Self, AuthError> {
+        let policy = McpOAuthPolicy::new(base_url, allow_private);
+        let (active_overlay, proxy_url) = match overlay {
+            Some((session, ov))
+                if ov.guarded && crate::guard_gate::effective_fence(ov) != Fence::Open =>
+            {
+                let proxy = crate::spawn_wrap::spawn_wrap().and_then(|w| w.proxy_url(session));
+                (Some(Arc::new(ov.clone())), proxy)
+            }
+            _ => (None, None),
+        };
+        let resolver =
+            McpOAuthResolver::new(policy, Arc::new(SystemResolver), active_overlay.clone())
+                .with_proxy_hosts(
+                    PROXY_ENV_VARS
+                        .iter()
+                        .filter_map(|var| std::env::var(var).ok()),
+                );
+        Self::build(policy, resolver, active_overlay, proxy_url.as_deref())
+    }
+
+    #[cfg(test)]
+    fn with_lookup(
+        base_url: &Url,
+        allow_private: bool,
+        lookup: Arc<dyn Resolve>,
+    ) -> Result<Self, AuthError> {
+        let policy = McpOAuthPolicy::new(base_url, allow_private);
+        let resolver = McpOAuthResolver::new(policy, lookup, None);
+        Self::build(policy, resolver, None, None)
+    }
+}
+
+impl McpOAuthHttpClient {
+    async fn execute_http(
+        &self,
+        request: http::Request<Vec<u8>>,
+        redirect_policy: OAuthHttpRedirectPolicy,
+        timeout: Option<Duration>,
+    ) -> Result<http::Response<Vec<u8>>, OAuthHttpClientError> {
+        let client = match redirect_policy {
+            OAuthHttpRedirectPolicy::Follow => &self.follow_redirects,
+            OAuthHttpRedirectPolicy::Stop => &self.stop_redirects,
+            _ => &self.stop_redirects,
+        };
+        let mut request =
+            reqwest::Request::try_from(request).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+        if let Some(timeout) = timeout {
+            *request.timeout_mut() = Some(timeout);
+        }
+        if !self.policy.allows_url(request.url()) {
+            let err = McpOAuthHttpError::DisallowedAddress(request.url().clone());
+            tracing::warn!("{err}");
+            return Err(Box::new(err) as OAuthHttpClientError);
+        }
+        if let Some(overlay) = &self.overlay
+            && let Err(msg) =
+                crate::guard_gate::check_url_for_overlay(overlay, request.url().as_str())
+        {
+            let err = McpOAuthHttpError::GuardDenied(request.url().clone(), msg);
+            tracing::warn!("{err}");
+            return Err(Box::new(err) as OAuthHttpClientError);
+        }
+        let response = client
+            .execute(request)
+            .await
+            .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+
+        let mut builder = http::Response::builder()
+            .status(response.status())
+            .version(response.version());
+        for (name, value) in response.headers() {
+            builder = builder.header(name, value);
+        }
+        let mut body = Vec::new();
+        let mut body_stream = response.bytes_stream();
+        while let Some(chunk) = body_stream.next().await {
+            let chunk = chunk.map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            if chunk.len() > MAX_OAUTH_RESPONSE_BODY_BYTES - body.len() {
+                return Err(Box::new(McpOAuthHttpError::ResponseBodyTooLarge(
+                    MAX_OAUTH_RESPONSE_BODY_BYTES,
+                )) as OAuthHttpClientError);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        builder
+            .body(body)
+            .map_err(|e| Box::new(e) as OAuthHttpClientError)
+    }
+}
+
+impl OAuthHttpClient for McpOAuthHttpClient {
+    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
+        Box::pin(async move {
+            let OAuthHttpRequest {
+                request,
+                redirect_policy,
+                timeout,
+                ..
+            } = request;
+            self.execute_http(request, redirect_policy, timeout).await
+        })
+    }
+}
+
+/// Build an `rmcp` [`AuthorizationManager`] for `base_url` whose OAuth HTTP client
+/// enforces `allow_private` (from `web.allow_private_network` / per-server override),
+/// unconditionally blocks cloud metadata endpoints, preserves loopback access for
+/// loopback servers, and applies any guarded session overlay.
+pub(super) async fn authorization_manager(
+    base_url: &str,
+    allow_private: bool,
+    overlay: Option<(runtime::SessionId, &crate::spawn_wrap::SessionOverlay)>,
+) -> Result<AuthorizationManager, AuthError> {
+    let parsed = Url::parse(base_url).map_err(|e| {
+        AuthError::AuthorizationFailed(format!("invalid MCP server URL `{base_url}`: {e}"))
+    })?;
+    let client = McpOAuthHttpClient::new(&parsed, allow_private, overlay)?;
+    if !client.policy.allows_url(&parsed) {
+        return Err(AuthError::AuthorizationFailed(format!(
+            "MCP OAuth base URL `{parsed}` is not allowed"
+        )));
+    }
+    AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(client)).await
 }
 
 #[cfg(test)]
@@ -931,5 +1411,586 @@ pub(crate) mod tests {
             peer_mgr.get_access_token().await.unwrap(),
             "fresh-access-token"
         );
+    }
+
+    #[derive(Default)]
+    struct StaticLookup(Mutex<HashMap<String, Vec<IpAddr>>>);
+
+    impl StaticLookup {
+        fn with(entries: &[(&str, &[&str])]) -> Arc<Self> {
+            let map = entries
+                .iter()
+                .map(|(host, ips)| {
+                    let parsed = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+                    ((*host).to_owned(), parsed)
+                })
+                .collect();
+            Arc::new(Self(Mutex::new(map)))
+        }
+    }
+
+    impl Resolve for StaticLookup {
+        fn resolve(&self, name: Name) -> Resolving {
+            let ips = self
+                .0
+                .lock()
+                .unwrap()
+                .get(name.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| (ip, 0).into()).collect();
+            Box::pin(async move { Ok(Box::new(addrs.into_iter()) as Addrs) })
+        }
+    }
+
+    #[test]
+    fn oauth_policy_toggles_private_addresses_keeps_loopback_and_blocks_cloud_metadata() {
+        let base = Url::parse("https://observe.privatebase.io/api/default/mcp").unwrap();
+        let allow = McpOAuthPolicy::new(&base, true);
+        let deny = McpOAuthPolicy::new(&base, false);
+        assert!(allow.allows_private());
+        assert!(!deny.allows_private());
+
+        // Public addresses are allowed either way.
+        let public_ip: IpAddr = "93.184.216.34".parse().unwrap();
+        assert!(allow.allows_resolved_ip(public_ip));
+        assert!(deny.allows_resolved_ip(public_ip));
+
+        // Private ranges (RFC 1918, CGNAT, IPv6 ULA) follow the setting.
+        for ip in [
+            "10.114.60.192",
+            "192.168.1.10",
+            "172.16.0.5",
+            "100.64.0.1",
+            "fd12:3456::1",
+        ] {
+            let parsed: IpAddr = ip.parse().unwrap();
+            assert!(allow.allows_resolved_ip(parsed), "{ip} should be allowed");
+            assert!(!deny.allows_resolved_ip(parsed), "{ip} should be refused");
+        }
+
+        // Non-loopback base URL still refuses loopback even when private is allowed.
+        for ip in ["127.0.0.1", "::1"] {
+            let parsed: IpAddr = ip.parse().unwrap();
+            assert!(!allow.allows_resolved_ip(parsed), "{ip} must stay refused");
+            assert!(!deny.allows_resolved_ip(parsed), "{ip} must stay refused");
+        }
+
+        // Cloud metadata endpoints (including AWS IPv6 fd00:ec2::254, Alibaba, Oracle,
+        // Azure WireServer, link-local and embedded IPv4 spellings) are ALWAYS refused.
+        for ip in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "fd00:ec2::254",
+            "100.100.100.200",
+            "192.0.0.192",
+            "168.63.129.16",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "2002:a9fe:a9fe::",
+            "::ffff:0:169.254.169.254",
+            "fe80::1",
+        ] {
+            let parsed: IpAddr = ip.parse().unwrap();
+            assert!(
+                !allow.allows_resolved_ip(parsed),
+                "cloud metadata IP {ip} must be refused even when private is allowed"
+            );
+            assert!(!deny.allows_resolved_ip(parsed));
+        }
+
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://192.0.0.192/opc/v2/instance/",
+            "http://168.63.129.16/metadata/instance",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata/latest/meta-data/",
+            "http://metadata.azure.internal/",
+            "https://kubernetes.default.svc/api",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(
+                !allow.allows_url(&parsed),
+                "cloud metadata URL {url} must be refused even when private is allowed"
+            );
+            assert!(!deny.allows_url(&parsed));
+        }
+
+        // Cloud metadata base URL itself is refused even when private is allowed.
+        for imds_base in [
+            "http://169.254.169.254/mcp",
+            "http://[fd00:ec2::254]/mcp",
+            "http://metadata.google.internal/mcp",
+        ] {
+            let parsed = Url::parse(imds_base).unwrap();
+            assert!(!McpOAuthPolicy::new(&parsed, true).allows_url(&parsed));
+        }
+
+        // Loopback base URLs keep working regardless of `allow_private`.
+        for lb in ["http://127.0.0.1:8080/mcp", "http://localhost:8080/mcp"] {
+            let parsed = Url::parse(lb).unwrap();
+            for allow_private in [false, true] {
+                let policy = McpOAuthPolicy::new(&parsed, allow_private);
+                assert!(policy.allows_url(&parsed));
+                assert!(policy.allows_resolved_ip("127.0.0.1".parse().unwrap()));
+                assert!(policy.allows_resolved_ip("::1".parse().unwrap()));
+                assert!(!policy.allows_resolved_ip("169.254.169.254".parse().unwrap()));
+                assert!(!policy.allows_resolved_ip("fd00:ec2::254".parse().unwrap()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_resolver_filters_private_loopback_and_cloud_metadata_dns_answers() {
+        let base = Url::parse("https://observe.privatebase.io/api/default/mcp").unwrap();
+        let lookup = StaticLookup::with(&[
+            ("observe.privatebase.io", &["10.114.60.192"]),
+            ("public.example", &["93.184.216.34"]),
+            ("imds-v4.test", &["169.254.169.254"]),
+            ("imds-v6.test", &["fd00:ec2::254"]),
+            ("imds-ali.test", &["100.100.100.200"]),
+            ("loopback.test", &["127.0.0.1"]),
+            (
+                "mixed.test",
+                &["169.254.169.254", "fd00:ec2::254", "10.114.60.192"],
+            ),
+        ]);
+
+        async fn resolve_ips(
+            resolver: &McpOAuthResolver,
+            host: &str,
+        ) -> Result<Vec<IpAddr>, String> {
+            resolver
+                .resolve(host.parse().unwrap())
+                .await
+                .map(|addrs| addrs.map(|a| a.ip()).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        }
+
+        let allow_resolver =
+            McpOAuthResolver::new(McpOAuthPolicy::new(&base, true), lookup.clone(), None);
+        assert_eq!(
+            resolve_ips(&allow_resolver, "observe.privatebase.io")
+                .await
+                .unwrap(),
+            vec!["10.114.60.192".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            resolve_ips(&allow_resolver, "mixed.test").await.unwrap(),
+            vec!["10.114.60.192".parse::<IpAddr>().unwrap()]
+        );
+        for blocked in [
+            "imds-v4.test",
+            "imds-v6.test",
+            "imds-ali.test",
+            "loopback.test",
+            "metadata.google.internal",
+        ] {
+            assert!(
+                resolve_ips(&allow_resolver, blocked).await.is_err(),
+                "{blocked} must be rejected"
+            );
+        }
+
+        let deny_resolver = McpOAuthResolver::new(McpOAuthPolicy::new(&base, false), lookup, None);
+        assert!(
+            resolve_ips(&deny_resolver, "observe.privatebase.io")
+                .await
+                .is_err()
+        );
+        assert!(resolve_ips(&deny_resolver, "mixed.test").await.is_err());
+        assert_eq!(
+            resolve_ips(&deny_resolver, "public.example").await.unwrap(),
+            vec!["93.184.216.34".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_http_client_refuses_cloud_metadata_literals_and_redirects_even_when_private_allowed()
+     {
+        use axum::{Router, http::StatusCode, http::header, routing::get};
+
+        let redirect_target_v6 = "http://[fd00:ec2::254]/latest/meta-data/";
+        let redirect_target_v4 = "http://169.254.169.254/latest/meta-data/";
+        let app = Router::new()
+            .route(
+                "/to-v6",
+                get(move || async move {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, redirect_target_v6)],
+                    )
+                }),
+            )
+            .route(
+                "/to-v4",
+                get(move || async move {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, redirect_target_v4)],
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = Url::parse(&format!("http://{addr}/mcp")).unwrap();
+        let client = McpOAuthHttpClient::new(&base, true, None).unwrap();
+
+        let make_req = |url: &str| {
+            http::Request::builder()
+                .method("GET")
+                .uri(url)
+                .body(Vec::new())
+                .unwrap()
+        };
+
+        for direct in [
+            "http://169.254.169.254/token",
+            "http://[fd00:ec2::254]/token",
+            "http://100.100.100.200/token",
+            "http://192.0.0.192/token",
+            "http://168.63.129.16/token",
+            "http://metadata.google.internal/token",
+        ] {
+            let err = client
+                .execute_http(
+                    make_req(direct),
+                    OAuthHttpRedirectPolicy::Stop,
+                    Some(Duration::from_secs(5)),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("address not allowed"),
+                "expected disallowed address for {direct}, got: {err}"
+            );
+        }
+
+        for path in ["/to-v6", "/to-v4"] {
+            let url = format!("http://{addr}{path}");
+            let err = client
+                .execute_http(
+                    make_req(&url),
+                    OAuthHttpRedirectPolicy::Follow,
+                    Some(Duration::from_secs(5)),
+                )
+                .await
+                .unwrap_err();
+            let mut chain = String::new();
+            let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err.as_ref());
+            while let Some(e) = cur {
+                chain.push_str(&e.to_string());
+                chain.push_str(" | ");
+                cur = e.source();
+            }
+            assert!(
+                chain.contains("address not allowed"),
+                "expected disallowed redirect for {path}, got: {chain}"
+            );
+        }
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn oauth_manager_private_policy_applies_to_discovery_dcr_token_exchange_and_refresh() {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            routing::{get, post},
+        };
+        use rmcp::transport::auth::{
+            AuthorizationRequest, AuthorizationSession, InMemoryCredentialStore,
+        };
+
+        /// Test transport that enforces [`McpOAuthPolicy`] against a simulated
+        /// private DNS answer (`10.114.60.192`) for `observe.privatebase.io` and
+        /// forwards permitted requests to a local `127.0.0.1:<port>` test server.
+        struct PrivateSimOAuthClient {
+            policy: McpOAuthPolicy,
+            simulated_ip: IpAddr,
+            target_port: u16,
+            http: reqwest::Client,
+        }
+
+        impl OAuthHttpClient for PrivateSimOAuthClient {
+            fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
+                let policy = self.policy;
+                let simulated_ip = self.simulated_ip;
+                let target_port = self.target_port;
+                let http = self.http.clone();
+                Box::pin(async move {
+                    let req = reqwest::Request::try_from(request.request)
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                    if !policy.allows_url(req.url()) || !policy.allows_resolved_ip(simulated_ip) {
+                        return Err(
+                            Box::new(McpOAuthHttpError::DisallowedAddress(req.url().clone()))
+                                as OAuthHttpClientError,
+                        );
+                    }
+                    let mut rewritten = req.url().clone();
+                    rewritten.set_host(Some("127.0.0.1")).unwrap();
+                    rewritten.set_port(Some(target_port)).unwrap();
+                    let mut req = req;
+                    *req.url_mut() = rewritten;
+                    let resp = http
+                        .execute(req)
+                        .await
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                    let mut builder = http::Response::builder()
+                        .status(resp.status())
+                        .version(resp.version());
+                    for (k, v) in resp.headers() {
+                        builder = builder.header(k, v);
+                    }
+                    let body = resp
+                        .bytes()
+                        .await
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)?
+                        .to_vec();
+                    builder
+                        .body(body)
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)
+                })
+            }
+        }
+
+        let prm_hits = Arc::new(AtomicUsize::new(0));
+        let as_hits = Arc::new(AtomicUsize::new(0));
+        let reg_hits = Arc::new(AtomicUsize::new(0));
+        let exchange_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let spawn_idp = |origin: String| {
+            let prm_hits = Arc::clone(&prm_hits);
+            let as_hits = Arc::clone(&as_hits);
+            let reg_hits = Arc::clone(&reg_hits);
+            let exchange_hits = Arc::clone(&exchange_hits);
+            let refresh_hits = Arc::clone(&refresh_hits);
+            let prm_origin = origin.clone();
+            let as_origin = origin;
+            Router::new()
+                .route(
+                    "/.well-known/oauth-protected-resource",
+                    get(move || {
+                        let prm_hits = Arc::clone(&prm_hits);
+                        let origin = prm_origin.clone();
+                        async move {
+                            prm_hits.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "resource": format!("{origin}/api/default/mcp"),
+                                "authorization_servers": [origin],
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/.well-known/oauth-authorization-server",
+                    get(move || {
+                        let as_hits = Arc::clone(&as_hits);
+                        let origin = as_origin.clone();
+                        async move {
+                            as_hits.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "issuer": origin,
+                                "authorization_endpoint": format!("{origin}/authorize"),
+                                "token_endpoint": format!("{origin}/token"),
+                                "registration_endpoint": format!("{origin}/register"),
+                                "response_types_supported": ["code"],
+                                "grant_types_supported": ["authorization_code", "refresh_token"],
+                                "code_challenge_methods_supported": ["S256"],
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/register",
+                    post(move || {
+                        let reg_hits = Arc::clone(&reg_hits);
+                        async move {
+                            reg_hits.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "client_id": "dcr-private-client",
+                                "redirect_uris": ["http://127.0.0.1:8765/callback"],
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/token",
+                    post(move |body: Bytes| {
+                        let exchange_hits = Arc::clone(&exchange_hits);
+                        let refresh_hits = Arc::clone(&refresh_hits);
+                        async move {
+                            let body_str = String::from_utf8_lossy(&body);
+                            if body_str.contains("grant_type=refresh_token") {
+                                refresh_hits.fetch_add(1, Ordering::SeqCst);
+                                Json(serde_json::json!({
+                                    "access_token": "refreshed-private-access",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600,
+                                    "refresh_token": "rotated-private-refresh",
+                                }))
+                            } else {
+                                exchange_hits.fetch_add(1, Ordering::SeqCst);
+                                Json(serde_json::json!({
+                                    "access_token": "initial-private-access",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600,
+                                    "refresh_token": "initial-private-refresh",
+                                }))
+                            }
+                        }
+                    }),
+                )
+        };
+
+        let private_origin = format!("http://observe.privatebase.io:{port}");
+        let private_base = Url::parse(&format!("{private_origin}/api/default/mcp")).unwrap();
+        let srv =
+            tokio::spawn(axum::serve(listener, spawn_idp(private_origin.clone())).into_future());
+
+        // 1. With `allow_private = false`, resolving `observe.privatebase.io` -> `10.114.60.192`
+        //    blocks OAuth HTTP requests with zero hits to the server.
+        let deny_lookup = StaticLookup::with(&[("observe.privatebase.io", &["10.114.60.192"])]);
+        let deny_client =
+            McpOAuthHttpClient::with_lookup(&private_base, false, deny_lookup).unwrap();
+        let deny_req = http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "{private_origin}/.well-known/oauth-protected-resource"
+            ))
+            .body(Vec::new())
+            .unwrap();
+        assert!(
+            deny_client
+                .execute_http(deny_req, OAuthHttpRedirectPolicy::Stop, None)
+                .await
+                .is_err(),
+            "private IP resolution must be refused when allow_private is false"
+        );
+        assert_eq!(prm_hits.load(Ordering::SeqCst), 0);
+
+        // Also verify `AuthorizationManager` using the deny policy rejects discovery / DCR / token.
+        let deny_sim = Arc::new(PrivateSimOAuthClient {
+            policy: McpOAuthPolicy::new(&private_base, false),
+            simulated_ip: "10.114.60.192".parse().unwrap(),
+            target_port: port,
+            http: reqwest::Client::new(),
+        });
+        let deny_mgr =
+            AuthorizationManager::new_with_oauth_http_client(private_base.clone(), deny_sim)
+                .await
+                .unwrap();
+        let deny_err = deny_mgr.resolve_metadata().await;
+        assert!(
+            deny_err.is_err() || prm_hits.load(Ordering::SeqCst) == 0,
+            "deny manager must not reach private server"
+        );
+        assert_eq!(prm_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(as_hits.load(Ordering::SeqCst), 0);
+
+        // 2. With `allow_private = true`, all 4 OAuth paths succeed against the private host:
+        //    discovery (PRM + AS) -> dynamic client registration -> code exchange -> token refresh.
+        let allow_store = InMemoryCredentialStore::new();
+        let allow_sim = Arc::new(PrivateSimOAuthClient {
+            policy: McpOAuthPolicy::new(&private_base, true),
+            simulated_ip: "10.114.60.192".parse().unwrap(),
+            target_port: port,
+            http: reqwest::Client::new(),
+        });
+        let mut allow_mgr = AuthorizationManager::new_with_oauth_http_client(
+            private_base.clone(),
+            Arc::clone(&allow_sim) as Arc<dyn OAuthHttpClient>,
+        )
+        .await
+        .unwrap();
+        allow_mgr.set_credential_store(allow_store.clone());
+        let resolved = allow_mgr.resolve_metadata().await.unwrap();
+        allow_mgr.set_metadata(resolved.metadata);
+        let req =
+            AuthorizationRequest::new("http://127.0.0.1:8765/callback").with_client_name("theuth");
+        let session = AuthorizationSession::new(allow_mgr, req)
+            .await
+            .map_err(|(_, e)| e)
+            .unwrap();
+        let auth_url = Url::parse(session.get_authorization_url()).unwrap();
+        let state = auth_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        let cb_url = format!("http://127.0.0.1:8765/callback?code=test-code&state={state}");
+        session.handle_callback_url(&cb_url).await.unwrap();
+
+        let mut refresh_mgr = AuthorizationManager::new_with_oauth_http_client(
+            private_base.clone(),
+            allow_sim as Arc<dyn OAuthHttpClient>,
+        )
+        .await
+        .unwrap();
+        refresh_mgr.set_credential_store(allow_store);
+        assert!(refresh_mgr.initialize_from_store().await.unwrap());
+        refresh_mgr.refresh_token().await.unwrap();
+        assert_eq!(
+            refresh_mgr.get_access_token().await.unwrap(),
+            "refreshed-private-access"
+        );
+        assert!(prm_hits.load(Ordering::SeqCst) >= 1, "PRM discovery hit");
+        assert!(as_hits.load(Ordering::SeqCst) >= 1, "AS discovery hit");
+        assert_eq!(reg_hits.load(Ordering::SeqCst), 1, "DCR hit");
+        assert_eq!(
+            exchange_hits.load(Ordering::SeqCst),
+            1,
+            "token exchange hit"
+        );
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1, "token refresh hit");
+        srv.abort();
+
+        // 3. Loopback base URL completes the full discovery -> DCR -> exchange -> refresh flow
+        //    through `authorization_manager(..., false, None)` even when private networks are off.
+        let lb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lb_port = lb_listener.local_addr().unwrap().port();
+        let lb_origin = format!("http://127.0.0.1:{lb_port}");
+        let lb_url = format!("{lb_origin}/api/default/mcp");
+        let lb_srv =
+            tokio::spawn(axum::serve(lb_listener, spawn_idp(lb_origin.clone())).into_future());
+        let lb_store = InMemoryCredentialStore::new();
+        let mut lb_mgr = authorization_manager(&lb_url, false, None).await.unwrap();
+        lb_mgr.set_credential_store(lb_store.clone());
+        let lb_resolved = lb_mgr.resolve_metadata().await.unwrap();
+        lb_mgr.set_metadata(lb_resolved.metadata);
+        let lb_req =
+            AuthorizationRequest::new("http://127.0.0.1:8765/callback").with_client_name("theuth");
+        let lb_session = AuthorizationSession::new(lb_mgr, lb_req)
+            .await
+            .map_err(|(_, e)| e)
+            .unwrap();
+        let lb_auth_url = Url::parse(lb_session.get_authorization_url()).unwrap();
+        let lb_state = lb_auth_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        let lb_cb = format!("http://127.0.0.1:8765/callback?code=lb-code&state={lb_state}");
+        lb_session.handle_callback_url(&lb_cb).await.unwrap();
+
+        let mut lb_refresh_mgr = authorization_manager(&lb_url, false, None).await.unwrap();
+        lb_refresh_mgr.set_credential_store(lb_store);
+        assert!(lb_refresh_mgr.initialize_from_store().await.unwrap());
+        lb_refresh_mgr.refresh_token().await.unwrap();
+        assert_eq!(
+            lb_refresh_mgr.get_access_token().await.unwrap(),
+            "refreshed-private-access"
+        );
+        lb_srv.abort();
     }
 }

@@ -47,6 +47,7 @@ Fields per entry:
 | `url` | HTTP | streamable HTTP endpoint; presence of `url` is what selects the remote transport |
 | `headers` | HTTP | object of string values |
 | `oauth` | HTTP | `{client_id, client_secret, scopes, redirect_uri}`; see OAuth below |
+| `allow_private_network` | HTTP | optional boolean overriding `web.allow_private_network` for this server's OAuth requests (discovery, registration, token exchange, refresh) |
 | `enabled: false` or `disabled: true` | both | the entry is skipped |
 
 A `type` field (`sse`, `http`, `stdio`) is accepted and ignored: everything
@@ -221,6 +222,12 @@ recorded as `○ login required` with the error
   is the port the listener binds. Without it the listener uses an ephemeral
   port and `http://127.0.0.1:<port>/callback`.
 - `oauth.scopes` is sent when non-empty.
+- OAuth discovery, dynamic client registration, token exchange, and token refresh
+  follow `web.allow_private_network` (default `true`, so private-network and VPN
+  servers work out of the box; set `"allow_private_network": true|false` on a
+  server's JSON entry to override per server). Loopback servers continue to work
+  regardless, and cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`,
+  and similar) are always refused.
 
 `/logout <server>` deletes the token file and restarts the server. `/login`
 with no argument lists providers first, then every MCP server that has an

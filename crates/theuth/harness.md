@@ -116,7 +116,10 @@ Remote servers that answer 401 need the user to log in (`l` on the row in
 that login: `client_id` (+ `client_secret`) for servers without dynamic
 registration, `scopes`, and `redirect_uri` (`http://localhost:8765/callback`)
 for servers that only accept a pre-registered loopback URL - the port in it
-is what gets listened on.
+is what gets listened on. MCP OAuth discovery, registration, token exchange,
+and token refresh follow `web.allow_private_network` (default `true`,
+overridable per server with `"allow_private_network": true|false` in the
+server's JSON entry), while cloud metadata endpoints stay refused.
 
 Tools register under their remote name. When two servers offer the same name
 (four `grafana-*` entries), or a native tool has it, each registers as

@@ -31,9 +31,7 @@ use rmcp::service::{
 use rmcp::transport::StreamableHttpClientTransport;
 #[cfg(not(target_os = "ios"))]
 use rmcp::transport::TokioChildProcess;
-use rmcp::transport::auth::{
-    AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
-};
+use rmcp::transport::auth::{AuthClient, AuthorizationRequest, AuthorizationSession};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
@@ -80,6 +78,9 @@ enum Transport {
         headers: BTreeMap<String, String>,
         /// Pre-registered OAuth client, for servers offering neither DCR nor CIMD.
         oauth: Option<OauthClient>,
+        /// Optional per-server override for `web.allow_private_network` on OAuth
+        /// discovery, registration, token exchange, and token refresh.
+        allow_private_network: Option<bool>,
     },
 }
 
@@ -323,6 +324,7 @@ fn entry(v: &Value, dir: &Path) -> Option<ServerSpec> {
                 url: url.to_owned(),
                 headers: string_map(v.get("headers")),
                 oauth,
+                allow_private_network: v.get("allow_private_network").and_then(Value::as_bool),
             },
             timeout,
         });
@@ -776,6 +778,7 @@ impl EnvMcpPool {
         auth_dir: &Path,
         overlay: &crate::spawn_wrap::SessionOverlay,
         session: runtime::SessionId,
+        allow_private_network: bool,
     ) -> anyhow::Result<Service> {
         let env_key = if overlay.guarded {
             format!("{}@{session}", overlay.env_names.join(","))
@@ -793,7 +796,14 @@ impl EnvMcpPool {
         };
         let (service, policy_file) = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            connect_with_overlay(server, spec, auth_dir, overlay, session),
+            connect_with_overlay(
+                server,
+                spec,
+                auth_dir,
+                overlay,
+                session,
+                allow_private_network,
+            ),
         )
         .await
         .map_err(|_| anyhow::anyhow!("env MCP connect timed out after {CONNECT_TIMEOUT:?}"))??;
@@ -888,6 +898,8 @@ struct McpTool {
     server_spec: ServerSpec,
     /// `<data_dir>/oauth/mcp` for per-env HTTP OAuth lookup.
     auth_dir: PathBuf,
+    /// `web.allow_private_network` default for per-env HTTP OAuth requests.
+    allow_private_network: bool,
     /// Shared per-`(server, env)` instance pool.
     env_pool: Arc<EnvMcpPool>,
     /// Design 246: parsed `_meta.ui` (`resourceUri`, `model_visible`, `app_callable`).
@@ -950,6 +962,7 @@ impl ErasedTool for McpTool {
                             &self.auth_dir,
                             &ov,
                             cx.session,
+                            self.allow_private_network,
                         )
                         .await?
                 }
@@ -961,6 +974,7 @@ impl ErasedTool for McpTool {
                             &self.auth_dir,
                             &ov,
                             cx.session,
+                            self.allow_private_network,
                         )
                         .await?
                 }
@@ -1564,6 +1578,10 @@ pub struct Mcp {
     /// `tools.policy`, read at start alongside the registry's copy; only used
     /// to show what a tool's risk resolves to ([`McpToolInfo::action`]).
     policy: Policy,
+    /// `web.allow_private_network` (default `true`, 16 §5): whether remote MCP
+    /// OAuth requests may reach RFC 1918 / CGNAT / ULA addresses unless overridden
+    /// per server. Cloud metadata endpoints stay refused either way.
+    allow_private_network: bool,
     rt: Runtime,
     /// 187: this engine ([`set_machine`]); `None` without a mesh.
     machine: Option<Machine>,
@@ -1966,6 +1984,7 @@ impl Message<ReadAppResource> for Mcp {
         let server_spec = r.spec.clone();
         let auth_dir = self.auth_dir.clone();
         let env_pool = Arc::clone(&self.state.env_pool);
+        let allow_private_network = self.allow_private_network;
         tokio::spawn(async move {
             let res = async {
                 let service = match crate::spawn_wrap::fetch_session_overlay(m.session)
@@ -1985,12 +2004,26 @@ impl Message<ReadAppResource> for Mcp {
                             ));
                         }
                         env_pool
-                            .get_or_connect(&m.server, &server_spec, &auth_dir, &ov, m.session)
+                            .get_or_connect(
+                                &m.server,
+                                &server_spec,
+                                &auth_dir,
+                                &ov,
+                                m.session,
+                                allow_private_network,
+                            )
                             .await
                             .map_err(|e| format!("MCP server connect failed: {e}"))?
                     }
                     Some(ov) if ov.mcp_env.contains_key(&m.server) => env_pool
-                        .get_or_connect(&m.server, &server_spec, &auth_dir, &ov, m.session)
+                        .get_or_connect(
+                            &m.server,
+                            &server_spec,
+                            &auth_dir,
+                            &ov,
+                            m.session,
+                            allow_private_network,
+                        )
                         .await
                         .map_err(|e| format!("MCP server connect failed: {e}"))?,
                     _ => default_service,
@@ -2039,6 +2072,7 @@ impl Message<ReRegister> for Mcp {
             &self.auth_dir,
             &self.registry,
             ctx.actor_ref(),
+            self.allow_private_network,
         )
         .await;
     }
@@ -2308,9 +2342,16 @@ impl Message<McpLogin> for Mcp {
         let Some(spec) = desired(&self.dir).remove(&name) else {
             return Err(format!("unknown mcp server `{name}`"));
         };
-        let Transport::Http { url, oauth, .. } = spec.transport else {
+        let Transport::Http {
+            url,
+            oauth,
+            allow_private_network,
+            ..
+        } = spec.transport
+        else {
             return Err(format!("{name} is a stdio server; nothing to log in to"));
         };
+        let allow_private = allow_private_network.unwrap_or(self.allow_private_network);
         let url = expand(&url).await.map_err(|e| format!("{name}: {e}"))?;
         let oauth = oauth
             .unwrap_or_default()
@@ -2323,7 +2364,7 @@ impl Message<McpLogin> for Mcp {
         let (port, back) = ::oauth::callback(want_port)
             .await
             .map_err(|e| format!("{name}: {e}"))?;
-        let mut manager = AuthorizationManager::new(url.as_str())
+        let mut manager = oauth::authorization_manager(url.as_str(), allow_private, None)
             .await
             .map_err(|e| e.to_string())?;
         manager.set_credential_store(oauth::McpCredStore::login(
@@ -2486,6 +2527,7 @@ impl Message<AddServer> for Mcp {
             &spec,
             &self.auth_dir,
             Some(Arc::clone(&self.state.app_cache)),
+            self.allow_private_network,
         )
         .await
         {
@@ -2528,6 +2570,7 @@ impl Message<AddServer> for Mcp {
             &self.auth_dir,
             &self.registry,
             ctx.actor_ref(),
+            self.allow_private_network,
         )
         .await;
         self.rt.publish(progress(&self.state)).await;
@@ -2556,7 +2599,7 @@ impl Message<TestServer> for Mcp {
         let Some(spec) = entry(&m.entry, &self.dir) else {
             return Err("entry is disabled or malformed".into());
         };
-        match attempt(&m.name, &spec, &self.auth_dir).await {
+        match attempt(&m.name, &spec, &self.auth_dir, self.allow_private_network).await {
             Ok((service, remote)) => {
                 let mut tools: Vec<String> =
                     remote.into_iter().map(|t| t.name.to_string()).collect();
@@ -2804,9 +2847,19 @@ impl Mcp {
             let me = me.clone();
             let auth_dir = self.auth_dir.clone();
             let app_cache = Arc::clone(&state.app_cache);
+            let allow_private_network = self.allow_private_network;
             let task = tokio::spawn({
                 let (name, spec) = (name.clone(), spec.clone());
-                async move { attempt_with_cache(&name, &spec, &auth_dir, Some(app_cache)).await }
+                async move {
+                    attempt_with_cache(
+                        &name,
+                        &spec,
+                        &auth_dir,
+                        Some(app_cache),
+                        allow_private_network,
+                    )
+                    .await
+                }
             });
             tokio::spawn(async move {
                 // A panicking connect is a failed one: `pending` never sticks.
@@ -2823,6 +2876,7 @@ impl Mcp {
                 &self.auth_dir,
                 &self.registry,
                 me,
+                self.allow_private_network,
             )
             .await;
             self.rt.publish(progress(&self.state)).await;
@@ -3180,6 +3234,7 @@ impl Message<Settled> for Mcp {
                 &self.auth_dir,
                 &self.registry,
                 ctx.actor_ref(),
+                self.allow_private_network,
             )
             .await;
         }
@@ -3541,7 +3596,7 @@ fn http_lifecycle() -> ClientLifecycleMode {
 /// `$(gh auth token)` runs once per connection and not on every reconcile.
 #[cfg(test)]
 async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Result<Service> {
-    connect_with_cache(name, spec, auth_dir, None).await
+    connect_with_cache(name, spec, auth_dir, None, true).await
 }
 
 async fn connect_with_cache(
@@ -3549,6 +3604,7 @@ async fn connect_with_cache(
     spec: &ServerSpec,
     auth_dir: &Path,
     app_cache: Option<Arc<apps::McpAppResourceCache>>,
+    default_allow_private: bool,
 ) -> anyhow::Result<Service> {
     // 254 P1: the server, its `$VAR`s and `$(cmd)`s run in the user's login environment: wait for it.
     platform::env::login_env_ready().await;
@@ -3593,7 +3649,12 @@ async fn connect_with_cache(
                 "stdio MCP servers are not supported on iOS; use a remote HTTP MCP server"
             );
         }
-        Transport::Http { url, headers, .. } => {
+        Transport::Http {
+            url,
+            headers,
+            allow_private_network,
+            ..
+        } => {
             let url = expand(url).await?;
             let headers = &expand_map(headers).await?;
             let mut custom = HashMap::new();
@@ -3615,8 +3676,9 @@ async fn connect_with_cache(
                     .await?
             } else {
                 let http = reqwest::Client::new();
-                let mut manager = AuthorizationManager::new(url.as_str()).await?;
-                manager.with_client(http.clone())?;
+                let allow_private = allow_private_network.unwrap_or(default_allow_private);
+                let mut manager =
+                    oauth::authorization_manager(url.as_str(), allow_private, None).await?;
                 manager.set_credential_store(oauth::McpCredStore::runtime(
                     name.to_owned(),
                     auth_dir.join(format!("{name}.json")),
@@ -3648,6 +3710,7 @@ async fn connect_with_overlay(
     auth_dir: &Path,
     overlay: &crate::spawn_wrap::SessionOverlay,
     session: runtime::SessionId,
+    default_allow_private: bool,
 ) -> anyhow::Result<(Service, Option<PathBuf>)> {
     // 254 P1: the server, its `$VAR`s and `$(cmd)`s run in the user's login environment: wait for it.
     platform::env::login_env_ready().await;
@@ -3742,7 +3805,12 @@ async fn connect_with_overlay(
                 "stdio MCP servers are not supported on iOS; use a remote HTTP MCP server"
             );
         }
-        Transport::Http { url, headers, .. } => {
+        Transport::Http {
+            url,
+            headers,
+            allow_private_network,
+            ..
+        } => {
             // Substitute `{{env_file:...}}` and `${VAR}` / `$VAR` from the session's overlay
             // before standard expansion, then verify the URL host against `overlay`'s fence and
             // host rules and route/validate redirects and resolved IPs (232 §17.1 H2/H3).
@@ -3775,8 +3843,13 @@ async fn connect_with_overlay(
                     )
                     .await?
             } else {
-                let mut manager = AuthorizationManager::new(expanded_url.as_str()).await?;
-                manager.with_client(http.clone())?;
+                let allow_private = allow_private_network.unwrap_or(default_allow_private);
+                let mut manager = oauth::authorization_manager(
+                    expanded_url.as_str(),
+                    allow_private,
+                    Some((session, overlay)),
+                )
+                .await?;
                 manager.set_credential_store(oauth::McpCredStore::runtime(
                     name.to_owned(),
                     auth_dir.join(format!("{name}.json")),
@@ -4129,8 +4202,13 @@ fn progress(state: &State) -> McpProgress {
 }
 
 /// Connect and list tools, bounded by [`CONNECT_TIMEOUT`].
-async fn attempt(name: &str, spec: &ServerSpec, auth_dir: &Path) -> Attempt {
-    attempt_with_cache(name, spec, auth_dir, None).await
+async fn attempt(
+    name: &str,
+    spec: &ServerSpec,
+    auth_dir: &Path,
+    allow_private_network: bool,
+) -> Attempt {
+    attempt_with_cache(name, spec, auth_dir, None, allow_private_network).await
 }
 
 /// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
@@ -4140,10 +4218,12 @@ fn attempt_with_cache<'a>(
     spec: &'a ServerSpec,
     auth_dir: &'a Path,
     app_cache: Option<Arc<apps::McpAppResourceCache>>,
+    allow_private_network: bool,
 ) -> BoxFuture<'a, Attempt> {
     Box::pin(async move {
         tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let service = connect_with_cache(name, spec, auth_dir, app_cache).await?;
+            let service =
+                connect_with_cache(name, spec, auth_dir, app_cache, allow_private_network).await?;
             let remote = service.list_all_tools().await?;
             anyhow::Ok((service, remote))
         })
@@ -4173,6 +4253,7 @@ async fn register(
     auth_dir: &Path,
     registry: &ActorRef<ToolRegistry>,
     me: &ActorRef<Mcp>,
+    allow_private_network: bool,
 ) {
     if !state.attached {
         let _ = registry.ask(AttachMcp(me.downgrade())).await;
@@ -4249,6 +4330,7 @@ async fn register(
                     server_name: server.clone(),
                     server_spec: r.spec.clone(),
                     auth_dir: auth_dir.to_path_buf(),
+                    allow_private_network,
                     env_pool: Arc::clone(&state.env_pool),
                     app_meta,
                     app_cache: Arc::clone(&state.app_cache),
@@ -4268,6 +4350,13 @@ async fn register(
             r.tools.insert(remote, name);
         }
     }
+}
+
+/// Read `web.allow_private_network` from `rt.config` (default `true`, design doc 16 §5).
+fn web_allow_private_network(rt: &Runtime) -> bool {
+    rt.config
+        .extract_inner::<bool>("web.allow_private_network")
+        .unwrap_or(true)
 }
 
 /// Register the MCP source tools (natives, so they win clashes), spawn the
@@ -4307,6 +4396,7 @@ pub async fn start(
     }
     let natives = registry.ask(NonMcpToolNames).await?;
     let auth_dir = ::oauth::Store::new(&rt.data_dir).mcp_dir();
+    let allow_private_network = web_allow_private_network(rt);
     let mcp = Mcp::spawn_with_mailbox(
         Mcp {
             state: State {
@@ -4318,6 +4408,7 @@ pub async fn start(
             auth_dir: auth_dir.clone(),
             registry: registry.clone(),
             policy,
+            allow_private_network,
             rt: rt.clone(),
             machine: machine(),
             origin: None,
@@ -4331,6 +4422,7 @@ pub async fn start(
     tokio::spawn(proactive_oauth_refresher(
         dir.clone(),
         auth_dir,
+        allow_private_network,
         rt.shutdown.clone(),
     ));
 
@@ -4381,6 +4473,7 @@ const OAUTH_REFRESH_BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
 async fn proactive_oauth_refresher(
     dir: PathBuf,
     auth_dir: PathBuf,
+    allow_private_network: bool,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     let mut migrated = false;
@@ -4398,10 +4491,24 @@ async fn proactive_oauth_refresher(
         if let Some(_grants) = secrets::test_grants_try_read()
             && let Some(_secrets) = secrets::test_secrets_try_read()
         {
-            run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
+            run_oauth_refresh_tick(
+                &dir,
+                &auth_dir,
+                allow_private_network,
+                &mut migrated,
+                &mut backoff,
+            )
+            .await;
         }
         #[cfg(not(test))]
-        run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
+        run_oauth_refresh_tick(
+            &dir,
+            &auth_dir,
+            allow_private_network,
+            &mut migrated,
+            &mut backoff,
+        )
+        .await;
         tokio::select! {
             _ = tick.tick() => {}
             () = shutdown.cancelled() => return,
@@ -4412,6 +4519,7 @@ async fn proactive_oauth_refresher(
 async fn run_oauth_refresh_tick(
     dir: &Path,
     auth_dir: &Path,
+    allow_private_network: bool,
     migrated: &mut bool,
     backoff: &mut HashMap<String, (u32, u32, tokio::time::Instant)>,
 ) {
@@ -4419,7 +4527,7 @@ async fn run_oauth_refresh_tick(
         *migrated = oauth::migrate_files(auth_dir).await;
     }
     if ::oauth::is_hub() {
-        refresh_due_mcp_oauth(dir, auth_dir, backoff).await;
+        refresh_due_mcp_oauth(dir, auth_dir, allow_private_network, backoff).await;
     } else {
         backoff.clear();
     }
@@ -4431,6 +4539,7 @@ async fn run_oauth_refresh_tick(
 async fn refresh_due_mcp_oauth(
     dir: &Path,
     auth_dir: &Path,
+    default_allow_private: bool,
     backoff: &mut HashMap<String, (u32, u32, tokio::time::Instant)>,
 ) {
     if secrets::sealed().is_some() {
@@ -4447,7 +4556,13 @@ async fn refresh_due_mcp_oauth(
         if gates.server_off(&name) {
             continue;
         }
-        let Transport::Http { url, headers, .. } = &spec.transport else {
+        let Transport::Http {
+            url,
+            headers,
+            allow_private_network,
+            ..
+        } = &spec.transport
+        else {
             continue;
         };
         if headers
@@ -4468,7 +4583,8 @@ async fn refresh_due_mcp_oauth(
         {
             continue;
         }
-        match proactive_refresh_one(&name, url, auth_dir).await {
+        let allow_private = allow_private_network.unwrap_or(default_allow_private);
+        match proactive_refresh_one(&name, url, auth_dir, allow_private).await {
             Ok(true) => {
                 backoff.remove(&name);
                 tracing::info!(server = %name, "mcp oauth: proactively refreshed token");
@@ -4506,11 +4622,14 @@ async fn refresh_due_mcp_oauth(
     }
 }
 
-async fn proactive_refresh_one(name: &str, raw_url: &str, auth_dir: &Path) -> anyhow::Result<bool> {
+async fn proactive_refresh_one(
+    name: &str,
+    raw_url: &str,
+    auth_dir: &Path,
+    allow_private: bool,
+) -> anyhow::Result<bool> {
     let url = expand(raw_url).await?;
-    let http = reqwest::Client::new();
-    let mut manager = AuthorizationManager::new(url.as_str()).await?;
-    manager.with_client(http)?;
+    let mut manager = oauth::authorization_manager(url.as_str(), allow_private, None).await?;
     manager.set_credential_store(oauth::McpCredStore::runtime(
         name.to_owned(),
         auth_dir.join(format!("{name}.json")),
@@ -4953,6 +5072,7 @@ mod tests {
                 url: url.into(),
                 headers: BTreeMap::new(),
                 oauth: None,
+                allow_private_network: None,
             },
             timeout: None,
         };
@@ -5230,6 +5350,7 @@ mod tests {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
                 oauth,
+                allow_private_network: None,
             },
             timeout: None,
         };
@@ -5538,6 +5659,7 @@ mod tests {
                 url,
                 headers: BTreeMap::new(),
                 oauth: None,
+                allow_private_network: None,
             },
             timeout: None,
         }
@@ -5663,6 +5785,7 @@ mod tests {
                     "Bearer $(gh auth token)".into(),
                 )]),
                 oauth: None,
+                allow_private_network: None,
             },
             timeout: None,
         };
@@ -5708,6 +5831,7 @@ mod tests {
                 url: "https://gitmcp.io/docs".into(),
                 headers: BTreeMap::new(),
                 oauth: None,
+                allow_private_network: None,
             },
             timeout: None,
         };
@@ -5818,6 +5942,7 @@ mod tests {
             auth_dir: root.path().join("oauth"),
             registry: registry.clone(),
             policy: Policy::default(),
+            allow_private_network: true,
             rt: Runtime::new(figment::Figment::new(), root.path().to_path_buf()),
             machine: None,
             origin: None,
@@ -5928,6 +6053,7 @@ mod tests {
             auth_dir: root.join("oauth"),
             registry: crate::registry::tests::registry(Vec::new(), None),
             policy: Policy::default(),
+            allow_private_network: true,
             rt: Runtime::new(figment::Figment::new(), root.to_owned()),
             machine,
             origin: None,
@@ -6607,6 +6733,7 @@ mod tests {
             auth_dir: root.join("oauth"),
             registry: registry.clone(),
             policy: Policy::default(),
+            allow_private_network: true,
             rt: Runtime::new(figment::Figment::new(), root.to_owned()),
             machine: None,
             origin: None,
@@ -7121,6 +7248,7 @@ mod tests {
             auth_dir: root.path().join("oauth"),
             registry: registry.clone(),
             policy: Policy::default(),
+            allow_private_network: true,
             rt: Runtime::new(figment::Figment::new(), root.path().to_owned()),
             machine: None,
             origin: None,
@@ -7652,6 +7780,7 @@ mod tests {
                         url: "http://127.0.0.1:1/mcp".into(),
                         headers: BTreeMap::new(),
                         oauth: None,
+                        allow_private_network: None,
                     },
                     timeout: None,
                 },
@@ -7667,6 +7796,7 @@ mod tests {
             auth_dir: dir.path().join("oauth"),
             registry: reg,
             policy: Policy::default(),
+            allow_private_network: true,
             machine: None,
             origin: None,
             paired: || None,
@@ -7946,6 +8076,78 @@ mod tests {
                 "no client was told anything"
             );
             assert!(grants.load_json("mcp.system-idp").contains("mock-access"));
+        }
+    }
+
+    #[tokio::test]
+    async fn web_allow_private_network_defaults_true_and_reads_config() {
+        let dir = crate::test_dir("mcp-private-cfg");
+        let default_rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        assert!(web_allow_private_network(&default_rt));
+
+        let off_rt = Runtime::new(
+            figment::Figment::new().merge(("web.allow_private_network", false)),
+            dir.path().to_path_buf(),
+        );
+        assert!(!web_allow_private_network(&off_rt));
+
+        let on_rt = Runtime::new(
+            figment::Figment::new().merge(("web.allow_private_network", true)),
+            dir.path().to_path_buf(),
+        );
+        assert!(web_allow_private_network(&on_rt));
+    }
+
+    #[test]
+    fn entry_parses_per_server_allow_private_network_override() {
+        let json = serde_json::json!({
+            "mcpServers": {
+                "inherit": { "url": "https://observe.privatebase.io/api/default/mcp" },
+                "allow": { "url": "https://observe.privatebase.io/api/default/mcp", "allow_private_network": true },
+                "deny": { "url": "https://observe.privatebase.io/api/default/mcp", "allow_private_network": false }
+            }
+        });
+        let got: HashMap<String, ServerSpec> = parse_file("priv", &json).into_iter().collect();
+        let flag = |name: &str| match &got[name].transport {
+            Transport::Http {
+                allow_private_network,
+                ..
+            } => *allow_private_network,
+            Transport::Stdio { .. } => panic!("expected http"),
+        };
+        assert_eq!(flag("inherit"), None);
+        assert_eq!(flag("allow"), Some(true));
+        assert_eq!(flag("deny"), Some(false));
+    }
+
+    #[tokio::test]
+    async fn mcp_login_refuses_cloud_metadata_base_urls_even_when_private_allowed() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
+        let root = crate::test_dir("mcp-login-imds");
+        let mcp = actor(root.path(), None);
+
+        for (name, url) in [
+            ("imds-v4", "http://169.254.169.254/latest/meta-data/"),
+            ("imds-v6", "http://[fd00:ec2::254]/latest/meta-data/"),
+            ("imds-host", "http://metadata.google.internal/mcp"),
+        ] {
+            std::fs::write(
+                root.path().join(format!("mcp/{name}.json")),
+                serde_json::json!({ "url": url }).to_string(),
+            )
+            .unwrap();
+            let err = mcp
+                .ask(McpLogin {
+                    server: name.into(),
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("not allowed"),
+                "expected cloud metadata refusal for `{url}`, got: {err}"
+            );
         }
     }
 }

@@ -342,7 +342,7 @@ See [Notebooks](/docs/workspace/notebooks).
 | `web.timeout_ms` / `overall_timeout_ms` / `max_fetch_bytes` / `max_redirects` | `4000` / `6000` / `2097152` / `5` | fetch limits |
 | `web.impersonate` / `header_ladder` | `always` / `true` | when page fetches use the Chrome-emulating client: `always`, `on_challenge` or `never`; under `on_challenge`, escalate after a diagnosed 403/503 challenge |
 | `web.user_agent` / `accept_language` | built in / `en-US,en;q=0.9` | sent on every request |
-| `web.allow_private_network` | `true` | the web tools (`read_url`, `http_request`, `scrape_url`, `crawl`, `map_site`, `site_*`) reach localhost, LAN addresses and `.local` names. Cloud metadata endpoints and capped contacts never do. Restart to apply |
+| `web.allow_private_network` | `true` | the web tools (`read_url`, `http_request`, `scrape_url`, `crawl`, `map_site`, `site_*`) and remote MCP OAuth requests reach localhost, LAN and private/VPN addresses. Cloud metadata endpoints and capped contacts never do. Restart to apply |
 | `scrape.enabled` | `true` | `scrape_url`, `crawl`, `map_site` |
 | `scrape.concurrency` / `max_pages` / `max_depth` | `5` / `50` / `3` | `crawl` and `map_site` limits |
 | `scrape.same_domain` / `robots` / `delay_ms` | `true` / `true` / `100` | stay under the seed's host; honour `robots.txt`; per-host gap (a larger `Crawl-delay` wins, capped at 10 s) |
