@@ -1854,6 +1854,10 @@ fn page(
 
 /// Result of an inner call the cell never awaited, once the turn is over.
 const NOT_RUN: &str = "ERROR: not run: the cell ended before this call was awaited";
+/// Result of a tool call whose `ChatRole::Tool` row was never persisted before
+/// a later assistant message or turn close.
+const ORPHANED_TOOL: &str =
+    "ERROR: not run: the turn moved on before this tool result was recorded";
 
 /// Nested cards (08 as-built): right after each `python` card, its stored
 /// inner calls in `n` order as `Tool` entries with ids `<parent>.<n>`. Runs

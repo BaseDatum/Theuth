@@ -606,12 +606,18 @@ export function lastOpenedBy(history: readonly HistoryEntry[]): string | null | 
   return undefined
 }
 
-/** 146 D7: a session loaded with `running === false` whose last entry is a result-less tool call — an ACP child
- * killed mid-call by an engine restart — shows that card interrupted instead of spinning forever. */
+/** 146 D7 / T-892: a session loaded with `running === false` cannot still be inside any tool call — mark every
+ * result-less tool entry interrupted so neither lone calls nor python groups with already-settled children spin. */
 export function interruptDangling(entries: Entry[]): Entry[] {
-  const at = entries.length - 1;
-  const last = entries[at];
-  return last?.kind === "tool" && !last.result ? replaceAt(entries, at, { ...last, interrupted: true }) : entries;
+  let out: Entry[] | null = null;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.kind === "tool" && !e.result && !e.interrupted) {
+      if (!out) out = entries.slice();
+      out[i] = { ...e, interrupted: true };
+    }
+  }
+  return out ?? entries;
 }
 
 function historyEntries(h: HistoryEntry): Entry[] {
@@ -1688,12 +1694,15 @@ function turn(
         appDrafts.set(id, { ...d, status: "cancelled" });
       }
       const hasPending = s.entries.some((t) => t.kind === "tool" && t.pending);
-      const entries = hasPending ? s.entries.filter((t) => !(t.kind === "tool" && t.pending)) : s.entries;
+      const filtered = hasPending ? s.entries.filter((t) => !(t.kind === "tool" && t.pending)) : s.entries;
+      const entries = interruptDangling(filtered);
+      const entriesChanged = entries !== s.entries;
       return {
         ...s,
         // A call the model abandoned mid-stream never starts; its app draft stays readable as cancelled source.
+        // Any started call that still lacks a result when the turn closes is marked interrupted so it never spins.
         entries,
-        ...(hasPending ? { entriesVersion: s.entriesVersion + 1 } : {}),
+        ...(entriesChanged ? { entriesVersion: s.entriesVersion + 1 } : {}),
         progress: s.progress.size ? new Map() : s.progress,
         appDrafts,
         usage: e.usage,

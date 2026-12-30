@@ -5,6 +5,14 @@ impl Agents {
     async fn turn_finished(&mut self, session: SessionId, turn: TurnId, stop_reason: &str) {
         self.running.remove(&session);
         self.running_turn_seq.remove(&session);
+        if !self.closing.contains(&session)
+            && let Err(e) = self
+                .store_for(session)
+                .close_open_inner_calls(session, NOT_RUN)
+                .await
+        {
+            tracing::warn!(session = %session, "close_open_inner_calls: {e:#}");
+        }
         if let Some(timer) = self.child_turns.remove(&session).and_then(|ct| ct.timer) {
             timer.abort();
         }

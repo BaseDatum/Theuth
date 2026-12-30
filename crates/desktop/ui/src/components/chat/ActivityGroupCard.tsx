@@ -115,8 +115,8 @@ function lowerFirst(s: string): string {
   return s ? s[0]!.toLowerCase() + s.slice(1) : s
 }
 
-function isLiveTool(e: Tool): boolean {
-  return !e.interrupted && (e.pending || !e.result)
+function isLiveTool(e: Tool, live = true): boolean {
+  return live && !e.interrupted && (e.pending || !e.result)
 }
 
 /** Boolean wrapper over `isPythonCall` so `!isPy(tool)` does not narrow `Tool` to `never`. */
@@ -161,7 +161,7 @@ function lastCompletedHint(items: readonly ActivityItem[]): string | null {
  * Concise summary + status preview for an outer activity group.
  * Example: `Thought · ran code ×2 · 8 tools · recalled from log · 3 failed` with hint `✓ r1 set: fires at …`.
  */
-export function summarizeActivity(items: readonly ActivityItem[]): Summary {
+export function summarizeActivity(items: readonly ActivityItem[], live = true): Summary {
   const flat = activityEntries(items)
 
   // Map child tool calls back to their parent python cell so we know which cells made tool calls vs ran bare code,
@@ -195,7 +195,7 @@ export function summarizeActivity(items: readonly ActivityItem[]): Summary {
     switch (e.kind) {
       case 'reasoning':
         thoughts++
-        if (!e.done) {
+        if (live && !e.done) {
           running = true
           liveThinking = e
         }
@@ -203,10 +203,10 @@ export function summarizeActivity(items: readonly ActivityItem[]): Summary {
       case 'tool':
         if (isPy(e)) {
           const hasChildren = childCells.has(e.callId)
-          const live = isLiveTool(e)
-          if (live) running = true
+          const cellLive = isLiveTool(e, live)
+          if (cellLive) running = true
           if (!hasChildren) {
-            if (live) liveBareCells++
+            if (cellLive) liveBareCells++
             else bareCodeCells++
           }
           if (e.result) {
@@ -218,7 +218,7 @@ export function summarizeActivity(items: readonly ActivityItem[]): Summary {
           }
         } else {
           toolCalls++
-          if (isLiveTool(e)) running = true
+          if (isLiveTool(e, live)) running = true
           if (e.result) {
             if (e.result.isError) failedCount++
             else succeededCount++
@@ -276,15 +276,15 @@ export function summarizeActivity(items: readonly ActivityItem[]): Summary {
     // Surface the latest in-progress item while live.
     for (let i = flat.length - 1; i >= 0; i--) {
       const e = flat[i] as Entry
-      if (e.kind === 'tool' && !isPy(e) && isLiveTool(e)) {
+      if (e.kind === 'tool' && !isPy(e) && isLiveTool(e, live)) {
         hint = `running ${e.name}…`
         break
       }
-      if (e.kind === 'reasoning' && !e.done) {
+      if (e.kind === 'reasoning' && live && !e.done) {
         hint = lastNonEmptyLine(e.text) ?? 'thinking…'
         break
       }
-      if (isPythonCall(e) && isLiveTool(e)) {
+      if (isPythonCall(e) && isLiveTool(e, live)) {
         hint = showedRunningCodeInSummary ? lastCompletedHint(items) : 'running code…'
         break
       }
@@ -328,10 +328,12 @@ export const ActivityGroupCard = memo(function ActivityGroupCard({
   items,
   prompts,
   session,
+  live = true,
 }: {
   items: ActivityItem[]
   prompts: Prompt[] | null
   session: string
+  live?: boolean
 }) {
   const readMemberOpen = () => {
     const s = useToolRuns.getState()
@@ -347,7 +349,7 @@ export const ActivityGroupCard = memo(function ActivityGroupCard({
   }
   const memberOpen = useSyncExternalStore(useToolRuns.subscribe, readMemberOpen, readMemberOpen)
   const [open, setOpen] = useDisclosure(activityKey(items), memberOpen)
-  const { text, running, failed, hint } = summarizeActivity(items)
+  const { text, running, failed, hint } = summarizeActivity(items, live)
   const flat = activityEntries(items)
   const { headerRef, foldIn, hintTick, pulseAbsorb } = useRunStackMotion(flat.length, running, hint)
   const fold = useToolFold(open, pulseAbsorb)
@@ -404,7 +406,7 @@ export const ActivityGroupCard = memo(function ActivityGroupCard({
           >
             {items.map((item) =>
               Array.isArray(item) ? (
-                <ToolRunCard key={item[0]!.id} run={item} prompts={null} session={session} />
+                <ToolRunCard key={item[0]!.id} run={item} prompts={null} session={session} live={live} />
               ) : (
                 <Message key={item.id} entry={item} prompts={null} session={session} />
               ),

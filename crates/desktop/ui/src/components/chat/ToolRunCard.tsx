@@ -241,11 +241,11 @@ export type Summary = {
 
 /** Header of a tool run or a fold: python cells are not counted, their calls are (`ran code × N` when the fold holds no
  * call at all); the duration spans every call and cell. */
-export function summarize(run: Run): Summary {
+export function summarize(run: Run, live = true): Summary {
   const tools = run.filter((e): e is Tool => e.kind === 'tool' && !isPythonCall(e))
   const jobs = run.filter(isJob).length
   if (!tools.length && !jobs && run.some(isPythonCall)) return summarizeCells(run)
-  const current = tools.findIndex((t) => !t.result)
+  const current = live ? tools.findIndex((t) => !t.result && !t.interrupted) : -1
   const done = tools.filter((t) => t.result)
   const failed = done.filter((t) => t.result?.isError)
   const mostlyFailed = failed.length > done.length - failed.length
@@ -278,12 +278,12 @@ export type GroupSummary = Summary & { /** Calls the cell made: the cards under 
 
 /** Header of a python group: `3 tools` (the calls its cell made, deliverables shown beside the group not counted), `running · 3 tools` while the cell runs, `ran code` for a cell that called nothing,
  * then the duration and the failed calls. The word "python" never appears. A cell that errors itself is red and shows its first error line (`hint`). */
-export function summarizeGroup(group: Run): GroupSummary {
+export function summarizeGroup(group: Run, live = true): GroupSummary {
   const call = group[0] as Tool
   const calls = group.slice(1).filter((e): e is Tool => e.kind === 'tool')
   const done = calls.filter((t) => t.result)
   const failed = done.filter((t) => t.result?.isError)
-  const running = !call.interrupted && (call.pending || !call.result)
+  const running = live && !call.interrupted && (call.pending || !call.result)
   const last = done[done.length - 1]
   const lastLine = last?.result ? `${last.result.isError ? '✗' : '✓'} ${resultLine(last.name === 'invoke' ? invokeVisible(last.result.output) : last.result.output)}` : null
   const crashed = call.result?.isError === true
@@ -300,9 +300,9 @@ export function summarizeGroup(group: Run): GroupSummary {
 }
 
 /** A folded run: consecutive peer cards from one sender (`PeerGroup`), a python call with its runtime calls alone (`PythonGroup`), or tool calls, job results and python cells (`ToolRun`). */
-export const ToolRunCard = memo(function ToolRunCard({ run, prompts, session }: { run: Run; prompts: Prompt[] | null; session: string }) {
-  if (isPythonGroup(run)) return <PythonGroup group={run} prompts={prompts} session={session} />
-  return run[0]?.kind === 'peer' && !isJob(run[0]) ? <PeerGroup run={run as Peer[]} session={session} /> : <ToolRun run={run} prompts={prompts} session={session} />
+export const ToolRunCard = memo(function ToolRunCard({ run, prompts, session, live = true }: { run: Run; prompts: Prompt[] | null; session: string; live?: boolean }) {
+  if (isPythonGroup(run)) return <PythonGroup group={run} prompts={prompts} session={session} live={live} />
+  return run[0]?.kind === 'peer' && !isJob(run[0]) ? <PeerGroup run={run as Peer[]} session={session} /> : <ToolRun run={run} prompts={prompts} session={session} live={live} />
 })
 
 /** Status line under a collapsed run header: muted like a collapsed Thought row, except the leading ✓/✗ keeps its tone. */
@@ -392,7 +392,7 @@ function RunToggle({
  * collapsed, as on a group's card.
  * Prompts waiting on a call in the run render under the header whether or not it is open: an approval must never hide
  * inside a collapsed run. */
-function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null; session: string }) {
+function ToolRun({ run, prompts, session, live = true }: { run: Run; prompts: Prompt[] | null; session: string; live?: boolean }) {
   const first = run[0] as Entry
   const member = useDisclosed((open) =>
     run.some((e) =>
@@ -402,7 +402,7 @@ function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null
     ),
   )
   const [open, setOpen] = useDisclosure(disclosureKey('run', first.kind === 'tool' ? first.callId : first.id), member)
-  const { text, running, failed, hint } = summarize(run)
+  const { text, running, failed, hint } = summarize(run, live)
   const runEnvs = collectRunEnvs(run)
   const { headerRef, foldIn, hintTick, pulseAbsorb } = useRunStackMotion(run.length, running, hint)
   const fold = useToolFold(open, pulseAbsorb)
@@ -482,12 +482,12 @@ function CellCode({ call }: { call: Tool }) {
  * cell's output when it failed or the source is open). Open state is in the disclosure store (`run|<call id>`, `code|<call id>`).
  * Until the user toggles the group it is open whenever a member's own card is, like `ToolRun`. A failed call or a cell that errors keeps the
  * header red and, collapsed, its first line visible; prompts waiting on a call render under the header either way. */
-function PythonGroup({ group, prompts, session }: { group: Run; prompts: Prompt[] | null; session: string }) {
+function PythonGroup({ group, prompts, session, live = true }: { group: Run; prompts: Prompt[] | null; session: string; live?: boolean }) {
   const call = group[0] as Tool
   const calls = group.slice(1)
   const member = useDisclosed((open) => calls.some((e) => e.kind === 'tool' && open[toolKey(e.callId)] === true))
   const [open, setOpen] = useDisclosure(disclosureKey('run', call.callId), member)
-  const { text, running, failed, hint } = summarizeGroup(group)
+  const { text, running, failed, hint } = summarizeGroup(group, live)
   const runEnvs = collectRunEnvs(group)
   const invokeCalls = calls.filter((e): e is Tool => e.kind === 'tool' && e.name === 'invoke')
   const { result } = call

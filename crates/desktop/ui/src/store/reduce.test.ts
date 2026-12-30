@@ -1550,7 +1550,7 @@ test('109 LIVE: a child\u2019s TurnResumed shows it running (own slice and the p
   expect(runningSubagents([kid], draft)).toBe(0)
 })
 
-test('146 D7: a dead ACP child\u2019s dangling history tool call loads interrupted; a running or native one does not', () => {
+test('146 D7 / T-892: idle sessions (ACP or native) mark dangling history tool calls interrupted; running ones do not', () => {
   const st = useSessions.getState()
   const dangling = (id: string, agent: string | null, running: boolean) => {
     st.loadHistory(
@@ -1572,7 +1572,53 @@ test('146 D7: a dead ACP child\u2019s dangling history tool call loads interrupt
   }
   expect(dangling('dead', 'omp', false)).toMatchObject({ kind: 'tool', callId: 'c1', interrupted: true })
   expect(dangling('alive', 'omp', true)).not.toHaveProperty('interrupted')
-  expect(dangling('native', null, false)).not.toHaveProperty('interrupted')
+  expect(dangling('native', null, false)).toMatchObject({ kind: 'tool', callId: 'c1', interrupted: true })
+  expect(dangling('native-live', null, true)).not.toHaveProperty('interrupted')
+
+  // Non-trailing dangling parent `python` call followed by 4 failed nested `shell` calls on an idle load.
+  const err = 'ERROR: not run: the cell ended before this call was awaited'
+  st.loadHistory(
+    'native-py',
+    receiveComponent('method.agent.output.Loaded', {
+      ...loaded(),
+      agent: null,
+      running: false,
+      history: [
+        { peer: null, role: 'user', text: 'go', turn: 1, context: msg(1) },
+        { context: null, role: 'tool', call_id: 'py1', name: 'python', args: { code: 'x' }, result: null, files: [] },
+        ...[1, 2, 3, 4].map((n) => ({
+          context: null,
+          role: 'tool' as const,
+          call_id: `py1.${n}`,
+          name: 'shell',
+          args: { command: `c${n}` },
+          result: [err, true] as [string, boolean],
+          files: [],
+        })),
+      ],
+      first_seq: 1,
+      more: false,
+    }),
+    'replace',
+  )
+  const pyEntry = useSessions.getState().sessions['native-py']?.entries.find((e) => e.kind === 'tool' && e.callId === 'py1')
+  expect(pyEntry).toMatchObject({ kind: 'tool', callId: 'py1', interrupted: true })
+})
+
+test('T-892: TurnFinished marks result-less started tool calls interrupted so a finished python group never spins', () => {
+  const err = 'ERROR: not run: the cell ended before this call was awaited'
+  const s = run([
+    { type: 'TurnStarted', session: S, turn: T, text: 'go', turn_seq: 1, model: 'm' },
+    { type: 'ToolCallStarted', session: S, turn: T, call_id: 'py1', name: 'python', args: { code: 'x' } },
+    ...[1, 2, 3, 4].flatMap((n) => [
+      { type: 'ToolCallStarted' as const, session: S, turn: T, call_id: `py1.${n}`, name: 'shell', args: { command: `c${n}` } },
+      { type: 'ToolCallFinished' as const, session: S, turn: T, call_id: `py1.${n}`, output: err, is_error: true, files: [] },
+    ]),
+    { type: 'TurnFinished', session: S, turn: T, stop_reason: 'end_turn', usage, context: 15 },
+  ])
+  expect(s.running).toBe(false)
+  const py = s.entries.find((e) => e.kind === 'tool' && e.callId === 'py1')
+  expect(py).toMatchObject({ kind: 'tool', callId: 'py1', interrupted: true })
 })
 
 test('146 D7: a child\u2019s first turn-scoped event sets running on its slice and lights the parent\u2019s row; an awaiting row is kept', () => {

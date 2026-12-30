@@ -944,14 +944,23 @@ export function Transcript({
     cb(nextOffsets)
   }, [items, rows, totalSize, at])
 
+  const liveTurnStart = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!
+      if ('entry' in r && r.entry.kind === 'user' && r.entry.turn !== undefined) return i
+    }
+    return 0
+  }, [rows])
+
   const cell = (item: VirtualItem, row: Row) => {
     const entering = motionAllowed() && (entrance.current?.isEntering(row.key) ?? false)
+    const rowLive = running && item.index >= liveTurnStart
     const inner = 'entry' in row ? (
       <Message entry={row.entry} prompts={row.prompts} session={session} readOnly={readOnly} />
     ) : 'run' in row ? (
-      <ToolRunCard run={row.run} prompts={row.prompts} session={session} />
+      <ToolRunCard run={row.run} prompts={row.prompts} session={session} live={rowLive} />
     ) : 'activity' in row ? (
-      <ActivityGroupCard items={row.activity} prompts={row.prompts} session={session} />
+      <ActivityGroupCard items={row.activity} prompts={row.prompts} session={session} live={rowLive} />
     ) : 'gap' in row ? (
       <div className="flex items-center gap-3 py-2 text-xs text-fg-tertiary">
         <span className="h-px flex-1 bg-border-subtle" />

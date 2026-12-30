@@ -599,6 +599,112 @@ use super::*;
         assert_eq!(ids(&h), ["a"]);
     }
 
+    /// T-892: an assistant tool call whose `ChatRole::Tool` response was never
+    /// persisted (e.g. store pool timeout) before a later assistant message
+    /// stays in chronological order at its own seq with a terminal error rather
+    /// than floating to the tail of the transcript as a spinning group, and
+    /// `attach_inner` closes its unfinished nested calls even while a later turn
+    /// is running.
+    #[test]
+    fn render_flushes_orphaned_tool_calls_before_next_assistant() {
+        use genai::chat::ToolCall;
+        let call = |id: &str, name: &str| ToolCall {
+            thought_signatures: None,
+            call_id: id.into(),
+            fn_name: name.into(),
+            fn_arguments: serde_json::json!({}),
+        };
+        let messages = vec![
+            (0, ChatMessage::user("check infra")),
+            (
+                1,
+                ChatMessage::from(vec![
+                    call("py1", repl::NAME),
+                    call("st1", "set_status"),
+                ]),
+            ),
+            // No ChatRole::Tool row for seq 1; turn moved on to seq 2 and later turns.
+            (2, ChatMessage::assistant("moving on")),
+            (3, ChatMessage::user("later turn")),
+            (4, ChatMessage::assistant("latest reply")),
+        ];
+        let got = render(&messages, &BTreeMap::new(), &BTreeMap::new());
+        // Orphaned tool calls stay at seq 1, BEFORE seq 2 ("moving on"), with a terminal error.
+        let seqs: Vec<i64> = got.iter().map(|(s, _)| *s).collect();
+        assert_eq!(seqs, [0, 1, 1, 2, 3, 4]);
+        assert!(matches!(
+            &got[1].1,
+            HistoryEntry::Tool { call_id, name, result: Some((out, true)), .. }
+                if call_id == "py1" && name == repl::NAME && out == ORPHANED_TOOL
+        ));
+        assert!(matches!(
+            &got[2].1,
+            HistoryEntry::Tool { call_id, name, result: Some((out, true)), .. }
+                if call_id == "st1" && name == "set_status" && out == ORPHANED_TOOL
+        ));
+        // Even if a newer turn is currently running (`running = true`), `py1`'s
+        // 4 unfinished `shell` inner calls settle to `NOT_RUN` because `py1` is terminal.
+        let mut history: Vec<HistoryEntry> = got.into_iter().map(|(_, e)| e).collect();
+        let mut inner = HashMap::from([(
+            "py1".to_owned(),
+            (1..=4)
+                .map(|n| store::InnerCall {
+                    n,
+                    name: "shell".into(),
+                    args: serde_json::json!({ "command": format!("cmd {n}") }),
+                    result: None,
+                    files: Vec::new(),
+                })
+                .collect(),
+        )]);
+        attach_inner(&mut history, &mut inner, true);
+        for n in 1..=4 {
+            assert!(matches!(
+                &history[1 + n],
+                HistoryEntry::Tool { call_id, name, result: Some((out, true)), .. }
+                    if call_id == &format!("py1.{n}") && name == "shell" && out == NOT_RUN
+            ));
+        }
+    }
+
+    /// T-892: `Store::close_open_inner_calls` marks every `output IS NULL`
+    /// nested call in the session as `NOT_RUN` while preserving already-settled
+    /// calls.
+    #[tokio::test]
+    async fn close_open_inner_calls_marks_unclosed_not_run() {
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store.create_session(id, "m", None, None, None).await.unwrap();
+        store.append(id, &ChatMessage::user("go")).await.unwrap();
+        store
+            .inner_call_started(id, "py1.1", "shell", &serde_json::json!({"c": 1}))
+            .await
+            .unwrap();
+        store
+            .inner_call_finished(id, "py1.1", "done", false, &[])
+            .await
+            .unwrap();
+        for n in 1..=4 {
+            store
+                .inner_call_started(
+                    id,
+                    &format!("py2.{n}"),
+                    "shell",
+                    &serde_json::json!({"c": n}),
+                )
+                .await
+                .unwrap();
+        }
+        let closed = store.close_open_inner_calls(id, NOT_RUN).await.unwrap();
+        assert_eq!(closed, 4);
+        let all = store.inner_calls(id).await.unwrap();
+        assert_eq!(all["py1"][0].result, Some(("done".into(), false)));
+        assert_eq!(all["py2"].len(), 4);
+        for call in &all["py2"] {
+            assert_eq!(call.result, Some((NOT_RUN.into(), true)));
+        }
+    }
+
 
     /// A limit that would land inside a group of entries sharing one seq
     /// (sibling tool cards of one response row, a divider on its message)

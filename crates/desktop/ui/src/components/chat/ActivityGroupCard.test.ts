@@ -396,3 +396,19 @@ test('ActivityGroupCard: pending prompts remain visible even while collapsed', (
   expect(html).toContain('aria-expanded="false"')
   expect(html).toContain('rm -rf /tmp/x')
 })
+
+test('T-892: ActivityGroupCard on a finished turn (live=false) never reports running or renders a spinner', () => {
+  const err = 'ERROR: not run: the cell ended before this call was awaited'
+  const pyCall = tool(10, { callId: 'p1', name: 'python', result: undefined })
+  const shells = [1, 2, 3, 4].map((n) =>
+    tool(10 + n, { callId: `p1.${n}`, child: true, name: 'shell', result: { output: err, isError: true, files: [] } }),
+  )
+  const items = [thought('r1', true, 'check'), [pyCall, ...shells]]
+  expect(summarizeActivity(items, false)).toMatchObject({
+    text: 'Thought · 4 tools · 4 failed',
+    running: false,
+    failed: true,
+  })
+  const html = renderToStaticMarkup(createElement(ActivityGroupCard, { items, prompts: null, session: 's1', live: false }))
+  expect(html).not.toContain('animate-spin')
+})

@@ -866,8 +866,8 @@ export const createSessions = (options?: {
             set((st) => ({ sessions: { ...st.sessions, [id]: cur } }));
           return false;
         }
-        // 146 D7: an ACP child that is not running cannot still be inside its last tool call.
-        const entries = loaded.agent && !loaded.running ? interruptDangling(raw) : raw;
+        // 146 D7 / T-892: a session that is not running cannot still be inside any tool call (native or ACP).
+        const entries = !loaded.running ? interruptDangling(raw) : raw;
         const opened = lastOpenedBy(loaded.history);
         const browser =
           cur.browser ||

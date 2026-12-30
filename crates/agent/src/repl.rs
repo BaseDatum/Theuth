@@ -1749,6 +1749,7 @@ fn cap(s: &str, marker: impl FnOnce(usize) -> String) -> String {
 // ---------------------------------------------------------------------------
 
 /// A pending inner tool call: sandbox future id → what to invoke.
+#[derive(Clone)]
 struct PendingCall {
     /// Invocation order within the cell (the `n` of `"{call_id}.{n}"`).
     seq: u32,
@@ -1761,32 +1762,52 @@ struct PendingCall {
 
 /// Output of an inner call the cell created but never awaited.
 const NOT_AWAITED: &str = "ERROR: not run: the cell ended before this call was awaited";
+/// Output of an inner call that was in flight when the cell ended or was cancelled.
+const CELL_ENDED_IN_FLIGHT: &str = "ERROR: not run: the cell ended before this call finished";
 
-/// Inner calls whose `ToolCallStarted` went out and whose future the cell has
-/// not awaited yet. Whatever is left when the cell ends — return, raise, host
-/// error, timeout — is finished as an error and never invoked (`drain`); a
-/// cancelled cell (dropped `drive`) does the same from `Drop`, so no UI card
-/// spins forever.
+/// Inner calls whose `ToolCallStarted` went out and whose `ToolCallFinished`
+/// has not been published yet (`false` = unawaited future; `true` = in flight
+/// inside `ResolveFutures`). Whatever is left when the cell ends — return,
+/// raise, host error, timeout — is finished as an error (`drain`); a cancelled
+/// cell (dropped `drive`) does the same from `Drop`, so no UI card spins forever.
 struct Pending<'a> {
-    calls: HashMap<u32, PendingCall>,
+    calls: HashMap<u32, (PendingCall, bool)>,
     cx: &'a RunCx,
 }
 
 impl Pending<'_> {
     /// Remaining calls in invocation order, leaving none.
-    fn take(&mut self) -> Vec<PendingCall> {
-        let mut left: Vec<PendingCall> = self.calls.drain().map(|(_, c)| c).collect();
-        left.sort_unstable_by_key(|c| c.seq);
+    fn take(&mut self) -> Vec<(PendingCall, &'static str)> {
+        let mut left: Vec<(PendingCall, &'static str)> = self
+            .calls
+            .drain()
+            .map(|(_, (c, in_flight))| {
+                (
+                    c,
+                    if in_flight {
+                        CELL_ENDED_IN_FLIGHT
+                    } else {
+                        NOT_AWAITED
+                    },
+                )
+            })
+            .collect();
+        left.sort_unstable_by_key(|(c, _)| c.seq);
         left
     }
 
-    /// Finish every remaining call as not run; how many there were.
+    /// Finish every remaining call as not run; how many unawaited calls there were.
     async fn drain(&mut self) -> usize {
+        let unawaited = self
+            .calls
+            .values()
+            .filter(|(_, in_flight)| !in_flight)
+            .count();
         let left = self.take();
-        for c in &left {
-            self.cx.rt.publish(not_run(self.cx, c)).await;
+        for (c, msg) in &left {
+            self.cx.rt.publish(not_run(self.cx, c, msg)).await;
         }
-        left.len()
+        unawaited
     }
 }
 
@@ -1798,20 +1819,20 @@ impl Drop for Pending<'_> {
         let (left, cx) = (self.take(), self.cx.clone());
         if let Ok(h) = tokio::runtime::Handle::try_current() {
             h.spawn(async move {
-                for c in &left {
-                    cx.rt.publish(not_run(&cx, c)).await;
+                for (c, msg) in &left {
+                    cx.rt.publish(not_run(&cx, c, msg)).await;
                 }
             });
         }
     }
 }
 
-fn not_run(cx: &RunCx, c: &PendingCall) -> AgentEvent {
+fn not_run(cx: &RunCx, c: &PendingCall, msg: &str) -> AgentEvent {
     AgentEvent::ToolCallFinished {
         session: cx.session,
         turn: cx.turn,
         call_id: c.id.clone(),
-        output: NOT_AWAITED.into(),
+        output: msg.into(),
         is_error: true,
         files: Vec::new(),
         mcp_app: None,
@@ -2254,7 +2275,17 @@ impl Repl {
 
     /// Run one cell (08 §4.1, §3.3, §6, §5). `call_id` is the `python` tool
     /// call's id; inner calls are `"{call_id}.{n}"`.
-    pub async fn run(&mut self, call_id: &str, code: &str) -> ToolOutput {
+    /// Boxed so `Repl::run`'s multi-`drive` future does not bloat `Turn::execute`'s
+    /// debug stack frame.
+    pub fn run<'a>(
+        &'a mut self,
+        call_id: &'a str,
+        code: &'a str,
+    ) -> futures::future::BoxFuture<'a, ToolOutput> {
+        Box::pin(self.run_inner(call_id, code))
+    }
+
+    async fn run_inner(&mut self, call_id: &str, code: &str) -> ToolOutput {
         self.refresh_stubs().await;
         if let Err(e) = self.ensure_checkout().await {
             return self.finish_output(
@@ -2890,13 +2921,16 @@ impl Repl {
                                         .await;
                                     pending.calls.insert(
                                         fid,
-                                        PendingCall {
-                                            seq: n,
-                                            id,
-                                            local: cx.local.iter().any(|s| s.name == spec.name),
-                                            name: spec.name,
-                                            args,
-                                        },
+                                        (
+                                            PendingCall {
+                                                seq: n,
+                                                id,
+                                                local: cx.local.iter().any(|s| s.name == spec.name),
+                                                name: spec.name,
+                                                args,
+                                            },
+                                            false,
+                                        ),
                                     );
                                     ResumeValue::Future
                                 }
@@ -2920,7 +2954,16 @@ impl Repl {
                         // the sandbox lists the futures in.
                         let mut calls: Vec<(u32, PendingCall)> = pending_call_ids
                             .iter()
-                            .filter_map(|id| pending.calls.remove(id).map(|c| (*id, c)))
+                            .filter_map(|id| {
+                                pending.calls.get_mut(id).and_then(|(c, in_flight)| {
+                                    if *in_flight {
+                                        None
+                                    } else {
+                                        *in_flight = true;
+                                        Some((*id, c.clone()))
+                                    }
+                                })
+                            })
                             .collect();
                         calls.sort_unstable_by_key(|(_, c)| c.seq);
                         // Suspended computation, not execution: the calls count
@@ -3071,6 +3114,7 @@ impl Repl {
                             } else {
                                 raw_display
                             };
+                            pending.calls.remove(&fid);
                             cx.rt
                                 .publish(AgentEvent::ToolCallFinished {
                                     session: cx.session,
@@ -4753,6 +4797,190 @@ arr[0] = 2
             );
             tokio::task::yield_now().await;
             assert!(rx.try_recv().is_err(), "extra event");
+            repl.close().await;
+        });
+    }
+
+    /// T-892: a cell that creates 4 `shell()` futures and ends normally without
+    /// awaiting any of them never invokes the tool and emits terminal
+    /// `ToolCallFinished { is_error: true, output: NOT_AWAITED }` for all 4;
+    /// skipped without `monty`.
+    #[test]
+    fn unawaited_shell_futures_emit_terminal_events_on_cell_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FakeShell(Arc<AtomicUsize>);
+
+        #[derive(Deserialize, JsonSchema)]
+        struct FakeShellArgs {
+            #[allow(dead_code)]
+            command: String,
+        }
+
+        #[async_trait::async_trait]
+        impl tools::Tool for FakeShell {
+            const NAME: &'static str = "shell";
+            const RISK: Risk = Risk::ReadOnly;
+            type Args = FakeShellArgs;
+            fn description(&self) -> String {
+                "fake shell".into()
+            }
+            async fn call(
+                &self,
+                _args: FakeShellArgs,
+                _: tools::ToolCx,
+            ) -> anyhow::Result<ToolOutput> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(ToolOutput::ok("ran"))
+            }
+        }
+
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let runs = Arc::new(AtomicUsize::new(0));
+            cx.registry
+                .ask(tools::registry::RegisterTool(Arc::new(FakeShell(
+                    Arc::clone(&runs),
+                ))))
+                .await
+                .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink =
+                kameo::actor::Spawn::spawn_with_mailbox(Sink(tx), runtime::subscriber_mailbox());
+            cx.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+            let out = repl
+                .run(
+                    "c1",
+                    "f1 = shell(command='a')\nf2 = shell(command='b')\nf3 = shell(command='c')\nf4 = shell(command='d')\n42",
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "unawaited shell ran");
+            let mut started = Vec::new();
+            let mut finished = Vec::new();
+            for _ in 0..8 {
+                let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("event")
+                    .unwrap();
+                match ev {
+                    AgentEvent::ToolCallStarted { call_id, name, .. } => {
+                        assert_eq!(name, "shell");
+                        started.push(call_id);
+                    }
+                    AgentEvent::ToolCallFinished {
+                        call_id,
+                        output,
+                        is_error,
+                        files,
+                        ..
+                    } => {
+                        assert!(is_error && files.is_empty());
+                        assert_eq!(output, NOT_AWAITED);
+                        finished.push(call_id);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(started, ["c1.1", "c1.2", "c1.3", "c1.4"]);
+            assert_eq!(finished, ["c1.1", "c1.2", "c1.3", "c1.4"]);
+            tokio::task::yield_now().await;
+            assert!(rx.try_recv().is_err(), "extra event");
+            repl.close().await;
+        });
+    }
+
+    /// T-892: cancelling (dropping) a cell while an inner call is in flight
+    /// inside `ResolveFutures` still emits a terminal `ToolCallFinished` via
+    /// `Pending::drop`; skipped without `monty`.
+    #[test]
+    fn cancelled_in_flight_inner_calls_emit_terminal_events() {
+        struct BlockingShell(Arc<tokio::sync::Notify>);
+
+        #[derive(Deserialize, JsonSchema)]
+        struct BlockingShellArgs {
+            #[allow(dead_code)]
+            command: String,
+        }
+
+        #[async_trait::async_trait]
+        impl tools::Tool for BlockingShell {
+            const NAME: &'static str = "shell";
+            const RISK: Risk = Risk::ReadOnly;
+            type Args = BlockingShellArgs;
+            fn description(&self) -> String {
+                "blocking shell".into()
+            }
+            async fn call(
+                &self,
+                _args: BlockingShellArgs,
+                _: tools::ToolCx,
+            ) -> anyhow::Result<ToolOutput> {
+                self.0.notify_one();
+                std::future::pending::<anyhow::Result<ToolOutput>>().await
+            }
+        }
+
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let entered = Arc::new(tokio::sync::Notify::new());
+            cx.registry
+                .ask(tools::registry::RegisterTool(Arc::new(BlockingShell(
+                    Arc::clone(&entered),
+                ))))
+                .await
+                .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink =
+                kameo::actor::Spawn::spawn_with_mailbox(Sink(tx), runtime::subscriber_mailbox());
+            cx.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+            {
+                let run_fut = repl.run("c1", "await shell(command='sleep 999')");
+                tokio::pin!(run_fut);
+                tokio::select! {
+                    _ = entered.notified() => {}
+                    _ = &mut run_fut => panic!("blocking shell should not finish"),
+                }
+            }
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("event")
+                    .unwrap();
+                seen.push(match ev {
+                    AgentEvent::ToolCallStarted { call_id, .. } => (call_id, None),
+                    AgentEvent::ToolCallFinished {
+                        call_id,
+                        output,
+                        is_error,
+                        ..
+                    } => {
+                        assert!(is_error);
+                        (call_id, Some(output))
+                    }
+                    other => panic!("{other:?}"),
+                });
+            }
+            assert_eq!(
+                seen,
+                [
+                    ("c1.1".to_owned(), None),
+                    ("c1.1".to_owned(), Some(CELL_ENDED_IN_FLIGHT.to_owned())),
+                ]
+            );
             repl.close().await;
         });
     }

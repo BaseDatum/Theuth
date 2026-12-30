@@ -313,6 +313,37 @@ test('summarizeGroup: counts the cell\'s calls, never says python, shows a failu
   expect(crashed.text).not.toContain('python')
 })
 
+test('T-892: finished turn with all nested calls failed never reports running or renders a spinner', () => {
+  const err = 'ERROR: not run: the cell ended before this call was awaited'
+  const shellFail = (n: number): Tool =>
+    kid(n, { name: 'shell', result: { output: err, isError: true, files: [] } })
+  const stuckGroup = [py({ result: undefined }), shellFail(1), shellFail(2), shellFail(3), shellFail(4)]
+  // Finished turn (`live = false`): never running, no `running ·` prefix, red failed state preserved.
+  expect(summarizeGroup(stuckGroup, false)).toMatchObject({
+    text: '4 tools · 4 failed (shell, shell, shell, shell)',
+    running: false,
+    failed: true,
+    hint: `✗ ${err}`,
+    calls: 4,
+  })
+  // Rendered card with `live = false`: no spinner, no `running ·` prefix.
+  useToolRuns.setState({ disclosed: {} })
+  const html = renderToStaticMarkup(createElement(ToolRunCard, { run: stuckGroup, prompts: null, session: 's', live: false }))
+  expect(html).toContain('4 tools · 4 failed (shell, shell, shell, shell)')
+  expect(html).not.toContain('running ·')
+  expect(html).not.toContain('animate-spin')
+  // Interrupted parent (set on TurnFinished or idle reload) never runs even when a later turn is live.
+  const interruptedGroup = [py({ result: undefined, interrupted: true }), shellFail(1), shellFail(2), shellFail(3), shellFail(4)]
+  expect(summarizeGroup(interruptedGroup, true)).toMatchObject({
+    text: '4 tools · 4 failed (shell, shell, shell, shell)',
+    running: false,
+    failed: true,
+  })
+  // Generic tool run on a finished turn or interrupted call also never reports running.
+  expect(summarize([fail(1), tool(2, { result: undefined })], false)).toMatchObject({ running: false, failed: true })
+  expect(summarize([fail(1), tool(2, { result: undefined, interrupted: true })], true)).toMatchObject({ running: false, failed: true })
+})
+
 test('PythonGroup: collapsed `N tools`; expanded a collapsed `code` row and the cards; code expanded shows the source', () => {
   useToolRuns.setState({ disclosed: {} })
   const group = [py(), kid(1), kid(2)]

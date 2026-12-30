@@ -347,6 +347,9 @@ fn load_session<'a>(
             ),
             None => (false, None, Vec::new()),
         };
+        // 109 W5 §10.3: the open turn's state and its partial, computed before
+        // history replay so closed-turn dangling calls can be repaired in place.
+        let (resume, partial) = Agents::resume_state(durable, m.session, running, resumed).await;
         // ponytail: every row is read and rendered per page; a seq-ranged
         // query is the upgrade if a measured session makes this slow.
         let (history, first_seq, more, skills, context) = match read {
@@ -393,6 +396,24 @@ fn load_session<'a>(
                 match store.channels(m.session).await {
                     Ok(channels) => mark_channels(&mut out, &channels),
                     Err(e) => tracing::error!(session = %m.session, "channels: {e:#}"),
+                }
+                // Load-time repair: when no turn is running and no crashed/suspended
+                // turn is awaiting resume, any tool call still lacking a response
+                // belongs to a closed turn and must settle in place at its original
+                // seq rather than floating to the tail as a spinning card.
+                if !running && resume.is_none() {
+                    let mut repaired = false;
+                    for (_, entry) in &mut out {
+                        if let HistoryEntry::Tool { result, .. } = entry
+                            && result.is_none()
+                        {
+                            *result = Some((ORPHANED_TOOL.to_owned(), true));
+                            repaired = true;
+                        }
+                    }
+                    if repaired {
+                        out.sort_by_key(|(seq, _)| *seq);
+                    }
                 }
                 // Durable failures sit behind their anchor's whole seq group
                 // (tool siblings, a divider), so paging keeps them with it.
@@ -531,10 +552,6 @@ fn load_session<'a>(
             .await
             .map_err(|e| tracing::error!(session = %m.session, "todos: {e:#}"))
             .ok();
-        // 109 W5 §10.3: the open turn's state and its partial, after everything
-        // stored. `resumed` tells a relaunched open turn from one that is
-        // simply running (no banner for the latter).
-        let (resume, partial) = Agents::resume_state(durable, m.session, running, resumed).await;
         let mut history = history;
         history.extend(partial);
         Loaded {
@@ -1009,20 +1026,38 @@ pub(crate) fn render_with(
             ChatRole::System => {}
         }
     }
-    out.extend(pending.into_iter().map(|(seq, _, c)| {
-        (
+    let last_opener = openers.last().copied();
+    let mut orphaned_past = false;
+    for (seq, _, c) in pending {
+        // Any unresponded tool call from before the latest turn opener belongs
+        // to an already-closed turn (e.g. a transient store error dropped its
+        // `ChatRole::Tool` row): settle it at its original seq so it never
+        // floats after newer replies as a forever-running card.
+        let past_turn = last_opener.is_some_and(|op| seq < op);
+        if past_turn {
+            orphaned_past = true;
+        }
+        out.push((
             seq,
             HistoryEntry::Tool {
                 call_id: c.call_id.clone(),
                 name: c.fn_name.clone(),
                 args: c.fn_arguments.clone(),
-                result: None,
+                result: past_turn.then(|| (ORPHANED_TOOL.to_owned(), true)),
                 files: Vec::new(),
                 context: None,
                 mcp_app: None,
             },
-        )
-    }));
+        ));
+    }
+    if orphaned_past {
+        out.sort_by_key(|(seq, entry)| {
+            (
+                matches!(entry, HistoryEntry::Tool { result: None, .. }),
+                *seq,
+            )
+        });
+    }
     out
 }
 

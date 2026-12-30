@@ -1466,6 +1466,28 @@ impl Store {
         Ok(n)
     }
 
+    /// Close every unfinished inner call (`output IS NULL`) of `session` with
+    /// `note` as an error. Called when a turn finishes so any nested call whose
+    /// `ToolCallFinished` was dropped or failed to persist is durably settled.
+    pub async fn close_open_inner_calls(
+        &self,
+        session: SessionId,
+        note: &str,
+    ) -> anyhow::Result<u64> {
+        let mut tx = self.begin_write().await?;
+        let n = sqlx::query(
+            "UPDATE inner_calls SET output = ?, is_error = 1 \
+             WHERE session_id = ? AND output IS NULL",
+        )
+        .bind(note)
+        .bind(session.to_string())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok(n)
+    }
+
     // ---- questions (§6) -----------------------------------------------------
 
     /// Upsert a `questions` row by `q.id` (raise, re-publish, resolve).
