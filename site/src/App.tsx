@@ -1,15 +1,16 @@
 import { Theta, Wordmark } from "./components/brand";
+import { GitHubRepoLink, GitHubStarsBadge } from "./components/github";
 import { Close, Phone, Proof, Trust } from "./sections/Day";
 import { Hero } from "./sections/Hero";
 import { Evening, Morning, Overnight } from "./sections/Night";
 import { Pyramid } from "./Pyramid";
-import { GITHUB, useDownload } from "./sections/ui";
+import { useDownload } from "./sections/ui";
 
 const navLink = "nav-link font-mono text-[11.5px] tracking-[0.08em] text-fg-2 uppercase";
 
 function Logo() {
   return (
-    <a href="/" aria-label="theuth home" className="nav-link gap-2.5 text-fg">
+    <a href="/" aria-label="theuth home" className="nav-link shrink-0 gap-2 px-0! text-fg sm:gap-2.5">
       <Theta />
       <Wordmark />
     </a>
@@ -21,7 +22,6 @@ const FOOTER: [string, string][] = [
   ["Quickstart", "/docs/getting-started"],
   ["Why theuth", "/docs/getting-started/why-theuth"],
   ["Statistics", "/statistics"],
-  ["GitHub", GITHUB],
 ];
 
 /** Direction B: one night with theuth, from the evening goal to the morning report. */
@@ -34,9 +34,9 @@ export function App() {
       </a>
       <Pyramid />
       <header className="border-b border-well">
-        <div className="wrap flex h-16 items-center justify-between gap-4">
+        <div className="wrap flex h-16 items-center justify-between gap-2 sm:gap-4">
           <Logo />
-          <nav aria-label="Primary" className="flex items-center gap-x-5">
+          <nav aria-label="Primary" className="flex items-center gap-x-2 sm:gap-x-5">
             <a href="#evening" className={`${navLink} max-md:hidden`}>
               How it works
             </a>
@@ -49,10 +49,8 @@ export function App() {
             <a href="/statistics" className={`${navLink} max-lg:hidden`}>
               Statistics
             </a>
-            <a href={GITHUB} className={`${navLink} max-lg:hidden`}>
-              GitHub
-            </a>
-            <a href="#download" className="btn h-10 px-4 text-[13px]">
+            <GitHubStarsBadge />
+            <a href="#download" className="btn max-sm:h-9! max-sm:px-3! max-sm:text-[12.5px]! text-[13px]">
               Download
             </a>
           </nav>
@@ -85,6 +83,7 @@ export function App() {
                 {label}
               </a>
             ))}
+            <GitHubRepoLink className="text-[14px] text-fg-2" />
           </nav>
         </div>
       </footer>

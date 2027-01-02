@@ -1,8 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { GITHUB_REPO_URL } from "../components/github";
 
-declare const __RELEASE_VERSION__: string;
-
-export const GITHUB = "https://github.com/BaseDatum/Theuth";
+export const GITHUB = GITHUB_REPO_URL;
 export const TESTFLIGHT = "https://testflight.apple.com/join/6YFRTrNH";
 export const INSTALL_DOCS = "/docs/getting-started/installation";
 const RELEASES_API = "https://api.github.com/repos/BaseDatum/Theuth/releases/latest";
@@ -29,7 +28,12 @@ function detectOs(): Os {
   return "macos";
 }
 
-export type Download = { label: string; href: string };
+export type Download = {
+  label: string;
+  href: string;
+  platform: Exclude<Os, "ios"> | null;
+  version: string;
+};
 
 /**
  * The OS-detected desktop download. macOS is the stable prerendered default; the real OS is detected after hydration
@@ -48,9 +52,9 @@ export function useDownload(): Download {
       })
       .catch(() => {});
   }, []);
-  if (os === "ios") return { label: "Download", href: "#download" };
+  if (os === "ios") return { label: "Download", href: "#download", platform: null, version };
   const d = DESKTOP[os];
-  return { label: `Download for ${d.label}`, href: artifact(version, d.target) };
+  return { label: `Download for ${d.label}`, href: artifact(version, d.target), platform: os, version };
 }
 
 /** Uppercase mono label: eyebrows, captions, window titles. */
@@ -59,9 +63,28 @@ export function Mono({ className = "", children }: { className?: string; childre
 }
 
 /** Two-line call to action: the label and a small mono line under it. */
-export function Cta({ href, primary = false, small, children }: { href: string; primary?: boolean; small: string; children: ReactNode }) {
+export function Cta({
+  href,
+  primary = false,
+  small,
+  dlPlatform,
+  dlVersion,
+  children,
+}: {
+  href: string;
+  primary?: boolean;
+  small: string;
+  dlPlatform?: string | null;
+  dlVersion?: string | null;
+  children: ReactNode;
+}) {
   return (
-    <a href={href} className={`cta ${primary ? "cta-primary" : ""}`.trim()}>
+    <a
+      href={href}
+      data-dl-platform={dlPlatform ?? undefined}
+      data-dl-version={dlPlatform && dlVersion ? dlVersion : undefined}
+      className={`cta ${primary ? "cta-primary" : ""}`.trim()}
+    >
       {children}
       <small>{small}</small>
     </a>
@@ -71,7 +94,13 @@ export function Cta({ href, primary = false, small, children }: { href: string; 
 export function Ctas({ download, className = "mt-9" }: { download: Download; className?: string }) {
   return (
     <div className={`flex flex-wrap gap-3 ${className}`}>
-      <Cta href={download.href} primary small="macOS · Windows · Linux">
+      <Cta
+        href={download.href}
+        primary
+        small="macOS · Windows · Linux"
+        dlPlatform={download.platform}
+        dlVersion={download.version}
+      >
         {download.label}
       </Cta>
       <Cta href={TESTFLIGHT} small="TestFlight">

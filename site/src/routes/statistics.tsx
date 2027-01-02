@@ -1,4 +1,5 @@
 import type { MetaFunction } from 'react-router'
+import { GitHubRepoLink, GitHubStarsBadge } from '../components/github'
 import {
   PAGE,
   auditRows,
@@ -101,10 +102,11 @@ export default function Statistics() {
       <a href="#main" className="skip-link btn btn-primary">Skip to content</a>
       <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-well/60 bg-page/80 px-6 backdrop-blur-sm md:px-10">
         <a href="/" className="nav-link display text-[26px]" aria-label="theuth home">theuth</a>
-        <nav aria-label="Primary" className="flex items-center gap-4 text-[14px] text-fg-2 sm:gap-6">
-          <a href="/statistics" className="nav-link text-fg" aria-current="page">statistics</a>
+        <nav aria-label="Primary" className="flex items-center gap-3 text-[14px] text-fg-2 sm:gap-5">
+          <a href="/statistics" className="nav-link text-fg max-sm:hidden" aria-current="page">statistics</a>
           <a href="/docs" className="nav-link">docs</a>
-          <a href="/" className="btn h-11 px-4 text-[13px]">Install</a>
+          <GitHubStarsBadge />
+          <a href="/" className="btn max-sm:h-9! max-sm:px-3! text-[13px]">Install</a>
         </nav>
       </header>
 
@@ -258,9 +260,12 @@ export default function Statistics() {
       </main>
 
       <footer className="border-t border-well px-6 py-8 text-[13px] text-fg-3 md:px-10">
-        <div className="mx-auto flex max-w-[1400px] flex-wrap justify-between gap-4">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-4">
           <span>theuth research. Last updated {PAGE.updated}.</span>
-          <a href="/docs" className="docs-link">Read the docs →</a>
+          <div className="flex items-center gap-6">
+            <GitHubRepoLink className="text-[13px] text-fg-3" />
+            <a href="/docs" className="docs-link">Read the docs →</a>
+          </div>
         </div>
       </footer>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, '\\u003c') }} />

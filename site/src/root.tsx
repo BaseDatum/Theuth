@@ -2,8 +2,57 @@ import './docs.css'
 import type { SharedProps } from 'fumadocs-ui/components/dialog/search'
 import { RootProvider } from 'fumadocs-ui/provider/react-router'
 import { isRouteErrorResponse, Links, Meta, type MetaFunction, Outlet, Scripts, ScrollRestoration } from 'react-router'
-import { lazy, type ReactNode, useState } from 'react'
+import { lazy, type ReactNode, useEffect, useState } from 'react'
 import { NotFound } from './components/not-found'
+
+const UMAMI_SCRIPT_SRC = 'https://analytics.privatebase.io/script.js'
+const UMAMI_WEBSITE_ID = __UMAMI_WEBSITE_ID__
+const UMAMI_DOMAINS = __UMAMI_DOMAINS__
+
+const STORE_EVENTS: Record<string, string> = {
+  'apps.apple.com': 'app_store_link_clicked',
+  'testflight.apple.com': 'testflight_link_clicked',
+}
+
+/** Fire-and-forget Umami download & store click events (mirrors arxiph.com contract; no-op without window.umami). */
+function useUmamiDownloads() {
+  useEffect(() => {
+    const track = (name: string, data: Record<string, string>) => {
+      try {
+        window.umami?.track(name, data)
+      } catch {
+        // Ignore tracker errors so navigation is never affected.
+      }
+    }
+    const onClick = (e: MouseEvent) => {
+      if (e.type === 'auxclick' && e.button !== 1) return
+      const el = e.target instanceof Element ? e.target.closest('a[href], button, [data-dl-platform]') : null
+      if (!el || el.getAttribute('aria-disabled') === 'true') return
+      const source = window.location.pathname
+      const platform = el.getAttribute('data-dl-platform')
+      if (platform) {
+        const data: Record<string, string> = {
+          platform: platform === 'browser-extension' ? 'browser' : platform,
+          source,
+        }
+        const version = el.getAttribute('data-dl-version')
+        if (version) data.version = version
+        track('download', data)
+        return
+      }
+      if (el instanceof HTMLAnchorElement) {
+        const store = STORE_EVENTS[el.hostname]
+        if (store) track(store, { source })
+      }
+    }
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('auxclick', onClick, true)
+    return () => {
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('auxclick', onClick, true)
+    }
+  }, [])
+}
 
 const DocsSearchDialog = lazy(() => import('./components/search'))
 
@@ -48,6 +97,17 @@ export function Layout({ children }: { children: ReactNode }) {
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <Meta />
         <Links />
+        {UMAMI_WEBSITE_ID ? (
+          <script
+            defer
+            src={UMAMI_SCRIPT_SRC}
+            data-website-id={UMAMI_WEBSITE_ID}
+            data-domains={UMAMI_DOMAINS || undefined}
+            data-do-not-track="true"
+            data-exclude-search="true"
+            data-exclude-hash="true"
+          />
+        ) : null}
         <script dangerouslySetInnerHTML={{ __html: THEME }} />
       </head>
       <body>
@@ -62,6 +122,7 @@ export function Layout({ children }: { children: ReactNode }) {
 }
 
 export default function Root() {
+  useUmamiDownloads()
   return <Outlet />
 }
 

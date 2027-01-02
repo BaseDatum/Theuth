@@ -31,6 +31,10 @@ RUN bun run build
 # vite.config.ts reads ../crates/desktop/tauri.conf.json for __APP_VERSION__ (copied above).
 FROM --platform=$BUILDPLATFORM oven/bun:1.4-alpine AS site
 WORKDIR /src/site
+ARG VITE_UMAMI_WEBSITE_ID=""
+ARG VITE_UMAMI_DOMAINS="theuth.io,www.theuth.io"
+ENV VITE_UMAMI_WEBSITE_ID=$VITE_UMAMI_WEBSITE_ID
+ENV VITE_UMAMI_DOMAINS=$VITE_UMAMI_DOMAINS
 COPY crates/desktop/tauri.conf.json /src/crates/desktop/tauri.conf.json
 COPY site/package.json site/bun.lock ./
 RUN bun install --frozen-lockfile

@@ -13,6 +13,7 @@ pub mod push;
 pub mod record;
 /// Stateless WebSocket relay core and metrics.
 pub mod relay;
+mod site;
 mod stage;
 mod web;
 /// Encrypted per-device widget snapshot mailbox (`/widgets/v1/mailbox/*`).
@@ -38,7 +39,6 @@ use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use tokio::task::JoinSet;
-use tower_http::services::{ServeDir, ServeFile};
 
 use crate::push::{Push, PushConfig, ServeMode};
 use crate::relay::Relay;
@@ -75,6 +75,12 @@ struct Cli {
     /// Address for `--site`.
     #[arg(long, default_value = "0.0.0.0:8788")]
     site_listen: SocketAddr,
+    /// Optional Umami website id injected into HTML served from `--site`; empty/absent disables tracking.
+    #[arg(long, env = "THEUTH_SITE_UMAMI_WEBSITE_ID")]
+    site_umami_website_id: Option<String>,
+    /// Comma-separated hostnames for Umami `data-domains` on `--site`.
+    #[arg(long, env = "THEUTH_SITE_UMAMI_DOMAINS", default_value = site::DEFAULT_UMAMI_DOMAINS)]
+    site_umami_domains: String,
     /// Device conns per harness before `CLOSE 3`.
     #[arg(long, default_value_t = 64)]
     max_conns: usize,
@@ -342,8 +348,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let mut servers = JoinSet::new();
     servers.spawn(serve(cli.listen, tls.clone(), router, handle.clone()));
     if let Some(dir) = cli.site.as_deref() {
-        let files = ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")));
-        let site = Router::new().fallback_service(files);
+        let site = site::Site::new(
+            dir,
+            cli.site_umami_website_id.as_deref(),
+            Some(cli.site_umami_domains.as_str()),
+        )
+        .router();
         servers.spawn(serve(cli.site_listen, tls.clone(), site, handle.clone()));
     }
     if let Some(sandbox_addr) = cli.mcp_sandbox_listen {

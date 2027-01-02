@@ -67,6 +67,7 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-fg: var(--accent-fg);
   --color-danger: var(--danger);
+  --color-amber: var(--amber);
   --font-display: "Instrument Serif", "Newsreader", Georgia, serif;
   --font-sans: "Geist Variable", "Inter Tight", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "IBM Plex Mono", ui-monospace, monospace;
